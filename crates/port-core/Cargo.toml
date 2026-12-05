@@ -1,0 +1,44 @@
+[package]
+name = "port-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.87"
+description = "Rust port of the Robot vs exMBO runtime Python steps"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[dependencies]
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+indexmap = { version = "2", features = ["serde"] }
+time = { version = "0.3", default-features = false, features = ["std", "local-offset"] }
+sha2 = "0.10"
+# The exact decoder of the Python binding (`isa_rewrite.py`), MIT licensed.
+iced-x86 = { version = "=1.21.0", default-features = false, features = ["std", "decoder", "instr_info"] }
+# Mod zips, read-only: stored and deflate, the methods Python's zipfile unpacks.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Discord presence's IPC frame nonces and the overlay's temporary folder names.
+getrandom = "0.4"
+# The PS4 NID of `inspect_libc` (SHA-1, first eight bytes base64).
+sha1 = "0.10"
+roxmltree = "0.21"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Pipes",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,11 @@
+/* libexmbonet.so exports only the runtime's calls (gpu/bbnet/bbnet.h). Everything else
+ * -- the network/NP libraries, shadPS4 common code and the C++ runtime's weak template copies --
+ * stays local to the module. The version script is anonymous, so the calls stay unversioned. */
+{
+    global:
+        exmbonet_init;
+        exmbonet_resolve;
+        exmbonet_user_authenticated;
+    local:
+        *;
+};

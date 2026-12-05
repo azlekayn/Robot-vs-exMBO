@@ -1,0 +1,255 @@
+<?xml version="1.0"?>
+<!-- Mobile Suit Gundam Extreme VS. Maxi Boost ON (CUSA18683 EU, CUSA18758 US; update 1.15). Sites are anchored by
+     Address/At plus OrigLen and OrigHash (SHA-256 of the original bytes); no original game bytes are stored.
+     - LAN Battle in ONLINE BATTLE: the game's own LAN mode (OPTIONS > LAN Battle, rooms over UDP
+       30000) takes the place of PS4 Tournaments, which needs Sony's servers. The main menu handles
+       most tabs in one function (0xd4400); ONLINE BATTLE's choices go through 0xd59a0, whose
+       Tournaments case is rewritten to do what OPTIONS > LAN Battle (0xd4d64) does. The button's label and help line are text IDs
+       looked up by name, so their names are rewritten in place (both new names are shorter):
+       TXT_CONTENT_PS4_TOURNAMENT -> TXT_CONTENT_LANBATTLE, TXT_HELP_ONLINEBATTLE_PS4_TOURNAMENT ->
+       TXT_HELP_OPTION_LAN_BATTLE. OPTIONS > LAN Battle stays where it is. -->
+<Patch>
+    <TitleID>
+        <ID>CUSA18683</ID>
+        <ID>CUSA18758</ID>
+    </TitleID>
+    <Metadata Title="Mobile Suit Gundam Extreme VS. Maxi Boost ON" Name="LAN Battle in ONLINE BATTLE" Note="ONLINE BATTLE lists LAN Battle where PS4 Tournaments was (Tournaments needs Sony's servers)." Author="Robot vs exMBO" PatchVer="1.0" AppVer="01.15" AppElf="eboot.bin" isEnabled="true">
+        <PatchList>
+            <!-- ONLINE BATTLE's selection handler (0xd59a0), Tournaments case (0xd6077): made the same as
+                 OPTIONS > LAN Battle (0xd4d64): mode 7, LAN's fade constant, next proc 0xd7270, and the
+                 Tournaments setup that follows is skipped. -->
+            <Line Type="bytes32" Address="0x004d60ab" Value="0x00000007" OrigLen="187" OrigHash="sha256:3711cd7ba0ecf87d57bd85184ae16c234f0ca67c7169627d098e2185728abac3" At="6"/>
+            <Line Type="bytes32" Address="0x004d60ba" Value="0x00ac7f72" OrigLen="187" OrigHash="sha256:3711cd7ba0ecf87d57bd85184ae16c234f0ca67c7169627d098e2185728abac3" At="21"/>
+            <Line Type="bytes32" Address="0x004d6153" Value="0x00001119" OrigLen="187" OrigHash="sha256:3711cd7ba0ecf87d57bd85184ae16c234f0ca67c7169627d098e2185728abac3" At="174"/>
+            <Line Type="bytes" Address="0x004d6157" Value="eb" OrigLen="187" OrigHash="sha256:3711cd7ba0ecf87d57bd85184ae16c234f0ca67c7169627d098e2185728abac3" At="178"/>
+            <Line Type="utf8" Address="0x01005954" Value="TXT_CONTENT_LANBATTLE" OrigLen="27" OrigHash="sha256:c394c3eed0930ab83f5f5726dcee3a9ceb2793ee7ce70c8668e682be547eabd9" At="0"/>
+            <Line Type="utf8" Address="0x01005c97" Value="TXT_HELP_OPTION_LAN_BATTLE" OrigLen="37" OrigHash="sha256:617c4b847e02a20f0a7e359a31005d87b6354859601fa243728c2434832d6411" At="0"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Mobile Suit Gundam Extreme VS. Maxi Boost ON" Name="Resolution Patch - 720p" Note="Renders at 1280x720: the 3D scene, menus and HUD, and the picture the game hands to the display." Author="Robot vs exMBO" PatchVer="2.0" AppVer="01.15" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes32" Address="0x00a8864a" Value="0x00000500" OrigLen="20" OrigHash="sha256:b8024e2b1fdd22e57a9476c10af2971545a140d680fee52ce90f5200147cc78e" At="8"/>
+            <Line Type="bytes32" Address="0x00a8864f" Value="0x000002d0" OrigLen="28" OrigHash="sha256:0893a1e2cae9f8c758c25a9d9fb80775b1b50799d1dbc8bfb919df4fb60731ec" At="16"/>
+            <Line Type="bytes32" Address="0x00a886b0" Value="0x00000500" OrigLen="24" OrigHash="sha256:c9b76af08fe6e4d1b6b32546b3c9ee6b9889c2498078011f57f0d754c60fe1a4" At="12"/>
+            <Line Type="bytes32" Address="0x00a886b5" Value="0x000002d0" OrigLen="28" OrigHash="sha256:08a04a506eb9a76dce20e87c89692cff9e9b6a33c59bc965f5030c4404bb999e" At="16"/>
+            <Line Type="bytes32" Address="0x00a886e9" Value="0x00000500" OrigLen="24" OrigHash="sha256:80a436193c329c4949b1d6cbcd92f7d1fa3cce57998135583d4e38c932a542f6" At="12"/>
+            <Line Type="bytes32" Address="0x00a886ee" Value="0x000002d0" OrigLen="20" OrigHash="sha256:65f1d49524d0f789694d3faf16b82e851ff6dfdeebadb5ddd5d6a907053c0d79" At="8"/>
+            <Line Type="bytes32" Address="0x00a88812" Value="0x00000500" OrigLen="24" OrigHash="sha256:6c4fa522e1cca4196423b6216e34eec24d0d2d19e42d1695b5a63494cb494231" At="12"/>
+            <Line Type="bytes32" Address="0x00a88817" Value="0x000002d0" OrigLen="28" OrigHash="sha256:55a206c3208434aa851db99cb24665a08844d3adc21e1fdae9252e5618311c30" At="16"/>
+            <Line Type="bytes32" Address="0x00a8882d" Value="0x00000500" OrigLen="24" OrigHash="sha256:28464839d7227a0fb98d64fe051c904ad3c202e0b841232e8c1bab394628688a" At="12"/>
+            <Line Type="bytes32" Address="0x00a88832" Value="0x000002d0" OrigLen="28" OrigHash="sha256:93d80beb1b01be181ebdc41472a07d38eddf78bd336723fc85199eeeb2af0022" At="16"/>
+            <Line Type="bytes32" Address="0x00a88848" Value="0x00000500" OrigLen="24" OrigHash="sha256:5780f782806a507f12c13a84e2f4a7b1e6d26802c0617ba6ec3f60910a91c819" At="12"/>
+            <Line Type="bytes32" Address="0x00a8884d" Value="0x000002d0" OrigLen="28" OrigHash="sha256:2dec89740e9176a918ada688beb31baefdb87590577859f87d0ca6984d47e967" At="16"/>
+            <Line Type="bytes32" Address="0x00a88863" Value="0x00000500" OrigLen="24" OrigHash="sha256:b62cb777007eba8edcf53fd0c455ef7a6c73c4bca4d9ac8ca4741e9651763b1e" At="12"/>
+            <Line Type="bytes32" Address="0x00a88868" Value="0x000002d0" OrigLen="28" OrigHash="sha256:233aff25c7c3971bd752574d554e69d5e511660f1ae06a67dc36633cd91001c5" At="16"/>
+            <Line Type="bytes32" Address="0x00a8890e" Value="0x00000500" OrigLen="20" OrigHash="sha256:119d8b8cdbe2df9a64c4b48d132ae9542a1be471be59cfea309ea1b9a11f2c53" At="8"/>
+            <Line Type="bytes32" Address="0x00a88913" Value="0x000002d0" OrigLen="20" OrigHash="sha256:7868f4c472a352797c81e23d2f026cae886ff9c77216a75b6fa495a1bdca37fc" At="8"/>
+            <Line Type="bytes32" Address="0x00a8892c" Value="0x00000500" OrigLen="20" OrigHash="sha256:fd2576f1140fa4f120fe4b768681579ed31a5bb9c2098044103e07f046e7eb12" At="8"/>
+            <Line Type="bytes32" Address="0x00a88931" Value="0x000002d0" OrigLen="28" OrigHash="sha256:24728c60446e62c91d5a78b4ad5cec93476634ca1600109e9466ed942cec188e" At="16"/>
+            <Line Type="bytes32" Address="0x00a889ab" Value="0x00000500" OrigLen="24" OrigHash="sha256:7a8555c93edc39264b431615e81eebbb49d79a2274e1514e17e85ed570628ba6" At="12"/>
+            <Line Type="bytes32" Address="0x00a889b0" Value="0x000002d0" OrigLen="20" OrigHash="sha256:287b5de2a3d0ad88e9048661e0670c06257ee4cb0e04ffc7cf552a6cdafc0626" At="8"/>
+            <Line Type="bytes32" Address="0x00a889e7" Value="0x00000500" OrigLen="24" OrigHash="sha256:7819525198fe310e397fe53001e3698ff284a86ffdc0e003edc603caac7408ca" At="12"/>
+            <Line Type="bytes32" Address="0x00a889ec" Value="0x000002d0" OrigLen="28" OrigHash="sha256:4148d56390c2b38b7646fcd2725f132dd363b9ca915be9d39151ed1e47708f13" At="16"/>
+            <Line Type="bytes32" Address="0x00a887f7" Value="0x00000500" OrigLen="20" OrigHash="sha256:3ac028dc84eace9be51008fb75b2b9ba804712017c0b7c40b8782b2e2a0b534e" At="8"/>
+            <Line Type="bytes32" Address="0x00a88692" Value="0x00000280" OrigLen="20" OrigHash="sha256:86b7dcaf813fc310d2bc47090fd2219c33984fefc85986a43319685509ebb6f4" At="8"/>
+            <Line Type="bytes32" Address="0x00a88697" Value="0x00000168" OrigLen="20" OrigHash="sha256:c4c5b929ee76a51dda897794b65eb0f9da5159f840286a9a1940eaba0155b13f" At="8"/>
+            <Line Type="bytes32" Address="0x00a8867b" Value="0x00000280" OrigLen="20" OrigHash="sha256:35eb8939a65e5a232e57b60e610b26da19ed3a7402ad5481ad1331539fc4258c" At="8"/>
+            <Line Type="bytes32" Address="0x00a88680" Value="0x00000168" OrigLen="20" OrigHash="sha256:50ba2e82ef2162b480b297590396d550cba47e47a8a9fe553b7fbd5bb733669a" At="8"/>
+            <Line Type="bytes32" Address="0x00a88447" Value="0x00000500" OrigLen="20" OrigHash="sha256:9a0df30eb8e26724d131d8c6b4c965582ac89068d15bd7994d62607196ecaf8a" At="8"/>
+            <Line Type="bytes32" Address="0x00a8844d" Value="0x000002d0" OrigLen="20" OrigHash="sha256:cfe8d954884b2218a2c32a5a58beecaf712f9fe0045d9086c4ed5f35536e496a" At="8"/>
+            <Line Type="bytes32" Address="0x00a88453" Value="0x00000500" OrigLen="20" OrigHash="sha256:0a50fc04056212022b0228881408d3e386d44561bd3cf323133fb6a3b6146ec2" At="8"/>
+            <Line Type="bytes32" Address="0x00a88462" Value="0x000002d0" OrigLen="20" OrigHash="sha256:e2fd4c7b759678e471c2afa1540dea5aff45b189e19493ea817a87196cec2566" At="8"/>
+            <Line Type="bytes32" Address="0x00a884d6" Value="0x00000500" OrigLen="20" OrigHash="sha256:0f450ee886eb305062d7d4b4380e7b97fc021c5cf00d7259e77b9227529eca1d" At="8"/>
+            <Line Type="bytes32" Address="0x00a884da" Value="0x000002d0" OrigLen="20" OrigHash="sha256:31186bce42c124730c48fbe1ee2d2388d8fb680530ff41e4b847ade5d7c6ad9a" At="8"/>
+            <Line Type="bytes32" Address="0x00a88400" Value="0x00000500" OrigLen="20" OrigHash="sha256:75d86fcc40343896900bf8ba35f1a34cc2ca625fd9cfc276a75b9962cc70d60c" At="8"/>
+            <Line Type="bytes32" Address="0x00a88408" Value="0x000002d0" OrigLen="20" OrigHash="sha256:0da85655bcfcf09a59111a443da6561ff693ae72ac887ab783ca3313a95e6057" At="8"/>
+            <Line Type="bytes32" Address="0x00a8840e" Value="0x00000500" OrigLen="20" OrigHash="sha256:85e5126c8cfa983e53e22ed88167c4285abe7866bae6a6805ae838c57b0f80de" At="8"/>
+            <Line Type="bytes32" Address="0x00a88414" Value="0x000002d0" OrigLen="20" OrigHash="sha256:4a0697d83e27a5cdd1251a4dd23f37236eeb861c94c2f6801590c115500a0867" At="8"/>
+            <Line Type="bytes32" Address="0x00a87e94" Value="0x00000500" OrigLen="20" OrigHash="sha256:0a8938318c2b8f6fbde08e58410aae777878419233eb2a5cd006980bf78fc10e" At="8"/>
+            <Line Type="bytes32" Address="0x00a87e98" Value="0x000002d0" OrigLen="20" OrigHash="sha256:3c92d0a3c1228d34e4285d9862db05de32ebb69d5bfbbc22f0db8ce2d5888d8a" At="8"/>
+            <Line Type="bytes32" Address="0x00a880eb" Value="0x00000500" OrigLen="20" OrigHash="sha256:d8f1210ca4dff43741308eabb49a8a78c08327e6f3cebdfd4b47f4ac1105c007" At="8"/>
+            <Line Type="bytes32" Address="0x00a880ef" Value="0x000002d0" OrigLen="20" OrigHash="sha256:0b6067a255b9bfd56aeb9f1135744f0d8fa1e12ceab2330de882c0f994f0d800" At="8"/>
+            <Line Type="bytes32" Address="0x00a89feb" Value="0x00000500" OrigLen="20" OrigHash="sha256:71c2b2e527166a40b4a5018e632653ec58b83e7c07c4f53ecf87c13f895f6e09" At="8"/>
+            <Line Type="bytes32" Address="0x00a89fef" Value="0x000002d0" OrigLen="20" OrigHash="sha256:a5dfac0914673d4cc6b074f47eff92506a4e994283948c6faa46fe6bf7471ba6" At="8"/>
+            <Line Type="bytes" Address="0x00fa1d30" Value="00050000d002000000050000d0020000" OrigLen="32" OrigHash="sha256:2a82d5272a13d9c27ed6a69cd25b4b7faebdc5d4ecc3e1bdae89a6363d042d2d" At="16"/>
+            <Line Type="bytes" Address="0x00fa1f00" Value="0000a04400003444" OrigLen="32" OrigHash="sha256:b2e6fb563b8c4ca8b41ebe6d5640d374f9fc4ed46ab7051cbf1c0d99b5ecefa4" At="16"/>
+            <Line Type="bytes" Address="0x00fc1c88" Value="0000a04400003444" OrigLen="32" OrigHash="sha256:a7821ebed3cadb18b07ad9cee1eaddfc0151646a17b2aa1deacc385a0c16f8f5" At="16"/>
+            <Line Type="bytes" Address="0x00adfa1b" Value="0000a04400003444" OrigLen="32" OrigHash="sha256:0c8f8018bbe110775942cb12a524bb247071e96001d1aa82e9ef3553f08684e4" At="16"/>
+            <Line Type="bytes" Address="0x00fcd400" Value="0000a04400003444" OrigLen="32" OrigHash="sha256:0ebb03ff98b72278f3ca6f95bce21cc737a7a7a214df87827bfa89d64b99dc93" At="16"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Mobile Suit Gundam Extreme VS. Maxi Boost ON" Name="Resolution Patch - 900p" Note="Renders at 1600x900: the 3D scene, menus and HUD, and the picture the game hands to the display." Author="Robot vs exMBO" PatchVer="2.0" AppVer="01.15" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes32" Address="0x00a8864a" Value="0x00000640" OrigLen="20" OrigHash="sha256:b8024e2b1fdd22e57a9476c10af2971545a140d680fee52ce90f5200147cc78e" At="8"/>
+            <Line Type="bytes32" Address="0x00a8864f" Value="0x00000384" OrigLen="28" OrigHash="sha256:0893a1e2cae9f8c758c25a9d9fb80775b1b50799d1dbc8bfb919df4fb60731ec" At="16"/>
+            <Line Type="bytes32" Address="0x00a886b0" Value="0x00000640" OrigLen="24" OrigHash="sha256:c9b76af08fe6e4d1b6b32546b3c9ee6b9889c2498078011f57f0d754c60fe1a4" At="12"/>
+            <Line Type="bytes32" Address="0x00a886b5" Value="0x00000384" OrigLen="28" OrigHash="sha256:08a04a506eb9a76dce20e87c89692cff9e9b6a33c59bc965f5030c4404bb999e" At="16"/>
+            <Line Type="bytes32" Address="0x00a886e9" Value="0x00000640" OrigLen="24" OrigHash="sha256:80a436193c329c4949b1d6cbcd92f7d1fa3cce57998135583d4e38c932a542f6" At="12"/>
+            <Line Type="bytes32" Address="0x00a886ee" Value="0x00000384" OrigLen="20" OrigHash="sha256:65f1d49524d0f789694d3faf16b82e851ff6dfdeebadb5ddd5d6a907053c0d79" At="8"/>
+            <Line Type="bytes32" Address="0x00a88812" Value="0x00000640" OrigLen="24" OrigHash="sha256:6c4fa522e1cca4196423b6216e34eec24d0d2d19e42d1695b5a63494cb494231" At="12"/>
+            <Line Type="bytes32" Address="0x00a88817" Value="0x00000384" OrigLen="28" OrigHash="sha256:55a206c3208434aa851db99cb24665a08844d3adc21e1fdae9252e5618311c30" At="16"/>
+            <Line Type="bytes32" Address="0x00a8882d" Value="0x00000640" OrigLen="24" OrigHash="sha256:28464839d7227a0fb98d64fe051c904ad3c202e0b841232e8c1bab394628688a" At="12"/>
+            <Line Type="bytes32" Address="0x00a88832" Value="0x00000384" OrigLen="28" OrigHash="sha256:93d80beb1b01be181ebdc41472a07d38eddf78bd336723fc85199eeeb2af0022" At="16"/>
+            <Line Type="bytes32" Address="0x00a88848" Value="0x00000640" OrigLen="24" OrigHash="sha256:5780f782806a507f12c13a84e2f4a7b1e6d26802c0617ba6ec3f60910a91c819" At="12"/>
+            <Line Type="bytes32" Address="0x00a8884d" Value="0x00000384" OrigLen="28" OrigHash="sha256:2dec89740e9176a918ada688beb31baefdb87590577859f87d0ca6984d47e967" At="16"/>
+            <Line Type="bytes32" Address="0x00a88863" Value="0x00000640" OrigLen="24" OrigHash="sha256:b62cb777007eba8edcf53fd0c455ef7a6c73c4bca4d9ac8ca4741e9651763b1e" At="12"/>
+            <Line Type="bytes32" Address="0x00a88868" Value="0x00000384" OrigLen="28" OrigHash="sha256:233aff25c7c3971bd752574d554e69d5e511660f1ae06a67dc36633cd91001c5" At="16"/>
+            <Line Type="bytes32" Address="0x00a8890e" Value="0x00000640" OrigLen="20" OrigHash="sha256:119d8b8cdbe2df9a64c4b48d132ae9542a1be471be59cfea309ea1b9a11f2c53" At="8"/>
+            <Line Type="bytes32" Address="0x00a88913" Value="0x00000384" OrigLen="20" OrigHash="sha256:7868f4c472a352797c81e23d2f026cae886ff9c77216a75b6fa495a1bdca37fc" At="8"/>
+            <Line Type="bytes32" Address="0x00a8892c" Value="0x00000640" OrigLen="20" OrigHash="sha256:fd2576f1140fa4f120fe4b768681579ed31a5bb9c2098044103e07f046e7eb12" At="8"/>
+            <Line Type="bytes32" Address="0x00a88931" Value="0x00000384" OrigLen="28" OrigHash="sha256:24728c60446e62c91d5a78b4ad5cec93476634ca1600109e9466ed942cec188e" At="16"/>
+            <Line Type="bytes32" Address="0x00a889ab" Value="0x00000640" OrigLen="24" OrigHash="sha256:7a8555c93edc39264b431615e81eebbb49d79a2274e1514e17e85ed570628ba6" At="12"/>
+            <Line Type="bytes32" Address="0x00a889b0" Value="0x00000384" OrigLen="20" OrigHash="sha256:287b5de2a3d0ad88e9048661e0670c06257ee4cb0e04ffc7cf552a6cdafc0626" At="8"/>
+            <Line Type="bytes32" Address="0x00a889e7" Value="0x00000640" OrigLen="24" OrigHash="sha256:7819525198fe310e397fe53001e3698ff284a86ffdc0e003edc603caac7408ca" At="12"/>
+            <Line Type="bytes32" Address="0x00a889ec" Value="0x00000384" OrigLen="28" OrigHash="sha256:4148d56390c2b38b7646fcd2725f132dd363b9ca915be9d39151ed1e47708f13" At="16"/>
+            <Line Type="bytes32" Address="0x00a887f7" Value="0x00000640" OrigLen="20" OrigHash="sha256:3ac028dc84eace9be51008fb75b2b9ba804712017c0b7c40b8782b2e2a0b534e" At="8"/>
+            <Line Type="bytes32" Address="0x00a88692" Value="0x00000320" OrigLen="20" OrigHash="sha256:86b7dcaf813fc310d2bc47090fd2219c33984fefc85986a43319685509ebb6f4" At="8"/>
+            <Line Type="bytes32" Address="0x00a88697" Value="0x000001c2" OrigLen="20" OrigHash="sha256:c4c5b929ee76a51dda897794b65eb0f9da5159f840286a9a1940eaba0155b13f" At="8"/>
+            <Line Type="bytes32" Address="0x00a8867b" Value="0x00000320" OrigLen="20" OrigHash="sha256:35eb8939a65e5a232e57b60e610b26da19ed3a7402ad5481ad1331539fc4258c" At="8"/>
+            <Line Type="bytes32" Address="0x00a88680" Value="0x000001c2" OrigLen="20" OrigHash="sha256:50ba2e82ef2162b480b297590396d550cba47e47a8a9fe553b7fbd5bb733669a" At="8"/>
+            <Line Type="bytes32" Address="0x00a88447" Value="0x00000640" OrigLen="20" OrigHash="sha256:9a0df30eb8e26724d131d8c6b4c965582ac89068d15bd7994d62607196ecaf8a" At="8"/>
+            <Line Type="bytes32" Address="0x00a8844d" Value="0x00000384" OrigLen="20" OrigHash="sha256:cfe8d954884b2218a2c32a5a58beecaf712f9fe0045d9086c4ed5f35536e496a" At="8"/>
+            <Line Type="bytes32" Address="0x00a88453" Value="0x00000640" OrigLen="20" OrigHash="sha256:0a50fc04056212022b0228881408d3e386d44561bd3cf323133fb6a3b6146ec2" At="8"/>
+            <Line Type="bytes32" Address="0x00a88462" Value="0x00000384" OrigLen="20" OrigHash="sha256:e2fd4c7b759678e471c2afa1540dea5aff45b189e19493ea817a87196cec2566" At="8"/>
+            <Line Type="bytes32" Address="0x00a884d6" Value="0x00000640" OrigLen="20" OrigHash="sha256:0f450ee886eb305062d7d4b4380e7b97fc021c5cf00d7259e77b9227529eca1d" At="8"/>
+            <Line Type="bytes32" Address="0x00a884da" Value="0x00000384" OrigLen="20" OrigHash="sha256:31186bce42c124730c48fbe1ee2d2388d8fb680530ff41e4b847ade5d7c6ad9a" At="8"/>
+            <Line Type="bytes32" Address="0x00a88400" Value="0x00000640" OrigLen="20" OrigHash="sha256:75d86fcc40343896900bf8ba35f1a34cc2ca625fd9cfc276a75b9962cc70d60c" At="8"/>
+            <Line Type="bytes32" Address="0x00a88408" Value="0x00000384" OrigLen="20" OrigHash="sha256:0da85655bcfcf09a59111a443da6561ff693ae72ac887ab783ca3313a95e6057" At="8"/>
+            <Line Type="bytes32" Address="0x00a8840e" Value="0x00000640" OrigLen="20" OrigHash="sha256:85e5126c8cfa983e53e22ed88167c4285abe7866bae6a6805ae838c57b0f80de" At="8"/>
+            <Line Type="bytes32" Address="0x00a88414" Value="0x00000384" OrigLen="20" OrigHash="sha256:4a0697d83e27a5cdd1251a4dd23f37236eeb861c94c2f6801590c115500a0867" At="8"/>
+            <Line Type="bytes32" Address="0x00a87e94" Value="0x00000640" OrigLen="20" OrigHash="sha256:0a8938318c2b8f6fbde08e58410aae777878419233eb2a5cd006980bf78fc10e" At="8"/>
+            <Line Type="bytes32" Address="0x00a87e98" Value="0x00000384" OrigLen="20" OrigHash="sha256:3c92d0a3c1228d34e4285d9862db05de32ebb69d5bfbbc22f0db8ce2d5888d8a" At="8"/>
+            <Line Type="bytes32" Address="0x00a880eb" Value="0x00000640" OrigLen="20" OrigHash="sha256:d8f1210ca4dff43741308eabb49a8a78c08327e6f3cebdfd4b47f4ac1105c007" At="8"/>
+            <Line Type="bytes32" Address="0x00a880ef" Value="0x00000384" OrigLen="20" OrigHash="sha256:0b6067a255b9bfd56aeb9f1135744f0d8fa1e12ceab2330de882c0f994f0d800" At="8"/>
+            <Line Type="bytes32" Address="0x00a89feb" Value="0x00000640" OrigLen="20" OrigHash="sha256:71c2b2e527166a40b4a5018e632653ec58b83e7c07c4f53ecf87c13f895f6e09" At="8"/>
+            <Line Type="bytes32" Address="0x00a89fef" Value="0x00000384" OrigLen="20" OrigHash="sha256:a5dfac0914673d4cc6b074f47eff92506a4e994283948c6faa46fe6bf7471ba6" At="8"/>
+            <Line Type="bytes" Address="0x00fa1d30" Value="40060000840300004006000084030000" OrigLen="32" OrigHash="sha256:2a82d5272a13d9c27ed6a69cd25b4b7faebdc5d4ecc3e1bdae89a6363d042d2d" At="16"/>
+            <Line Type="bytes" Address="0x00fa1f00" Value="0000c84400006144" OrigLen="32" OrigHash="sha256:b2e6fb563b8c4ca8b41ebe6d5640d374f9fc4ed46ab7051cbf1c0d99b5ecefa4" At="16"/>
+            <Line Type="bytes" Address="0x00fc1c88" Value="0000c84400006144" OrigLen="32" OrigHash="sha256:a7821ebed3cadb18b07ad9cee1eaddfc0151646a17b2aa1deacc385a0c16f8f5" At="16"/>
+            <Line Type="bytes" Address="0x00adfa1b" Value="0000c84400006144" OrigLen="32" OrigHash="sha256:0c8f8018bbe110775942cb12a524bb247071e96001d1aa82e9ef3553f08684e4" At="16"/>
+            <Line Type="bytes" Address="0x00fcd400" Value="0000c84400006144" OrigLen="32" OrigHash="sha256:0ebb03ff98b72278f3ca6f95bce21cc737a7a7a214df87827bfa89d64b99dc93" At="16"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Mobile Suit Gundam Extreme VS. Maxi Boost ON" Name="Resolution Patch - 1440p" Note="Renders at 2560x1440: the 3D scene, menus and HUD, and the picture the game hands to the display. Requires setting DMEM to 4096 MB." Author="Robot vs exMBO" PatchVer="2.0" AppVer="01.15" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes32" Address="0x00a8864a" Value="0x00000a00" OrigLen="20" OrigHash="sha256:b8024e2b1fdd22e57a9476c10af2971545a140d680fee52ce90f5200147cc78e" At="8"/>
+            <Line Type="bytes32" Address="0x00a8864f" Value="0x000005a0" OrigLen="28" OrigHash="sha256:0893a1e2cae9f8c758c25a9d9fb80775b1b50799d1dbc8bfb919df4fb60731ec" At="16"/>
+            <Line Type="bytes32" Address="0x00a886b0" Value="0x00000a00" OrigLen="24" OrigHash="sha256:c9b76af08fe6e4d1b6b32546b3c9ee6b9889c2498078011f57f0d754c60fe1a4" At="12"/>
+            <Line Type="bytes32" Address="0x00a886b5" Value="0x000005a0" OrigLen="28" OrigHash="sha256:08a04a506eb9a76dce20e87c89692cff9e9b6a33c59bc965f5030c4404bb999e" At="16"/>
+            <Line Type="bytes32" Address="0x00a886e9" Value="0x00000a00" OrigLen="24" OrigHash="sha256:80a436193c329c4949b1d6cbcd92f7d1fa3cce57998135583d4e38c932a542f6" At="12"/>
+            <Line Type="bytes32" Address="0x00a886ee" Value="0x000005a0" OrigLen="20" OrigHash="sha256:65f1d49524d0f789694d3faf16b82e851ff6dfdeebadb5ddd5d6a907053c0d79" At="8"/>
+            <Line Type="bytes32" Address="0x00a88812" Value="0x00000a00" OrigLen="24" OrigHash="sha256:6c4fa522e1cca4196423b6216e34eec24d0d2d19e42d1695b5a63494cb494231" At="12"/>
+            <Line Type="bytes32" Address="0x00a88817" Value="0x000005a0" OrigLen="28" OrigHash="sha256:55a206c3208434aa851db99cb24665a08844d3adc21e1fdae9252e5618311c30" At="16"/>
+            <Line Type="bytes32" Address="0x00a8882d" Value="0x00000a00" OrigLen="24" OrigHash="sha256:28464839d7227a0fb98d64fe051c904ad3c202e0b841232e8c1bab394628688a" At="12"/>
+            <Line Type="bytes32" Address="0x00a88832" Value="0x000005a0" OrigLen="28" OrigHash="sha256:93d80beb1b01be181ebdc41472a07d38eddf78bd336723fc85199eeeb2af0022" At="16"/>
+            <Line Type="bytes32" Address="0x00a88848" Value="0x00000a00" OrigLen="24" OrigHash="sha256:5780f782806a507f12c13a84e2f4a7b1e6d26802c0617ba6ec3f60910a91c819" At="12"/>
+            <Line Type="bytes32" Address="0x00a8884d" Value="0x000005a0" OrigLen="28" OrigHash="sha256:2dec89740e9176a918ada688beb31baefdb87590577859f87d0ca6984d47e967" At="16"/>
+            <Line Type="bytes32" Address="0x00a88863" Value="0x00000a00" OrigLen="24" OrigHash="sha256:b62cb777007eba8edcf53fd0c455ef7a6c73c4bca4d9ac8ca4741e9651763b1e" At="12"/>
+            <Line Type="bytes32" Address="0x00a88868" Value="0x000005a0" OrigLen="28" OrigHash="sha256:233aff25c7c3971bd752574d554e69d5e511660f1ae06a67dc36633cd91001c5" At="16"/>
+            <Line Type="bytes32" Address="0x00a8890e" Value="0x00000a00" OrigLen="20" OrigHash="sha256:119d8b8cdbe2df9a64c4b48d132ae9542a1be471be59cfea309ea1b9a11f2c53" At="8"/>
+            <Line Type="bytes32" Address="0x00a88913" Value="0x000005a0" OrigLen="20" OrigHash="sha256:7868f4c472a352797c81e23d2f026cae886ff9c77216a75b6fa495a1bdca37fc" At="8"/>
+            <Line Type="bytes32" Address="0x00a8892c" Value="0x00000a00" OrigLen="20" OrigHash="sha256:fd2576f1140fa4f120fe4b768681579ed31a5bb9c2098044103e07f046e7eb12" At="8"/>
+            <Line Type="bytes32" Address="0x00a88931" Value="0x000005a0" OrigLen="28" OrigHash="sha256:24728c60446e62c91d5a78b4ad5cec93476634ca1600109e9466ed942cec188e" At="16"/>
+            <Line Type="bytes32" Address="0x00a889ab" Value="0x00000a00" OrigLen="24" OrigHash="sha256:7a8555c93edc39264b431615e81eebbb49d79a2274e1514e17e85ed570628ba6" At="12"/>
+            <Line Type="bytes32" Address="0x00a889b0" Value="0x000005a0" OrigLen="20" OrigHash="sha256:287b5de2a3d0ad88e9048661e0670c06257ee4cb0e04ffc7cf552a6cdafc0626" At="8"/>
+            <Line Type="bytes32" Address="0x00a889e7" Value="0x00000a00" OrigLen="24" OrigHash="sha256:7819525198fe310e397fe53001e3698ff284a86ffdc0e003edc603caac7408ca" At="12"/>
+            <Line Type="bytes32" Address="0x00a889ec" Value="0x000005a0" OrigLen="28" OrigHash="sha256:4148d56390c2b38b7646fcd2725f132dd363b9ca915be9d39151ed1e47708f13" At="16"/>
+            <Line Type="bytes32" Address="0x00a887f7" Value="0x00000a00" OrigLen="20" OrigHash="sha256:3ac028dc84eace9be51008fb75b2b9ba804712017c0b7c40b8782b2e2a0b534e" At="8"/>
+            <Line Type="bytes32" Address="0x00a88692" Value="0x00000500" OrigLen="20" OrigHash="sha256:86b7dcaf813fc310d2bc47090fd2219c33984fefc85986a43319685509ebb6f4" At="8"/>
+            <Line Type="bytes32" Address="0x00a88697" Value="0x000002d0" OrigLen="20" OrigHash="sha256:c4c5b929ee76a51dda897794b65eb0f9da5159f840286a9a1940eaba0155b13f" At="8"/>
+            <Line Type="bytes32" Address="0x00a8867b" Value="0x00000500" OrigLen="20" OrigHash="sha256:35eb8939a65e5a232e57b60e610b26da19ed3a7402ad5481ad1331539fc4258c" At="8"/>
+            <Line Type="bytes32" Address="0x00a88680" Value="0x000002d0" OrigLen="20" OrigHash="sha256:50ba2e82ef2162b480b297590396d550cba47e47a8a9fe553b7fbd5bb733669a" At="8"/>
+            <Line Type="bytes32" Address="0x00a88447" Value="0x00000a00" OrigLen="20" OrigHash="sha256:9a0df30eb8e26724d131d8c6b4c965582ac89068d15bd7994d62607196ecaf8a" At="8"/>
+            <Line Type="bytes32" Address="0x00a8844d" Value="0x000005a0" OrigLen="20" OrigHash="sha256:cfe8d954884b2218a2c32a5a58beecaf712f9fe0045d9086c4ed5f35536e496a" At="8"/>
+            <Line Type="bytes32" Address="0x00a88453" Value="0x00000a00" OrigLen="20" OrigHash="sha256:0a50fc04056212022b0228881408d3e386d44561bd3cf323133fb6a3b6146ec2" At="8"/>
+            <Line Type="bytes32" Address="0x00a88462" Value="0x000005a0" OrigLen="20" OrigHash="sha256:e2fd4c7b759678e471c2afa1540dea5aff45b189e19493ea817a87196cec2566" At="8"/>
+            <Line Type="bytes32" Address="0x00a884d6" Value="0x00000a00" OrigLen="20" OrigHash="sha256:0f450ee886eb305062d7d4b4380e7b97fc021c5cf00d7259e77b9227529eca1d" At="8"/>
+            <Line Type="bytes32" Address="0x00a884da" Value="0x000005a0" OrigLen="20" OrigHash="sha256:31186bce42c124730c48fbe1ee2d2388d8fb680530ff41e4b847ade5d7c6ad9a" At="8"/>
+            <Line Type="bytes32" Address="0x00a88400" Value="0x00000a00" OrigLen="20" OrigHash="sha256:75d86fcc40343896900bf8ba35f1a34cc2ca625fd9cfc276a75b9962cc70d60c" At="8"/>
+            <Line Type="bytes32" Address="0x00a88408" Value="0x000005a0" OrigLen="20" OrigHash="sha256:0da85655bcfcf09a59111a443da6561ff693ae72ac887ab783ca3313a95e6057" At="8"/>
+            <Line Type="bytes32" Address="0x00a8840e" Value="0x00000a00" OrigLen="20" OrigHash="sha256:85e5126c8cfa983e53e22ed88167c4285abe7866bae6a6805ae838c57b0f80de" At="8"/>
+            <Line Type="bytes32" Address="0x00a88414" Value="0x000005a0" OrigLen="20" OrigHash="sha256:4a0697d83e27a5cdd1251a4dd23f37236eeb861c94c2f6801590c115500a0867" At="8"/>
+            <Line Type="bytes32" Address="0x00a87e94" Value="0x00000a00" OrigLen="20" OrigHash="sha256:0a8938318c2b8f6fbde08e58410aae777878419233eb2a5cd006980bf78fc10e" At="8"/>
+            <Line Type="bytes32" Address="0x00a87e98" Value="0x000005a0" OrigLen="20" OrigHash="sha256:3c92d0a3c1228d34e4285d9862db05de32ebb69d5bfbbc22f0db8ce2d5888d8a" At="8"/>
+            <Line Type="bytes32" Address="0x00a880eb" Value="0x00000a00" OrigLen="20" OrigHash="sha256:d8f1210ca4dff43741308eabb49a8a78c08327e6f3cebdfd4b47f4ac1105c007" At="8"/>
+            <Line Type="bytes32" Address="0x00a880ef" Value="0x000005a0" OrigLen="20" OrigHash="sha256:0b6067a255b9bfd56aeb9f1135744f0d8fa1e12ceab2330de882c0f994f0d800" At="8"/>
+            <Line Type="bytes32" Address="0x00a89feb" Value="0x00000a00" OrigLen="20" OrigHash="sha256:71c2b2e527166a40b4a5018e632653ec58b83e7c07c4f53ecf87c13f895f6e09" At="8"/>
+            <Line Type="bytes32" Address="0x00a89fef" Value="0x000005a0" OrigLen="20" OrigHash="sha256:a5dfac0914673d4cc6b074f47eff92506a4e994283948c6faa46fe6bf7471ba6" At="8"/>
+            <Line Type="bytes" Address="0x00fa1d30" Value="000a0000a0050000000a0000a0050000" OrigLen="32" OrigHash="sha256:2a82d5272a13d9c27ed6a69cd25b4b7faebdc5d4ecc3e1bdae89a6363d042d2d" At="16"/>
+            <Line Type="bytes" Address="0x00fa1f00" Value="000020450000b444" OrigLen="32" OrigHash="sha256:b2e6fb563b8c4ca8b41ebe6d5640d374f9fc4ed46ab7051cbf1c0d99b5ecefa4" At="16"/>
+            <Line Type="bytes" Address="0x00fc1c88" Value="000020450000b444" OrigLen="32" OrigHash="sha256:a7821ebed3cadb18b07ad9cee1eaddfc0151646a17b2aa1deacc385a0c16f8f5" At="16"/>
+            <Line Type="bytes" Address="0x00adfa1b" Value="000020450000b444" OrigLen="32" OrigHash="sha256:0c8f8018bbe110775942cb12a524bb247071e96001d1aa82e9ef3553f08684e4" At="16"/>
+            <Line Type="bytes" Address="0x00fcd400" Value="000020450000b444" OrigLen="32" OrigHash="sha256:0ebb03ff98b72278f3ca6f95bce21cc737a7a7a214df87827bfa89d64b99dc93" At="16"/>
+            <Line Type="bytes32" Address="0x00a85a67" Value="0xf0000000" OrigLen="20" OrigHash="sha256:40f27bd71a60a4bc9fc4306f3db3e6afd8612ba0b968561ed7752acc3c4914b6" At="8"/>
+            <Line Type="bytes32" Address="0x00a85aa7" Value="0xf0000000" OrigLen="20" OrigHash="sha256:b725a3ad8e185fe2cfacc8fce11d989e62bc1f7b849d1a20dd6a812cf95e0cc2" At="8"/>
+            <Line Type="bytes32" Address="0x00a86160" Value="0xf0000000" OrigLen="20" OrigHash="sha256:568b8fa5af0cbd6536b6755a4fe481616cf12c982fdb65982fbb7263746570d9" At="8"/>
+            <Line Type="bytes32" Address="0x00a86212" Value="0xf0000000" OrigLen="20" OrigHash="sha256:d4c1f1ee1b2932847b372da35c181cb34b83f679edf4d577cc796b4e97e0dc31" At="8"/>
+            <Line Type="bytes32" Address="0x00a86247" Value="0xf0000000" OrigLen="20" OrigHash="sha256:df4e8b187aba2ed19cfb2a00df75ca5bedbf4ffd1cc459f01122f52319f4d862" At="8"/>
+            <Line Type="bytes32" Address="0x00a85983" Value="0x80000000" OrigLen="20" OrigHash="sha256:757b036817c3ee8d6cd2d7c9c90a72541c4effa744ccec0988b630d035f1be3c" At="8"/>
+            <Line Type="bytes32" Address="0x00a859c0" Value="0x80000000" OrigLen="20" OrigHash="sha256:58b9cdec7c873c5a212ada105ead03eaa68058a3ef8297e63d3952b047116ae2" At="8"/>
+            <Line Type="bytes32" Address="0x00a8605b" Value="0x80000000" OrigLen="20" OrigHash="sha256:46ee294476a5804e3d99dd692ea439587cd6b4beba061f1add0206336c4041df" At="8"/>
+            <Line Type="bytes32" Address="0x00a8606a" Value="0x7fffffc0" OrigLen="20" OrigHash="sha256:f350218e167637bc2a58d6d47e946290fb71a08761996394dd419bdde01b1e01" At="8"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Mobile Suit Gundam Extreme VS. Maxi Boost ON" Name="Resolution Patch - 1800p" Note="Renders at 3200x1800: the 3D scene, menus and HUD, and the picture the game hands to the display. Requires setting DMEM to 4096 MB." Author="Robot vs exMBO" PatchVer="2.0" AppVer="01.15" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes32" Address="0x00a8864a" Value="0x00000c80" OrigLen="20" OrigHash="sha256:b8024e2b1fdd22e57a9476c10af2971545a140d680fee52ce90f5200147cc78e" At="8"/>
+            <Line Type="bytes32" Address="0x00a8864f" Value="0x00000708" OrigLen="28" OrigHash="sha256:0893a1e2cae9f8c758c25a9d9fb80775b1b50799d1dbc8bfb919df4fb60731ec" At="16"/>
+            <Line Type="bytes32" Address="0x00a886b0" Value="0x00000c80" OrigLen="24" OrigHash="sha256:c9b76af08fe6e4d1b6b32546b3c9ee6b9889c2498078011f57f0d754c60fe1a4" At="12"/>
+            <Line Type="bytes32" Address="0x00a886b5" Value="0x00000708" OrigLen="28" OrigHash="sha256:08a04a506eb9a76dce20e87c89692cff9e9b6a33c59bc965f5030c4404bb999e" At="16"/>
+            <Line Type="bytes32" Address="0x00a886e9" Value="0x00000c80" OrigLen="24" OrigHash="sha256:80a436193c329c4949b1d6cbcd92f7d1fa3cce57998135583d4e38c932a542f6" At="12"/>
+            <Line Type="bytes32" Address="0x00a886ee" Value="0x00000708" OrigLen="20" OrigHash="sha256:65f1d49524d0f789694d3faf16b82e851ff6dfdeebadb5ddd5d6a907053c0d79" At="8"/>
+            <Line Type="bytes32" Address="0x00a88812" Value="0x00000c80" OrigLen="24" OrigHash="sha256:6c4fa522e1cca4196423b6216e34eec24d0d2d19e42d1695b5a63494cb494231" At="12"/>
+            <Line Type="bytes32" Address="0x00a88817" Value="0x00000708" OrigLen="28" OrigHash="sha256:55a206c3208434aa851db99cb24665a08844d3adc21e1fdae9252e5618311c30" At="16"/>
+            <Line Type="bytes32" Address="0x00a8882d" Value="0x00000c80" OrigLen="24" OrigHash="sha256:28464839d7227a0fb98d64fe051c904ad3c202e0b841232e8c1bab394628688a" At="12"/>
+            <Line Type="bytes32" Address="0x00a88832" Value="0x00000708" OrigLen="28" OrigHash="sha256:93d80beb1b01be181ebdc41472a07d38eddf78bd336723fc85199eeeb2af0022" At="16"/>
+            <Line Type="bytes32" Address="0x00a88848" Value="0x00000c80" OrigLen="24" OrigHash="sha256:5780f782806a507f12c13a84e2f4a7b1e6d26802c0617ba6ec3f60910a91c819" At="12"/>
+            <Line Type="bytes32" Address="0x00a8884d" Value="0x00000708" OrigLen="28" OrigHash="sha256:2dec89740e9176a918ada688beb31baefdb87590577859f87d0ca6984d47e967" At="16"/>
+            <Line Type="bytes32" Address="0x00a88863" Value="0x00000c80" OrigLen="24" OrigHash="sha256:b62cb777007eba8edcf53fd0c455ef7a6c73c4bca4d9ac8ca4741e9651763b1e" At="12"/>
+            <Line Type="bytes32" Address="0x00a88868" Value="0x00000708" OrigLen="28" OrigHash="sha256:233aff25c7c3971bd752574d554e69d5e511660f1ae06a67dc36633cd91001c5" At="16"/>
+            <Line Type="bytes32" Address="0x00a8890e" Value="0x00000c80" OrigLen="20" OrigHash="sha256:119d8b8cdbe2df9a64c4b48d132ae9542a1be471be59cfea309ea1b9a11f2c53" At="8"/>
+            <Line Type="bytes32" Address="0x00a88913" Value="0x00000708" OrigLen="20" OrigHash="sha256:7868f4c472a352797c81e23d2f026cae886ff9c77216a75b6fa495a1bdca37fc" At="8"/>
+            <Line Type="bytes32" Address="0x00a8892c" Value="0x00000c80" OrigLen="20" OrigHash="sha256:fd2576f1140fa4f120fe4b768681579ed31a5bb9c2098044103e07f046e7eb12" At="8"/>
+            <Line Type="bytes32" Address="0x00a88931" Value="0x00000708" OrigLen="28" OrigHash="sha256:24728c60446e62c91d5a78b4ad5cec93476634ca1600109e9466ed942cec188e" At="16"/>
+            <Line Type="bytes32" Address="0x00a889ab" Value="0x00000c80" OrigLen="24" OrigHash="sha256:7a8555c93edc39264b431615e81eebbb49d79a2274e1514e17e85ed570628ba6" At="12"/>
+            <Line Type="bytes32" Address="0x00a889b0" Value="0x00000708" OrigLen="20" OrigHash="sha256:287b5de2a3d0ad88e9048661e0670c06257ee4cb0e04ffc7cf552a6cdafc0626" At="8"/>
+            <Line Type="bytes32" Address="0x00a889e7" Value="0x00000c80" OrigLen="24" OrigHash="sha256:7819525198fe310e397fe53001e3698ff284a86ffdc0e003edc603caac7408ca" At="12"/>
+            <Line Type="bytes32" Address="0x00a889ec" Value="0x00000708" OrigLen="28" OrigHash="sha256:4148d56390c2b38b7646fcd2725f132dd363b9ca915be9d39151ed1e47708f13" At="16"/>
+            <Line Type="bytes32" Address="0x00a887f7" Value="0x00000c80" OrigLen="20" OrigHash="sha256:3ac028dc84eace9be51008fb75b2b9ba804712017c0b7c40b8782b2e2a0b534e" At="8"/>
+            <Line Type="bytes32" Address="0x00a88692" Value="0x00000640" OrigLen="20" OrigHash="sha256:86b7dcaf813fc310d2bc47090fd2219c33984fefc85986a43319685509ebb6f4" At="8"/>
+            <Line Type="bytes32" Address="0x00a88697" Value="0x00000384" OrigLen="20" OrigHash="sha256:c4c5b929ee76a51dda897794b65eb0f9da5159f840286a9a1940eaba0155b13f" At="8"/>
+            <Line Type="bytes32" Address="0x00a8867b" Value="0x00000640" OrigLen="20" OrigHash="sha256:35eb8939a65e5a232e57b60e610b26da19ed3a7402ad5481ad1331539fc4258c" At="8"/>
+            <Line Type="bytes32" Address="0x00a88680" Value="0x00000384" OrigLen="20" OrigHash="sha256:50ba2e82ef2162b480b297590396d550cba47e47a8a9fe553b7fbd5bb733669a" At="8"/>
+            <Line Type="bytes32" Address="0x00a88447" Value="0x00000c80" OrigLen="20" OrigHash="sha256:9a0df30eb8e26724d131d8c6b4c965582ac89068d15bd7994d62607196ecaf8a" At="8"/>
+            <Line Type="bytes32" Address="0x00a8844d" Value="0x00000708" OrigLen="20" OrigHash="sha256:cfe8d954884b2218a2c32a5a58beecaf712f9fe0045d9086c4ed5f35536e496a" At="8"/>
+            <Line Type="bytes32" Address="0x00a88453" Value="0x00000c80" OrigLen="20" OrigHash="sha256:0a50fc04056212022b0228881408d3e386d44561bd3cf323133fb6a3b6146ec2" At="8"/>
+            <Line Type="bytes32" Address="0x00a88462" Value="0x00000708" OrigLen="20" OrigHash="sha256:e2fd4c7b759678e471c2afa1540dea5aff45b189e19493ea817a87196cec2566" At="8"/>
+            <Line Type="bytes32" Address="0x00a884d6" Value="0x00000c80" OrigLen="20" OrigHash="sha256:0f450ee886eb305062d7d4b4380e7b97fc021c5cf00d7259e77b9227529eca1d" At="8"/>
+            <Line Type="bytes32" Address="0x00a884da" Value="0x00000708" OrigLen="20" OrigHash="sha256:31186bce42c124730c48fbe1ee2d2388d8fb680530ff41e4b847ade5d7c6ad9a" At="8"/>
+            <Line Type="bytes32" Address="0x00a88400" Value="0x00000c80" OrigLen="20" OrigHash="sha256:75d86fcc40343896900bf8ba35f1a34cc2ca625fd9cfc276a75b9962cc70d60c" At="8"/>
+            <Line Type="bytes32" Address="0x00a88408" Value="0x00000708" OrigLen="20" OrigHash="sha256:0da85655bcfcf09a59111a443da6561ff693ae72ac887ab783ca3313a95e6057" At="8"/>
+            <Line Type="bytes32" Address="0x00a8840e" Value="0x00000c80" OrigLen="20" OrigHash="sha256:85e5126c8cfa983e53e22ed88167c4285abe7866bae6a6805ae838c57b0f80de" At="8"/>
+            <Line Type="bytes32" Address="0x00a88414" Value="0x00000708" OrigLen="20" OrigHash="sha256:4a0697d83e27a5cdd1251a4dd23f37236eeb861c94c2f6801590c115500a0867" At="8"/>
+            <Line Type="bytes32" Address="0x00a87e94" Value="0x00000c80" OrigLen="20" OrigHash="sha256:0a8938318c2b8f6fbde08e58410aae777878419233eb2a5cd006980bf78fc10e" At="8"/>
+            <Line Type="bytes32" Address="0x00a87e98" Value="0x00000708" OrigLen="20" OrigHash="sha256:3c92d0a3c1228d34e4285d9862db05de32ebb69d5bfbbc22f0db8ce2d5888d8a" At="8"/>
+            <Line Type="bytes32" Address="0x00a880eb" Value="0x00000c80" OrigLen="20" OrigHash="sha256:d8f1210ca4dff43741308eabb49a8a78c08327e6f3cebdfd4b47f4ac1105c007" At="8"/>
+            <Line Type="bytes32" Address="0x00a880ef" Value="0x00000708" OrigLen="20" OrigHash="sha256:0b6067a255b9bfd56aeb9f1135744f0d8fa1e12ceab2330de882c0f994f0d800" At="8"/>
+            <Line Type="bytes32" Address="0x00a89feb" Value="0x00000c80" OrigLen="20" OrigHash="sha256:71c2b2e527166a40b4a5018e632653ec58b83e7c07c4f53ecf87c13f895f6e09" At="8"/>
+            <Line Type="bytes32" Address="0x00a89fef" Value="0x00000708" OrigLen="20" OrigHash="sha256:a5dfac0914673d4cc6b074f47eff92506a4e994283948c6faa46fe6bf7471ba6" At="8"/>
+            <Line Type="bytes" Address="0x00fa1d30" Value="800c000008070000800c000008070000" OrigLen="32" OrigHash="sha256:2a82d5272a13d9c27ed6a69cd25b4b7faebdc5d4ecc3e1bdae89a6363d042d2d" At="16"/>
+            <Line Type="bytes" Address="0x00fa1f00" Value="000048450000e144" OrigLen="32" OrigHash="sha256:b2e6fb563b8c4ca8b41ebe6d5640d374f9fc4ed46ab7051cbf1c0d99b5ecefa4" At="16"/>
+            <Line Type="bytes" Address="0x00fc1c88" Value="000048450000e144" OrigLen="32" OrigHash="sha256:a7821ebed3cadb18b07ad9cee1eaddfc0151646a17b2aa1deacc385a0c16f8f5" At="16"/>
+            <Line Type="bytes" Address="0x00adfa1b" Value="000048450000e144" OrigLen="32" OrigHash="sha256:0c8f8018bbe110775942cb12a524bb247071e96001d1aa82e9ef3553f08684e4" At="16"/>
+            <Line Type="bytes" Address="0x00fcd400" Value="000048450000e144" OrigLen="32" OrigHash="sha256:0ebb03ff98b72278f3ca6f95bce21cc737a7a7a214df87827bfa89d64b99dc93" At="16"/>
+            <Line Type="bytes32" Address="0x00a85a67" Value="0xf0000000" OrigLen="20" OrigHash="sha256:40f27bd71a60a4bc9fc4306f3db3e6afd8612ba0b968561ed7752acc3c4914b6" At="8"/>
+            <Line Type="bytes32" Address="0x00a85aa7" Value="0xf0000000" OrigLen="20" OrigHash="sha256:b725a3ad8e185fe2cfacc8fce11d989e62bc1f7b849d1a20dd6a812cf95e0cc2" At="8"/>
+            <Line Type="bytes32" Address="0x00a86160" Value="0xf0000000" OrigLen="20" OrigHash="sha256:568b8fa5af0cbd6536b6755a4fe481616cf12c982fdb65982fbb7263746570d9" At="8"/>
+            <Line Type="bytes32" Address="0x00a86212" Value="0xf0000000" OrigLen="20" OrigHash="sha256:d4c1f1ee1b2932847b372da35c181cb34b83f679edf4d577cc796b4e97e0dc31" At="8"/>
+            <Line Type="bytes32" Address="0x00a86247" Value="0xf0000000" OrigLen="20" OrigHash="sha256:df4e8b187aba2ed19cfb2a00df75ca5bedbf4ffd1cc459f01122f52319f4d862" At="8"/>
+            <Line Type="bytes32" Address="0x00a85983" Value="0x80000000" OrigLen="20" OrigHash="sha256:757b036817c3ee8d6cd2d7c9c90a72541c4effa744ccec0988b630d035f1be3c" At="8"/>
+            <Line Type="bytes32" Address="0x00a859c0" Value="0x80000000" OrigLen="20" OrigHash="sha256:58b9cdec7c873c5a212ada105ead03eaa68058a3ef8297e63d3952b047116ae2" At="8"/>
+            <Line Type="bytes32" Address="0x00a8605b" Value="0x80000000" OrigLen="20" OrigHash="sha256:46ee294476a5804e3d99dd692ea439587cd6b4beba061f1add0206336c4041df" At="8"/>
+            <Line Type="bytes32" Address="0x00a8606a" Value="0x7fffffc0" OrigLen="20" OrigHash="sha256:f350218e167637bc2a58d6d47e946290fb71a08761996394dd419bdde01b1e01" At="8"/>
+        </PatchList>
+    </Metadata>
+</Patch>

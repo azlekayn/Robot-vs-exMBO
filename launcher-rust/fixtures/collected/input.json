@@ -1,0 +1,46 @@
+{
+  "settings": {
+    "game_dir": "D:\\Games\\SANCTUARY",
+    "ui_language": "pt",
+    "monitor": "1",
+    "hdr": true,
+    "gpu_id": "0",
+    "controls": {
+      "key": {
+        "cross": "Space",
+        "square": "F"
+      },
+      "pad": {
+        "cross": "b"
+      }
+    },
+    "controls_layout": 2,
+    "game_patches": {
+      "CUSA18758": [
+        "Skip Intro"
+      ]
+    }
+  },
+  "ini_lines": [
+    "# exmbo settings (in-game menu: Insert / R3+L2)",
+    "upscaler=fsr3",
+    "fps_limit=60",
+    "extra=a=b"
+  ],
+  "edits": {
+    "app": {
+      "close_on_play": true
+    },
+    "ini": {
+      "fps_limit": "120",
+      "vsync": "0"
+    }
+  },
+  "env": {
+    "EXMBO_GAME_DIR": "D:\\Games\\CUSA18758",
+    "EXMBO_GPU_ID": "7",
+    "SDL_VIDEODRIVER": "windows",
+    "PYTHONPATH": "C:\\lib",
+    "UNRELATED": "dropped"
+  }
+}

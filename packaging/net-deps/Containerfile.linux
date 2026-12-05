@@ -1,0 +1,72 @@
+# Build image for the pinned Linux network-dependency prefix.
+#
+# Reproducibility: the base is pinned by its amd64 manifest digest, the package set comes from a
+# past Ubuntu snapshot, and the direct packages are version-pinned from that snapshot. The only
+# mutable step is the CA/curl bootstrap from the signed Ubuntu archive over HTTP (the base image
+# has no CA bundle yet); nothing that affects the produced static archives comes from the live
+# archive. The snapshot InRelease hashes are checked before apt is pointed at the snapshot, so a
+# clamped or drifted snapshot fails closed instead of silently moving. jammy-backports is removed
+# from the sources: nothing here needs it, and the three-suite snapshot assertion stays minimal.
+ARG UBUNTU_IMAGE=docker.io/library/ubuntu:22.04@sha256:b682e31336cc8e0a73ed91ab32b7a95e32591c5ff09994490a20accf9b3600f9
+FROM ${UBUNTU_IMAGE}
+SHELL ["/bin/bash", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Past snapshot (2026-12-02T17:00Z). snapshot.ubuntu.com clamps an unknown/future ID to the
+# current archive; the hashes below are the signed InRelease files served for this ID.
+ARG UBUNTU_SNAPSHOT=20261202T170000Z
+ARG UBUNTU_SNAPSHOT_JAMMY_SHA256=c14060cd8c6d625874dfcb9523a35a395bf4865c28b6b6a82569ef326fe92dc6
+ARG UBUNTU_SNAPSHOT_JAMMY_UPDATES_SHA256=25078cdad402639ac621a22e111ad734311f2379a1f2c1951f94274eb60c2586
+ARG UBUNTU_SNAPSHOT_JAMMY_SECURITY_SHA256=02a9c91f8d2484da1f56fa4f9c0f8ff717c08389a5fe8786105ab4675667d91c
+
+# Bootstrap only the transport (CA bundle + curl) from the signed live archive; 22.04's base
+# image has neither. Documented residual: these two packages are not snapshot-pinned, but they
+# are transport only and every package listed below comes from the immutable snapshot.
+RUN set -eux; \
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do \
+        [ -f "$f" ] || continue; \
+        case "$f" in \
+            *.sources) sed -i -E 's/(^|[[:space:]])jammy-backports([[:space:]]|$)/ /g' "$f" ;; \
+            *) sed -i '/jammy-backports/d' "$f" ;; \
+        esac; \
+    done; \
+    ! grep -rq 'jammy-backports' /etc/apt/sources.list /etc/apt/sources.list.d; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        ca-certificates=20261130ubuntu0.22.04.1 curl=7.81.0-1ubuntu1.30; \
+    rm -rf /var/lib/apt/lists/*
+
+RUN set -eux; \
+    for suite in jammy jammy-updates jammy-security; do \
+        case "$suite" in \
+            jammy) want=$UBUNTU_SNAPSHOT_JAMMY_SHA256 ;; \
+            jammy-updates) want=$UBUNTU_SNAPSHOT_JAMMY_UPDATES_SHA256 ;; \
+            jammy-security) want=$UBUNTU_SNAPSHOT_JAMMY_SECURITY_SHA256 ;; \
+        esac; \
+        curl --proto '=https' --proto-redir '=https' -fsSL \
+            "https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/dists/${suite}/InRelease" \
+            -o "/tmp/InRelease.${suite}"; \
+        printf '%s  %s\n' "$want" "/tmp/InRelease.${suite}" | sha256sum -c -; \
+    done; \
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do \
+        [ -f "$f" ] || continue; \
+        sed -i "s|http://archive.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}|g; s|http://security.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}|g" "$f"; \
+        case "$f" in \
+            *.sources) sed -i -E 's/(^|[[:space:]])jammy-backports([[:space:]]|$)/ /g' "$f" ;; \
+            *) sed -i '/jammy-backports/d' "$f" ;; \
+        esac; \
+    done; \
+    ! grep -rq 'jammy-backports' /etc/apt/sources.list /etc/apt/sources.list.d; \
+    apt-get -o Acquire::Check-Valid-Until=false update; \
+    apt-get install -y --no-install-recommends \
+        build-essential=12.9ubuntu3 \
+        cmake=3.22.1-1ubuntu1.22.04.2 \
+        gnupg=2.2.27-3ubuntu2.5 \
+        ninja-build=1.10.1-1 \
+        perl=5.34.0-3ubuntu1.10 \
+        python3=3.10.6-1~22.04.1 \
+        unzip=6.0-26ubuntu3.2 \
+        xz-utils=5.2.5-2ubuntu1.2; \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src

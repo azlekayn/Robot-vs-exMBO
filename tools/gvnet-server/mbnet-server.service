@@ -1,0 +1,36 @@
+# MAXIBOOST ON's matching server (gvnet-server) as a systemd user service, for a PC or a small
+# always-on box that hosts games:
+#
+#   install -D -m 755 tools/gvnet-server/out/gvnet-server ~/.local/bin/mbnet-server
+#   cp tools/gvnet-server/mbnet-server.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now mbnet-server
+#   loginctl enable-linger          # keeps running without a login session
+#   journalctl --user -u mbnet-server -f
+#
+# The installed name is mbnet-server, not gvnet-server: a GUNDAM VERSUS port's gvserver finds and
+# stops a process named gvnet-server. Port 31333 (TCP) and 31334 (UDP) leave 31313-31315 to a real
+# shadNet/GODZILLA server and 31323-31324 to GUNDAM VERSUS's gvnet-server. Status is loopback-only
+# at http://127.0.0.1:31336/status and trusts direct loopback clients for detail
+# (--status-trust-loopback); never put a reverse proxy in front of this port without a token.
+#
+# LAN discovery (--announce) is NOT enabled here: an internet-facing server must not answer UDP
+# queries. Add --announce only for a trusted-LAN host.
+#
+# Secrets: put GVNET_PASSWORD=... and/or GVNET_STATUS_TOKEN=... in
+# ~/.config/mbnet-server.env (mode 0600), not in ExecStart, so they do not appear in ps/journal.
+[Unit]
+Description=MAXIBOOST ON (mbport) matching server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/mbnet-server --bind 0.0.0.0 --port 31333 \
+    --name %H --status-port 31336 --status-bind 127.0.0.1 --status-trust-loopback
+Environment=GVNET_WORLDS=10
+EnvironmentFile=-%h/.config/mbnet-server.env
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

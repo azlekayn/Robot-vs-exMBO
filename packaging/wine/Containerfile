@@ -1,0 +1,90 @@
+# Pinned Wine 10.0 image for the Windows functional gate (DESIGN §9.2 T1).
+#
+# Wine is built from the upstream release tarball with its OpenPGP signature verified, not from a
+# distribution package. The base image is digest-pinned and the apt packages come from the same
+# reviewed jammy snapshot as packaging/net-deps (three asserted InRelease files, backports off).
+ARG UBUNTU_IMAGE=docker.io/library/ubuntu:22.04@sha256:b682e31336cc8e0a73ed91ab32b7a95e32591c5ff09994490a20accf9b3600f9
+FROM ${UBUNTU_IMAGE}
+SHELL ["/bin/bash", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive
+
+ARG UBUNTU_SNAPSHOT=20261202T170000Z
+ARG UBUNTU_SNAPSHOT_JAMMY_SHA256=c14060cd8c6d625874dfcb9523a35a395bf4865c28b6b6a82569ef326fe92dc6
+ARG UBUNTU_SNAPSHOT_JAMMY_UPDATES_SHA256=25078cdad402639ac621a22e111ad734311f2379a1f2c1951f94274eb60c2586
+ARG UBUNTU_SNAPSHOT_JAMMY_SECURITY_SHA256=02a9c91f8d2484da1f56fa4f9c0f8ff717c08389a5fe8786105ab4675667d91c
+
+# Transport bootstrap only (the base image has no CA bundle); the build packages come from the
+# snapshot. Backports is unused and removed before either update.
+RUN set -eux; \
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do \
+        [ -f "$f" ] || continue; \
+        case "$f" in \
+            *.sources) sed -i -E 's/(^|[[:space:]])jammy-backports([[:space:]]|$)/ /g' "$f" ;; \
+            *) sed -i '/jammy-backports/d' "$f" ;; \
+        esac; \
+    done; \
+    ! grep -rq 'jammy-backports' /etc/apt/sources.list /etc/apt/sources.list.d; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        ca-certificates=20261130ubuntu0.22.04.1 curl=7.81.0-1ubuntu1.30; \
+    rm -rf /var/lib/apt/lists/*
+
+RUN set -eux; \
+    for suite in jammy jammy-updates jammy-security; do \
+        case "$suite" in \
+            jammy) want=$UBUNTU_SNAPSHOT_JAMMY_SHA256 ;; \
+            jammy-updates) want=$UBUNTU_SNAPSHOT_JAMMY_UPDATES_SHA256 ;; \
+            jammy-security) want=$UBUNTU_SNAPSHOT_JAMMY_SECURITY_SHA256 ;; \
+        esac; \
+        curl --proto '=https' --proto-redir '=https' -fsSL \
+            "https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/dists/${suite}/InRelease" \
+            -o "/tmp/InRelease.${suite}"; \
+        printf '%s  %s\n' "$want" "/tmp/InRelease.${suite}" | sha256sum -c -; \
+    done; \
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do \
+        [ -f "$f" ] || continue; \
+        sed -i "s|http://archive.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}|g; s|http://security.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}|g" "$f"; \
+    done; \
+    apt-get -o Acquire::Check-Valid-Until=false update; \
+    apt-get install -y --no-install-recommends \
+        build-essential=12.9ubuntu3 \
+        bison=2:3.8.2+dfsg-1build1 \
+        flex=2.6.4-8build2 \
+        gettext=0.21-4ubuntu4 \
+        gnupg=2.2.27-3ubuntu2.5 \
+        pkg-config=0.29.2-1ubuntu3 \
+        xz-utils=5.2.5-2ubuntu1.2; \
+    rm -rf /var/lib/apt/lists/*
+
+# WineHQ release: hash pin plus Alexandre Julliard's OpenPGP signature. The minimal build has no
+# X11/freetype/gnutls/OpenGL/Vulkan/audio: the gate runs console binaries only.
+WORKDIR /wine-src
+COPY keys/winehq.asc /tmp/winehq.asc
+RUN set -eux; \
+    curl --proto '=https' --proto-redir '=https' -fsSL \
+        -o wine-10.0.tar.xz https://dl.winehq.org/wine/source/10.0/wine-10.0.tar.xz; \
+    curl --proto '=https' --proto-redir '=https' -fsSL \
+        -o wine-10.0.tar.xz.sign https://dl.winehq.org/wine/source/10.0/wine-10.0.tar.xz.sign; \
+    echo "c5e0b3f5f7efafb30e9cd4d9c624b85c583171d33549d933cd3402f341ac3601  wine-10.0.tar.xz" | sha256sum -c -; \
+    gpg --dearmor < /tmp/winehq.asc > /tmp/winehq.gpg; \
+    gpgv --keyring /tmp/winehq.gpg wine-10.0.tar.xz.sign wine-10.0.tar.xz; \
+    tar -xf wine-10.0.tar.xz; \
+    rm wine-10.0.tar.xz wine-10.0.tar.xz.sign; \
+    cd wine-10.0; \
+    ./configure --enable-win64 --disable-tests --without-x --without-freetype \
+        --without-alsa --without-pulse --without-capi --without-dbus --without-gnutls \
+        --without-krb5 --without-netapi --without-opencl --without-opengl --without-oss \
+        --without-sane --without-udev --without-usb --without-v4l2 --without-vulkan \
+        --without-wayland --without-xinerama --without-xshm; \
+    make -j"$(nproc)"; \
+    make install; \
+    ln -s /usr/local/bin/wine64 /usr/local/bin/wine; \
+    cd /; rm -rf /wine-src /tmp/winehq.gpg
+
+ENV WINEPREFIX=/opt/wineprefix WINEDEBUG=-all
+RUN set -eux; \
+    wineboot -u >/tmp/wineboot.log 2>&1 || { cat /tmp/wineboot.log; exit 1; }; \
+    wine --version; \
+    rm -f /tmp/wineboot.log
+
+WORKDIR /gate

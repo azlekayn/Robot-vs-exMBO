@@ -1,0 +1,5 @@
+LIBRARY exmbonet
+EXPORTS
+    exmbonet_init
+    exmbonet_resolve
+    exmbonet_user_authenticated

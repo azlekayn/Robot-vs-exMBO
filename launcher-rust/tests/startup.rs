@@ -1,0 +1,640 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! The program's start: what the arguments ask for, the first language and the window.
+
+use std::ffi::OsString;
+use std::path::Path;
+
+use exmbo_launcher::core::i18n::{launcher_language, tr};
+use exmbo_launcher::core::paths::Paths;
+use exmbo_launcher::core::release::ReleaseId;
+use exmbo_launcher::core::settings::{app_defaults, Settings};
+use exmbo_launcher::startup::{
+    apply_game_options, confirm_window, log_failure, prepare_window, route, route_on, start, Route,
+    WINDOW_STATE,
+};
+use exmbo_launcher::ui::app::{
+    self, centred_position, fitted_window, window_message, Message, State, WINDOW_SIZE,
+};
+use exmbo_launcher::ui::theme::window_zoom;
+use exmbo_launcher::VERSION;
+use iced::{window, Point, Size};
+use serde_json::json;
+
+#[test]
+fn arguments_route_to_their_roles() {
+    let none: [&str; 0] = [];
+    assert_eq!(route(&none), Route::Launcher);
+    assert_eq!(route(&["--version"]), Route::Version);
+    // The update installer: `--install-update TARGET PID`, on Windows only.
+    let update = ["--install-update", r"C:\Port", "1234"];
+    assert_eq!(
+        route_on(&update, true),
+        Route::InstallUpdate {
+            target: r"C:\Port".into(),
+            pid: 1234
+        }
+    );
+    // Not the installer elsewhere, so it is the window.
+    assert_eq!(route_on(&update, false), Route::Launcher);
+    assert_eq!(
+        route_on(&["--install-update", "a.zip"], true),
+        Route::Launcher
+    );
+    assert_eq!(
+        route_on(&["--install-update", "a", "1", "b"], true),
+        Route::Launcher
+    );
+    // `--script` is an ordinary argument now.
+    assert_eq!(route(&["--script", "prepare.py"]), Route::Launcher);
+    assert_eq!(route(&["--script", "x.py", "--version"]), Route::Version);
+    // Anything else opens the window; the Python ignores unknown arguments too.
+    assert_eq!(route(&["--fullscreen"]), Route::Launcher);
+    assert_eq!(route(&["play"]), Route::Launcher);
+}
+
+#[test]
+fn install_update_carries_target_and_pid() {
+    assert_eq!(
+        route_on(&["--install-update", "C:/t", "42"], true),
+        Route::InstallUpdate {
+            target: "C:/t".into(),
+            pid: 42
+        }
+    );
+    // An unreadable pid is 0, as the launcher has always taken it.
+    assert_eq!(
+        route_on(&["--install-update", "C:/t", "x"], true),
+        Route::InstallUpdate {
+            target: "C:/t".into(),
+            pid: 0
+        }
+    );
+}
+
+#[test]
+fn play_is_its_own_route() {
+    // `--play` counts anywhere, as in the Python `main`.
+    assert_eq!(route(&["--play"]), Route::Play);
+    assert_eq!(route(&["--fullscreen", "--play"]), Route::Play);
+}
+
+#[cfg(unix)]
+#[test]
+fn install_update_is_available_with_a_pinned_key() {
+    use exmbo_launcher::startup::install_update;
+    let dir = tempfile::tempdir().unwrap();
+    let (source, target) = (dir.path().join("source"), dir.path().join("target"));
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(source.join("new.txt"), "new").unwrap();
+    // A finished child keeps install_update's PID wait short.
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let pid = child.id();
+    let _ = child.wait();
+    for value in [Some("0"), None] {
+        match value {
+            Some(value) => std::env::set_var("EXMBO_ALLOW_LOCAL_INSTALL", value),
+            None => std::env::remove_var("EXMBO_ALLOW_LOCAL_INSTALL"),
+        }
+        // The pinned key makes the installer available without the local opt-in. The test target
+        // has no packaged launcher, so only the restart step fails.
+        assert_eq!(install_update(&source, &target, pid, "en"), 1, "{value:?}");
+        assert!(target.join("new.txt").exists(), "{value:?}");
+    }
+    std::env::remove_var("EXMBO_ALLOW_LOCAL_INSTALL");
+}
+
+#[cfg(windows)]
+#[test]
+fn install_update_copies_and_starts_the_new_launcher() {
+    use exmbo_launcher::startup::install_update;
+    std::env::set_var("EXMBO_ALLOW_LOCAL_INSTALL", "1");
+    let dir = tempfile::tempdir().unwrap();
+    let (source, target) = (dir.path().join("source"), dir.path().join("target"));
+    std::fs::create_dir_all(source.join("bin")).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::copy(
+        env!("CARGO_BIN_EXE_fake-game"),
+        source.join("exMBO-Launcher.exe"),
+    )
+    .unwrap();
+    std::fs::write(source.join("bin").join("x"), "new").unwrap();
+    std::fs::write(target.join("settings.json"), "mine").unwrap();
+    // A process that has already ended: waiting for it returns at once.
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_fake-game"))
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    assert_eq!(install_update(&source, &target, pid, "en"), 0);
+    assert!(target.join("bin").join("x").exists());
+    assert_eq!(
+        std::fs::read_to_string(target.join("settings.json")).unwrap(),
+        "mine"
+    );
+}
+
+/// The launcher program cargo built for these tests.
+const LAUNCHER: &str = env!("CARGO_BIN_EXE_exmbo-launcher");
+
+#[test]
+fn version_prints_the_name_and_the_version() {
+    let out = std::process::Command::new(LAUNCHER)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        format!("Robot vs exMBO {}", ReleaseId::this().plain())
+    );
+}
+
+/// No console window opens with the launcher: Windows starts it as a windowed program
+/// (`IMAGE_SUBSYSTEM_WINDOWS_GUI` in the PE optional header).
+#[cfg(windows)]
+#[test]
+fn the_launcher_is_a_windowed_program() {
+    let exe = std::fs::read(LAUNCHER).unwrap();
+    let word = |at: usize| u16::from_le_bytes([exe[at], exe[at + 1]]);
+    let pe = u32::from_le_bytes([exe[0x3c], exe[0x3d], exe[0x3e], exe[0x3f]]) as usize;
+    assert_eq!(&exe[pe..pe + 4], b"PE\0\0");
+    // The PE signature (4 bytes) and the file header (20) come first; Subsystem is at 68.
+    assert_eq!(word(pe + 24 + 68), 2, "IMAGE_SUBSYSTEM_WINDOWS_GUI");
+}
+
+/// Explorer, the taskbar and a shortcut to the exe show its icon: `build.rs` embeds
+/// `assets/spartanport.ico` as an `RT_GROUP_ICON` resource (R92, M14).
+#[cfg(windows)]
+#[test]
+fn the_launcher_carries_its_icon() {
+    let exe = std::fs::read(LAUNCHER).unwrap();
+    let u16_at = |at: usize| u16::from_le_bytes([exe[at], exe[at + 1]]) as usize;
+    let u32_at =
+        |at: usize| u32::from_le_bytes([exe[at], exe[at + 1], exe[at + 2], exe[at + 3]]) as usize;
+    let pe = u32_at(0x3c);
+    let sections = u16_at(pe + 6);
+    let optional = pe + 24;
+    assert_eq!(u16_at(optional), 0x20b, "PE32+");
+    // The resource table is the third data directory of the PE32+ optional header.
+    let resources = u32_at(optional + 112 + 2 * 8);
+    assert_ne!(resources, 0, "no resource table");
+    let table = optional + u16_at(pe + 20);
+    let offset = (0..sections)
+        .map(|index| table + index * 40)
+        .find_map(|section| {
+            let (size, address, raw) = (
+                u32_at(section + 8),
+                u32_at(section + 12),
+                u32_at(section + 20),
+            );
+            (address..address + size)
+                .contains(&resources)
+                .then(|| resources - address + raw)
+        })
+        .unwrap();
+    // The root directory's entries name the resource types: 14 is RT_GROUP_ICON.
+    let named = u16_at(offset + 12);
+    let ids = u16_at(offset + 14);
+    let types: Vec<usize> = (named..named + ids)
+        .map(|entry| u32_at(offset + 16 + entry * 8))
+        .collect();
+    assert!(types.contains(&14), "resource types {types:?}");
+}
+
+#[test]
+fn first_start_follows_the_system_language_and_english_when_it_is_unknown() {
+    // SanctuaryPort: the first start follows the system ('System', empty); a language without
+    // translations falls back to English.
+    let defaults = app_defaults(&|_| None);
+    let ui_language = defaults["ui_language"].as_str().unwrap();
+    assert_eq!(ui_language, "");
+    let unknown = launcher_language(ui_language, || "xx".to_string());
+    assert_eq!(tr(&unknown, "Graphics"), "Graphics");
+    assert_eq!(launcher_language("en", || "pt".to_string()), "en");
+    // 'System' (empty) follows the system language.
+    assert_eq!(launcher_language("", || "pt".to_string()), "pt");
+}
+
+#[test]
+fn the_window_zoom_leaves_out_the_desktop_scale() {
+    // iced already draws at the desktop's scale; the zoom adds only what GUI Scale asks beyond it.
+    assert_eq!(window_zoom(1.5, 1.5), 1.0);
+    assert_eq!(window_zoom(1.0, 2.0), 0.5);
+    assert!((window_zoom(2.0, 1.5) - 4.0 / 3.0).abs() < 1e-6);
+    assert_eq!(window_zoom(2.0, 0.0), 2.0);
+}
+
+#[test]
+fn the_window_fits_in_90_percent_of_the_monitor() {
+    assert_eq!(fitted_window(None), WINDOW_SIZE);
+    assert_eq!(fitted_window(Some(Size::new(1920.0, 1080.0))), WINDOW_SIZE);
+    assert_eq!(
+        fitted_window(Some(Size::new(1366.0, 768.0))),
+        Size::new(1229.0, 691.0)
+    );
+    // A monitor without a size (Wayland: an output with no current mode) counts as unknown.
+    for unknown in [
+        Size::ZERO,
+        Size::new(-1920.0, 1080.0),
+        Size::new(1920.0, 0.0),
+        Size::new(f32::NAN, 1080.0),
+        Size::new(f32::INFINITY, 1080.0),
+    ] {
+        assert_eq!(fitted_window(Some(unknown)), WINDOW_SIZE, "{unknown:?}");
+    }
+    // Centred, in the desktop's units: at zoom 2 a logical pixel is two of them.
+    let monitor = Size::new(1920.0, 1080.0);
+    assert_eq!(
+        centred_position(monitor, WINDOW_SIZE, 1.0),
+        Point::new(320.0, 140.0)
+    );
+    let monitor = Size::new(960.0, 540.0);
+    let size = fitted_window(Some(monitor));
+    assert_eq!(size, Size::new(864.0, 486.0));
+    assert_eq!(centred_position(monitor, size, 2.0), Point::new(96.0, 54.0));
+}
+
+#[test]
+fn window_events_become_messages() {
+    let id = window::Id::unique();
+    assert!(matches!(
+        window_message((id, window::Event::Focused)),
+        Some(Message::WindowFocused(true))
+    ));
+    assert!(matches!(
+        window_message((id, window::Event::Unfocused)),
+        Some(Message::WindowFocused(false))
+    ));
+    let opened = window::Event::Opened {
+        position: None,
+        size: Size::new(1000.0, 700.0),
+    };
+    assert!(matches!(
+        window_message((id, opened)),
+        Some(Message::WindowOpened(at, size)) if at == id && size == Size::new(1000.0, 700.0)
+    ));
+    assert!(matches!(
+        window_message((id, window::Event::Resized(Size::new(1300.0, 820.0)))),
+        Some(Message::Resized(_))
+    ));
+    assert!(matches!(
+        window_message((id, window::Event::Rescaled(1.25))),
+        Some(Message::DesktopRescaled(factor)) if factor == 1.25
+    ));
+    assert!(window_message((id, window::Event::CloseRequested)).is_none());
+}
+
+/// A state over `dir` only, with `settings` as its `settings.json`.
+fn state_with(dir: &Path, settings: &str) -> State {
+    std::fs::write(dir.join("settings.json"), settings).unwrap();
+    let root = dir.display().to_string();
+    let env = move |key: &str| match key {
+        "APPDATA" | "USERPROFILE" | "HOME" | "XDG_CONFIG_HOME" => Some(root.clone()),
+        _ => None,
+    };
+    State::new(Paths::from_env(dir, &env))
+}
+
+#[test]
+fn a_new_desktop_scale_keeps_the_chosen_zoom() {
+    let dir = tempfile::tempdir().unwrap();
+    // GUI Scale 1 on a 150 % laptop, then the window is dragged to a 100 % monitor.
+    let mut state = state_with(dir.path(), r#"{"ui_scale": "1"}"#);
+    let id = window::Id::unique();
+    let _ = app::update(&mut state, Message::WindowOpened(id, WINDOW_SIZE));
+    let _ = app::update(&mut state, Message::DesktopScale(1.5));
+    assert!((window_zoom(state.scale, state.desktop_scale) - 1.0 / 1.5).abs() < 1e-6);
+    let _ = app::update(&mut state, Message::DesktopRescaled(1.0));
+    assert_eq!((state.desktop_scale, state.scale), (1.0, 1.0));
+    assert_eq!(window_zoom(state.scale, state.desktop_scale), 1.0);
+    // The window keeps its place and size: only a new zoom, no refit.
+    assert_eq!(state.window_size, WINDOW_SIZE);
+
+    // GUI Scale 1.5 (R90) stays 1.5 screen pixels per logical pixel on either desktop.
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_with(dir.path(), r#"{"ui_scale": "1.5"}"#);
+    let _ = app::update(&mut state, Message::WindowOpened(id, WINDOW_SIZE));
+    let _ = app::update(&mut state, Message::DesktopScale(1.5));
+    assert_eq!(state.scale, 1.5);
+    assert_eq!(window_zoom(state.scale, state.desktop_scale), 1.0);
+    let _ = app::update(&mut state, Message::DesktopRescaled(1.0));
+    assert_eq!((state.desktop_scale, state.scale), (1.0, 1.5));
+    assert_eq!(window_zoom(state.scale, state.desktop_scale), 1.5);
+
+    // An older file's "2" is 1.5x; "auto" follows the new desktop (no monitor known here).
+    for (stored, scale) in [("2", 1.5), ("auto", 2.0)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_with(dir.path(), &format!(r#"{{"ui_scale": "{stored}"}}"#));
+        let _ = app::update(&mut state, Message::WindowOpened(id, WINDOW_SIZE));
+        let _ = app::update(&mut state, Message::DesktopScale(1.5));
+        let _ = app::update(&mut state, Message::DesktopRescaled(2.0));
+        assert_eq!((state.desktop_scale, state.scale), (2.0, scale), "{stored}");
+    }
+}
+
+#[test]
+fn auto_scale_follows_the_desktop_and_fits_the_monitor() {
+    let id = window::Id::unique();
+    // No GUI Scale stored: Auto. A Retina Mac (2x, 2940 × 1912 screen pixels), reported by iced in
+    // logical pixels of the zoom when asked (2x): the interface at 2x, the window at full size.
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_with(dir.path(), "{}");
+    assert_eq!(state.store.text("ui_scale"), "auto");
+    let _ = app::update(&mut state, Message::WindowOpened(id, WINDOW_SIZE));
+    let _ = app::update(&mut state, Message::DesktopScale(2.0));
+    assert_eq!(state.scale, 2.0);
+    let _ = app::update(
+        &mut state,
+        Message::MonitorSize(Some(Size::new(1470.0, 956.0))),
+    );
+    assert_eq!(state.scale, 2.0);
+    assert_eq!(window_zoom(state.scale, state.desktop_scale), 1.0);
+    assert_eq!(state.window_size, WINDOW_SIZE);
+
+    // A 1080p laptop at 125 %: 1.25 would not fit, so the zoom that keeps 800 within 90 % of
+    // 1080, and the whole 1280 × 800 window.
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_with(dir.path(), r#"{"ui_scale": "auto"}"#);
+    let _ = app::update(&mut state, Message::WindowOpened(id, WINDOW_SIZE));
+    let _ = app::update(&mut state, Message::DesktopScale(1.25));
+    assert_eq!(state.scale, 1.25);
+    let _ = app::update(
+        &mut state,
+        Message::MonitorSize(Some(Size::new(1536.0, 864.0))),
+    );
+    assert!((state.scale - 1.215).abs() < 1e-4, "{}", state.scale);
+    assert_eq!(state.window_size.width, WINDOW_SIZE.width);
+    assert!(state.window_size.height >= WINDOW_SIZE.height - 1.0);
+
+    // Dragged to a 100 % monitor: Auto is 1x there.
+    let _ = app::update(&mut state, Message::DesktopRescaled(1.0));
+    assert_eq!(state.scale, 1.0);
+    let _ = app::update(
+        &mut state,
+        Message::MonitorSize(Some(Size::new(1920.0, 1080.0))),
+    );
+    assert_eq!((state.scale, state.window_size), (1.0, WINDOW_SIZE));
+}
+
+#[test]
+fn the_window_fits_the_monitor_at_1_5x() {
+    // R49/R70 at GUI Scale 1.5 on a 100 % 1920 × 1080 monitor: iced reports the monitor in
+    // logical pixels of the total zoom (1280 × 720), and the window takes 90 % of that.
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_with(dir.path(), r#"{"ui_scale": "1.5"}"#);
+    let id = window::Id::unique();
+    let _ = app::update(&mut state, Message::WindowOpened(id, WINDOW_SIZE));
+    let _ = app::update(&mut state, Message::DesktopScale(1.0));
+    assert_eq!(window_zoom(state.scale, state.desktop_scale), 1.5);
+    let _ = app::update(
+        &mut state,
+        Message::MonitorSize(Some(Size::new(1280.0, 720.0))),
+    );
+    assert_eq!(state.window_size, Size::new(1152.0, 648.0));
+}
+
+#[test]
+fn the_desktop_scale_is_read_when_the_window_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().display().to_string();
+    let env = move |key: &str| match key {
+        "APPDATA" | "USERPROFILE" | "HOME" | "XDG_CONFIG_HOME" => Some(root.clone()),
+        _ => None,
+    };
+    // GUI Scale 1x (R90); the default, Auto, is `auto_scale_follows_the_desktop_and_fits_the_monitor`.
+    std::fs::write(dir.path().join("settings.json"), r#"{"ui_scale": "1"}"#).unwrap();
+    let mut state = State::new(Paths::from_env(dir.path(), &env));
+    let id = window::Id::unique();
+    let _ = app::update(
+        &mut state,
+        Message::WindowOpened(id, Size::new(1000.0, 700.0)),
+    );
+    assert_eq!(state.window_size, Size::new(1000.0, 700.0));
+    assert_eq!(state.scale, 1.0);
+    // 1x takes the desktop's 150 % back out.
+    let _ = app::update(&mut state, Message::DesktopScale(1.5));
+    assert_eq!(state.desktop_scale, 1.5);
+    assert_eq!(state.scale, 1.0);
+    assert!((window_zoom(state.scale, state.desktop_scale) - 1.0 / 1.5).abs() < 1e-6);
+    let _ = app::update(
+        &mut state,
+        Message::MonitorSize(Some(Size::new(1366.0, 768.0))),
+    );
+    assert_eq!(state.window_size, Size::new(1229.0, 691.0));
+    // A monitor that reports no size leaves the window at its usual size, minimum included.
+    let _ = app::update(&mut state, Message::MonitorSize(Some(Size::ZERO)));
+    assert_eq!(state.window_size, WINDOW_SIZE);
+}
+
+fn vars(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).into(), (*v).into()))
+        .collect()
+}
+
+#[test]
+fn windows_names_are_upper_case() {
+    let (_, context) = start(&[], Path::new("."), vars(&[("sanctuary_x", "1")]), true).unwrap();
+    assert_eq!(context.env["EXMBO_X"], "1");
+    assert!(!context.env.contains_key("sanctuary_x"));
+}
+
+#[test]
+fn a_window_start_that_never_finished_moves_one_step_away() {
+    const DX12: Option<(&str, &str)> = Some(("WGPU_BACKEND", "dx12"));
+    const SOFTWARE: Option<(&str, &str)> = Some(("ICED_BACKEND", "tiny-skia"));
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join(WINDOW_STATE);
+    let read = || std::fs::read_to_string(&state).unwrap();
+    // Each start here comes long after the last one, as a player opens it again after a crash.
+    let prepare = |dx12| {
+        if state.exists() {
+            let file = std::fs::File::options().write(true).open(&state).unwrap();
+            let past = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+            file.set_modified(past).unwrap();
+        }
+        prepare_window(dir.path(), false, dx12)
+    };
+
+    // First start: the default, and a mark for the next one to find.
+    assert_eq!(prepare(true), None);
+    assert_eq!(read(), format!("starting {VERSION}"));
+
+    // The window came up: the mark goes and the default stays.
+    confirm_window(dir.path());
+    assert!(!state.exists());
+    assert_eq!(prepare(true), None);
+
+    // It died before that: Direct3D 12, which stays once it has worked.
+    assert_eq!(prepare(true), DX12);
+    assert_eq!(read(), format!("trying-dx12 {VERSION}"));
+    confirm_window(dir.path());
+    assert_eq!(read(), format!("dx12 {VERSION}"));
+    assert_eq!(prepare(true), DX12);
+    confirm_window(dir.path());
+
+    // Direct3D 12 died too: software, which stays with no crash in between.
+    assert_eq!(prepare(true), DX12);
+    assert_eq!(prepare(true), SOFTWARE);
+    assert_eq!(read(), format!("software {VERSION}"));
+    confirm_window(dir.path());
+    assert_eq!(read(), format!("software {VERSION}"));
+    assert_eq!(prepare(true), SOFTWARE);
+
+    // A system with no Direct3D 12 goes straight to software.
+    std::fs::remove_file(&state).unwrap();
+    assert_eq!(prepare(false), None);
+    assert_eq!(prepare(false), SOFTWARE);
+
+    // A new version tries the default again.
+    for old in [
+        "starting 0.0.1",
+        "trying-dx12 0.0.1",
+        "dx12 0.0.1",
+        "software 0.0.1",
+    ] {
+        std::fs::write(&state, old).unwrap();
+        assert_eq!(prepare(true), None);
+        assert_eq!(read(), format!("starting {VERSION}"));
+    }
+}
+
+#[test]
+fn a_second_click_does_not_count_as_a_dead_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join(WINDOW_STATE);
+    let read = || std::fs::read_to_string(&state).unwrap();
+    for _ in 0..3 {
+        assert_eq!(prepare_window(dir.path(), false, true), None);
+        assert_eq!(read(), format!("starting {VERSION}"));
+    }
+    std::fs::write(&state, format!("trying-dx12 {VERSION}")).unwrap();
+    for _ in 0..3 {
+        assert_eq!(
+            prepare_window(dir.path(), false, true),
+            Some(("WGPU_BACKEND", "dx12"))
+        );
+        assert_eq!(read(), format!("trying-dx12 {VERSION}"));
+    }
+}
+
+#[test]
+fn a_chosen_backend_leaves_the_window_state_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join(WINDOW_STATE);
+    assert_eq!(prepare_window(dir.path(), true, true), None);
+    assert!(!state.exists());
+    std::fs::write(&state, format!("software {VERSION}")).unwrap();
+    assert_eq!(prepare_window(dir.path(), true, true), None);
+    assert_eq!(
+        std::fs::read_to_string(&state).unwrap(),
+        format!("software {VERSION}")
+    );
+}
+
+#[test]
+fn an_unwritable_folder_never_stops_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing");
+    assert_eq!(prepare_window(&missing, false, true), None);
+    confirm_window(&missing);
+    log_failure(&missing, "boom");
+}
+
+#[test]
+fn failures_add_up_in_the_error_log() {
+    let dir = tempfile::tempdir().unwrap();
+    log_failure(dir.path(), "first");
+    log_failure(dir.path(), "second");
+    let log = std::fs::read_to_string(dir.path().join("launcher_error.log")).unwrap();
+    assert_eq!(log.lines().count(), 2);
+    assert!(log.contains(VERSION) && log.contains("first") && log.contains("second"));
+}
+
+#[test]
+fn the_window_start_is_confirmed_after_it_has_run_a_while() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_with(dir.path(), "{}");
+    let marker = dir.path().join(WINDOW_STATE);
+    prepare_window(dir.path(), false, true);
+    let opened = state.now;
+    let _ = app::update(
+        &mut state,
+        Message::WindowOpened(window::Id::unique(), WINDOW_SIZE),
+    );
+    let _ = app::update(&mut state, Message::Tick(opened));
+    assert!(marker.exists());
+    let _ = app::update(&mut state, Message::Tick(opened + app::WINDOW_CONFIRM));
+    assert!(!marker.exists());
+}
+
+#[test]
+fn an_old_gow3_ini_is_copied_to_exmbo_ini_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::from_env(dir.path(), &|_| None);
+    std::fs::write(dir.path().join("gow3.ini"), "vsync=0\n").unwrap();
+    exmbo_launcher::startup::migrate_settings_file(&paths);
+    assert_eq!(
+        std::fs::read_to_string(paths.ini_path()).unwrap(),
+        "vsync=0\n"
+    );
+    assert!(dir.path().join("gow3.ini").exists(), "the old file is kept");
+    // An existing exmbo.ini wins: the old file stays where it is.
+    std::fs::write(dir.path().join("gow3.ini"), "vsync=1\n").unwrap();
+    exmbo_launcher::startup::migrate_settings_file(&paths);
+    assert_eq!(
+        std::fs::read_to_string(paths.ini_path()).unwrap(),
+        "vsync=0\n"
+    );
+}
+
+fn settings_with_saved_folders() -> Settings {
+    let mut settings = Settings(app_defaults(&|_| None));
+    settings.set("game_dir", json!("/saved/game"));
+    settings.set("update_dir", json!("/saved/update"));
+    settings
+}
+
+#[test]
+fn without_game_the_saved_folders_stay() {
+    let mut settings = settings_with_saved_folders();
+    apply_game_options(&mut settings, &["--play"]);
+    assert_eq!(settings.get_str("game_dir"), "/saved/game");
+    assert_eq!(settings.get_str("update_dir"), "/saved/update");
+}
+
+#[test]
+fn game_replaces_both_folders_for_this_start() {
+    let update = tempfile::tempdir().unwrap();
+    let update = update.path().to_str().unwrap();
+    let mut settings = settings_with_saved_folders();
+    apply_game_options(
+        &mut settings,
+        &["--play", "--game", "/dump/CUSA18758", "--update", update],
+    );
+    assert_eq!(settings.get_str("game_dir"), "/dump/CUSA18758");
+    assert_eq!(settings.get_str("update_dir"), update);
+}
+
+#[test]
+fn game_without_an_update_clears_the_saved_one() {
+    let mut settings = settings_with_saved_folders();
+    apply_game_options(&mut settings, &["--play", "--game", "/dump/CUSA00242"]);
+    assert_eq!(settings.get_str("update_dir"), "");
+}
+
+#[test]
+fn an_update_folder_that_is_not_there_is_left_out() {
+    let mut settings = settings_with_saved_folders();
+    let args = [
+        "--play",
+        "--game",
+        "/dump/CUSA00242",
+        "--update",
+        "/no/such/update",
+    ];
+    apply_game_options(&mut settings, &args);
+    assert_eq!(settings.get_str("update_dir"), "");
+}

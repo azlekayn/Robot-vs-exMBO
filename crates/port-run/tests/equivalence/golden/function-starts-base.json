@@ -1,0 +1,13 @@
+{
+  "step": "function-starts",
+  "fixture": "function-starts-base.json",
+  "note": "BBFUNC01 + sorted unique image offsets",
+  "outputs": {
+    "0": {
+      "kind": "file",
+      "mode": 420,
+      "size": 401240,
+      "sha256": "731d60a68ae1247941bc0f62ef112855e7e7e7e4cbcf463e4351de81e776ed40"
+    }
+  }
+}

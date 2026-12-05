@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Entry point of the AppImage and of the Linux tarball: starts the Robot vs exMBO launcher. PLAY runs
+# run.sh from the image with the prebuilt runtime; --play starts the game with the saved settings,
+# without the window (Steam, shortcuts). Saves, settings and the prepared game go to
+# EXMBO_DATA_DIR, chosen in this order:
+#   --data-dir DIR (the launcher reads it), or EXMBO_DATA_DIR from the environment;
+#   a exmbo-data folder next to the AppImage (portable mode: create the folder to use it;
+#   the tarball keeps everything in its own folder, in exmbo-data (portable by default);
+#   else ~/.local/share/exmbo (the AppImage's default since 0.1).
+# Usage: Robot-vs-exMBO-linux-x86_64.AppImage [--play] [--data-dir DIR] [--help for every option]
+set -euo pipefail
+here=$(dirname -- "$(readlink -f -- "$0")")
+share=$here/usr/share/exmbo
+# The EXMBO_* names replaced SANCTUARY_*: the shared rules run before the first read.
+# shellcheck source=usr/share/exmbo/scripts/env_compat.sh
+source "$share/scripts/env_compat.sh"
+exmbo_env_compat || exit $?
+
+export LD_LIBRARY_PATH="$here/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# An install made before the rename keeps its saves: the old folder is copied once (atomically,
+# without following a symlink), never moved, so it stays as a backup and a rollback keeps working.
+if [[ -z ${EXMBO_DATA_DIR:-} ]]; then
+    if [[ -n ${APPIMAGE:-} ]]; then
+        beside=$(dirname -- "$APPIMAGE")/exmbo-data
+        exmbo_migrate_dir "$(dirname -- "$APPIMAGE")/SanctuaryPort-data" "$beside" data || exit $?
+        if [[ -d $beside ]]; then
+            EXMBO_DATA_DIR=$beside
+        else
+            share_root=${XDG_DATA_HOME:-$HOME/.local/share}
+            exmbo_migrate_dir "$share_root/sanctuaryport" "$share_root/exmbo" data || exit $?
+            exmbo_migrate_dir "$share_root/sanctuary" "$share_root/exmbo" data || exit $?
+            EXMBO_DATA_DIR=$share_root/exmbo
+        fi
+    else
+        exmbo_migrate_dir "$here/SanctuaryPort-data" "$here/exmbo-data" data || exit $?
+        EXMBO_DATA_DIR=$here/exmbo-data
+    fi
+fi
+export EXMBO_DATA_DIR
+export EXMBO_PREBUILT=1
+# run.sh sits in usr/share/exmbo and finds a dump placed beside the AppImage/tarball.
+# In an AppImage the mounted AppDir is a temporary folder, so the port root is the folder that
+# holds the .AppImage file; a tarball runs AppRun from its own root.
+if [[ -n ${APPIMAGE:-} ]]; then
+    export EXMBO_PORT_ROOT=$(dirname -- "$APPIMAGE")
+else
+    export EXMBO_PORT_ROOT=$here
+fi
+# Folders on the command line are made absolute here: the launcher starts in the image's folder.
+args=() custom_dir=0 next_is_dir=0
+for arg in "$@"; do
+    if ((next_is_dir)); then arg=$(realpath -m -- "$arg"); next_is_dir=0; fi
+    case $arg in --data-dir) custom_dir=1 next_is_dir=1 ;; --game|--update) next_is_dir=1 ;; esac
+    args+=("$arg")
+done
+((custom_dir)) || mkdir -p "$EXMBO_DATA_DIR"
+
+cd -- "$share"
+exec "$share/exmbo-launcher" "${args[@]}"

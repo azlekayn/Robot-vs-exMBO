@@ -1,0 +1,23 @@
+{
+  "step": "content-profile",
+  "fixture": "cusa18758",
+  "outputs": {
+    "0": {
+      "kind": "dir",
+      "mode": 493,
+      "size": 0
+    },
+    "0/content-profile.json": {
+      "kind": "file",
+      "mode": 420,
+      "size": 197,
+      "sha256": "1a1c2f69c9594bde484e6c54273cce7954632d0202c4d419be5f651eae284728"
+    },
+    "0/content.bin": {
+      "kind": "file",
+      "mode": 420,
+      "size": 28,
+      "sha256": "0f5a468849dd0d41f6c90d80ade3d1d7b9377148e3843ac83b8e0ccb17c856e3"
+    }
+  }
+}

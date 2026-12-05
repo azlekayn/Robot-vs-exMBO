@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Entry point of Robot-vs-exMBO (AppImage and tarball). Runs the port on the game dump that sits
+# next to this file (CUSA18683 or CUSA18758, with its -UPDATE folder), or wherever
+# EXMBO_GAME_DIR points.
+set -euo pipefail
+here=$(dirname -- "$(readlink -f -- "$0")")
+share=$here/usr/share/exmbo
+# The EXMBO_* names replaced SANCTUARY_*: the shared rules run before the first read.
+# shellcheck source=usr/share/exmbo/scripts/env_compat.sh
+source "$share/scripts/env_compat.sh"
+exmbo_env_compat || exit $?
+export LD_LIBRARY_PATH="$here/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PATH="$share/bin:$PATH"
+export EXMBO_PREBUILT=1
+
+root=$here
+[[ -n ${APPIMAGE:-} ]] && root=$(dirname -- "$APPIMAGE")
+game=${EXMBO_GAME_DIR:-}
+for id in CUSA18683 CUSA18758; do
+    for candidate in "$root/$id" "$root/extracted/$id" "$root/game/$id" "$HOME/Games/$id" "$HOME/Games/PS4/$id"; do
+        if [[ -z $game && -f $candidate/eboot.bin ]]; then game=$candidate; fi
+    done
+done
+if [[ -z $game ]]; then
+    echo "No game dump found. Put CUSA18683/ or CUSA18758/ (and its -UPDATE/ folder)" >&2
+    echo "next to this file or in extracted/, or set EXMBO_GAME_DIR to your dump." >&2
+    exit 1
+fi
+export EXMBO_GAME_DIR=$game
+if [[ -z ${EXMBO_PATCH_DIR:-} ]]; then
+    title=$(basename -- "$game")
+    for candidate in "$root/$title-UPDATE" "$root/extracted/$title-UPDATE"; do
+        if [[ -f $candidate/eboot.bin ]]; then
+            export EXMBO_PATCH_DIR=$candidate EXMBO_UPDATE_VIEW=1
+            break
+        fi
+    done
+fi
+# A package from before the rename kept its saves beside the AppImage: copy them once (atomically
+# and without following symlinks), never move or delete the old folder.
+for legacy in "$root/Robot-vs-exMBO-data" "$root/SanctuaryPort-data"; do
+    exmbo_migrate_dir "$legacy" "$root/exmbo-data" data || exit $?
+done
+export EXMBO_DATA_DIR=${EXMBO_DATA_DIR:-$root/exmbo-data}
+mkdir -p "$EXMBO_DATA_DIR"
+# LAN play is always on; EXMBO_LAN=0 is the troubleshooting override. A direct AppRun must
+# supply what the launcher's environment otherwise does.
+lan=${EXMBO_LAN:-1}
+lan=${lan//[[:space:]]/}
+if [[ $lan == 0 ]]; then
+    export EXMBO_LAN=0
+    unset EXMBO_NP EXMBO_HTTP EXMBO_HTTP_ENV
+    [[ ${EXMBO_ONLINE:-0} == 1 ]] || unset EXMBO_GAME_ENV EXMBO_GAME_ENV_TSS_SLOT
+else
+    export EXMBO_LAN=1
+    export EXMBO_NP=${EXMBO_NP:-lan}
+    export EXMBO_HTTP=${EXMBO_HTTP:-local}
+    export EXMBO_HTTP_ENV=${EXMBO_HTTP_ENV:-file}
+    export EXMBO_PLAYER_NAME=${EXMBO_PLAYER_NAME:-$(cat /etc/hostname 2>/dev/null || echo Player)}
+fi
+if [[ ${EXMBO_LAN:-1} != 0 || ${EXMBO_ONLINE:-0} == 1 ]]; then
+    if [[ -z ${EXMBO_GAME_ENV:-} && -f $share/data/maxiboost_env.json ]]; then
+        export EXMBO_GAME_ENV=$share/data/maxiboost_env.json
+    fi
+    export EXMBO_GAME_ENV_TSS_SLOT=${EXMBO_GAME_ENV_TSS_SLOT:-1}
+fi
+# Online play local/host: start the matching server beside the probe (bin/gvnet-server).
+# EXMBO_SERVER_MANAGED=1: the launcher already started the server; never start a second one.
+if [[ ${EXMBO_SERVER_MANAGED:-0} != 1 && ${EXMBO_ONLINE:-0} == 1 &&
+      ( ${EXMBO_ONLINE_MODE:-} == local || ${EXMBO_ONLINE_MODE:-} == host ) ]]; then
+    mode=${EXMBO_ONLINE_MODE:-}
+    server=${EXMBO_SHADNET_SERVER:-}
+    bind=127.0.0.1
+    if [[ $mode == host ]]; then
+        bind=0.0.0.0
+        if [[ -z $server ]]; then
+            lan_ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+            [[ -n $lan_ip ]] || lan_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+            if [[ -z $lan_ip ]]; then
+                echo "Online host: this PC has no LAN IPv4 address; not starting the server." >&2
+                server=
+            else
+                server=$lan_ip:31333
+            fi
+        fi
+    else
+        server=${server:-127.0.0.1:31333}
+    fi
+    if [[ -n $server ]]; then
+        port=${server##*:}
+        [[ $port =~ ^[0-9]+$ ]] || port=31333
+        if [[ -f $share/tools/gvnet-start.sh ]]; then
+            source "$share/tools/gvnet-start.sh"
+            gvnet_start "$bind" "$port" "${EXMBO_GVNET_LOG:-$EXMBO_DATA_DIR/out/gvnet-server.log}" || true
+        fi
+    fi
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "Robot vs exMBO needs Python 3.10+ on PATH (python3 was not found)." >&2
+    exit 1
+fi
+if ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
+    echo "Robot vs exMBO needs Python 3.10+; found $(python3 --version 2>&1)." >&2
+    exit 1
+fi
+cd -- "$share"
+exec python3 "$share/run.py" "$@"

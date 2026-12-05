@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Builds dist/Robot-vs-exMBO-linux-x86_64.AppImage: the port's current build (run build.sh first),
+# its scripts and the launcher, bundled with their Nix closure (nix-appimage: the AppImage mounts
+# its /nix/store with user namespaces, available on SteamOS and most desktops).
+# Running it opens the launcher; `--play` starts the game with the launcher's saved settings.
+# Data (generated files, saves, exmbo.ini): ~/.local/share/exmbo (EXMBO_DATA_DIR).
+set -euo pipefail
+cd -- "$(dirname -- "$0")/.."
+[[ -f out/exmbo && -f out/gpu/libexmbogpu.so ]] || { echo 'Build first: bash build.sh' >&2; exit 1; }
+root=$PWD
+# The libraries' store paths (RUNPATH entries and their closures come along).
+{
+    echo '['
+    for elf in out/exmbo out/gpu/libexmbogpu.so; do
+        readelf -d "$elf" | sed -n 's/.*\[\(.*\)\]/\1/p' | tr ':' '\n'
+    done | grep -o '^/nix/store/[^/]*' | sort -u | grep -v -- '-nix-shell$' | sed 's/.*/  "&"/'
+    echo ']'
+} > packaging/runtime-paths.nix
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+(cd "$work" && nix bundle --impure --bundler github:ralismark/nix-appimage \
+    --expr "import $root/packaging {}")
+mkdir -p dist
+install -m755 "$work/exmbo.AppImage" dist/Robot-vs-exMBO-linux-x86_64.AppImage
+ls -lh dist/Robot-vs-exMBO-linux-x86_64.AppImage

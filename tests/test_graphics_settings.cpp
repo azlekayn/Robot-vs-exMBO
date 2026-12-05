@@ -1,0 +1,147 @@
+// exmbo.ini graphics keys (sanctuary_settings.cpp, sanctuary_graphics.h).
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include "sanctuary_graphics.h"
+#include "sanctuary_settings.h"
+
+namespace G = SanctuaryGraphics;
+
+static std::string Read(const char* path) {
+    std::ifstream in(path);
+    std::stringstream s;
+    s << in.rdbuf();
+    return s.str();
+}
+
+int main() {
+    assert(G::ParseDisplayMode("borderless") == G::Borderless && G::ParseDisplayMode("bogus") == G::Windowed);
+    assert(G::ParseFpsLimit(240) == 240 && G::ParseFpsLimit(100) == 100 && G::ParseFpsLimit(75) == 0);
+    assert(G::ParseResolution("900p") == 3 && G::ParseResolution("1440p") == 4 && G::ParseResolution("8K") == 0);
+    // #238: 900p (1600x900) sits between 720p and 1440p in the built-in list.
+    assert(G::Resolutions[3] == "900p" && G::Resolutions[2] == "720p" && G::Resolutions[4] == "1440p");
+    // The window's starting size (window.cpp): built-in names, a mod's size, native otherwise.
+    assert(G::ResolutionSize("720p") == std::make_pair(1280, 720));
+    assert(G::ResolutionSize("900p") == std::make_pair(1600, 900));
+    assert(G::ResolutionSize("4K") == std::make_pair(3840, 2160));
+    assert(G::ResolutionSize("3440x1440") == std::make_pair(3440, 1440));
+    assert(G::ResolutionSize("native") == std::make_pair(1920, 1080));
+    assert(G::ResolutionSize("8K") == std::make_pair(1920, 1080));
+    for (const auto name : G::Resolutions) assert(G::ResolutionSize(name).first > 0);
+    assert(G::ParseEngineFps(240) == 240 && G::ParseEngineFps(100) == 100 && G::ParseEngineFps(90) == 120);
+    assert(G::ParseFramesQueued(2) == 2 && G::ParseFramesQueued(0) == 0 && G::ParseFramesQueued(5) == 1);
+    assert(G::ParseRcasStrength(100) == 100 && G::ParseRcasStrength(101) == 75 && G::ParseRcasStrength(-1) == 75);
+    assert(G::RcasAttenuation(100) == 0.0f && G::RcasAttenuation(0) == 2.0f && G::RcasAttenuation(75) == 0.5f);
+    assert(G::FsrPassRuns(true, false, 1280, 720, 2560, 1440) && !G::FsrPassRuns(false, false, 1280, 720, 2560, 1440));
+    assert(G::FsrPassRuns(false, true, 1920, 1080, 1920, 1080) && !G::FsrPassRuns(true, false, 1920, 1080, 1920, 1080));
+    assert(!G::FsrPassRuns(true, false, 2560, 1440, 1920, 1080));  // larger image: regular scaling
+    // RCAS at every render resolution (#17): at the image's size unless FSR 1 upscales.
+    assert(G::FsrPassSize(true, true, 1280, 720, 1920, 1080) == std::make_pair(1920, 1080));
+    assert(G::FsrPassSize(false, true, 1280, 720, 1920, 1080) == std::make_pair(1280, 720));
+    assert(G::FsrPassSize(true, true, 2560, 1440, 1920, 1080) == std::make_pair(2560, 1440));
+    assert(G::FsrPassSize(false, false, 1280, 720, 1920, 1080) == std::make_pair(0, 0));
+    assert(G::EffectiveFps(0, 120) == 120 && G::EffectiveFps(240, 120) == 120 && G::EffectiveFps(60, 240) == 60);
+    // An unpatched engine steps 1/60 s per frame: presenting faster speeds the game up.
+    assert(G::PresentLimit(120, 60) == 60 && G::PresentLimit(240, 120) == 120 && G::PresentLimit(240, 240) == 240);
+    assert(G::PresentLimit(0, 60) == 0 && G::PresentLimit(30, 60) == 30);  // 0: paced by vblank
+    assert(G::PresentLimit(0, 240) == 240);  // Unlimited at a faster engine is not held at the vblank
+
+    const char* path = "graphics-settings-test.ini";
+    {
+        std::ofstream out(path);
+        out << "display_mode=borderless\nvsync=0\nfps_limit=240\nasync_shaders=0\n"
+               "render_resolution=1440p\nengine_fps=240\ndeferred_readback=0\nstale_readback=1\n"
+               "fsr1=1\nrcas=0\nrcas_strength=40\nframes_queued=2\n";
+    }
+    _putenv_s("EXMBO_CONFIG", path);
+    _putenv_s("EXMBO_ASYNC_SHADERS", "");
+    auto& v = SanctuarySettings::Get();
+    SanctuarySettings::Load();
+    assert(v.display_mode == G::Borderless && !v.vsync && v.fps_limit == 240 && !v.async_shaders);
+    assert(v.render_resolution == 4 && v.engine_fps == 240 && !v.deferred_readback && v.stale_readback);
+    // FSR 1 left the menus in 2.2.0: a saved fsr1=1 (or EXMBO_FSR1) no longer turns it on.
+    assert(!v.fsr1 && !v.rcas && v.rcas_strength == 40 && v.frames_queued == 2);
+    _putenv_s("EXMBO_FSR1", "1");
+    SanctuarySettings::Load();
+    assert(!v.fsr1);
+    _putenv_s("EXMBO_FSR1", "");
+    assert(!SanctuarySettings::GraphicsNeedRestart());
+    assert(v.applied_engine_fps == 240);  // no EXMBO_ENGINE_FPS: the configured rate
+    _putenv_s("EXMBO_ENGINE_FPS", "60");    // run.py: the frame rate patch did not apply
+    SanctuarySettings::Load();
+    assert(v.engine_fps == 240 && v.applied_engine_fps == 60 && !SanctuarySettings::GraphicsNeedRestart());
+    _putenv_s("EXMBO_ENGINE_FPS", "");
+    v.engine_fps = 120;
+    assert(SanctuarySettings::GraphicsNeedRestart());
+    v.fps_limit = 60;  // live: no restart because of it
+    v.engine_fps = 240;
+    assert(!SanctuarySettings::GraphicsNeedRestart());
+
+    SanctuarySettings::Save();
+    const std::string saved = Read(path);
+    for (const char* line : {"display_mode=borderless\n", "vsync=0\n", "fps_limit=60\n", "async_shaders=0\n",
+                             "render_resolution=1440p\n", "engine_fps=240\n", "deferred_readback=0\n",
+                             "stale_readback=1\n", "fsr1=0\n", "rcas=0\n", "rcas_strength=40\n",
+                             "frames_queued=2\n"}) {
+        assert(saved.find(line) != std::string::npos);
+    }
+
+    {
+        // The resolutions of the enabled mods' patch files (run.py: EXMBO_EXTRA_RESOLUTIONS) follow the built-in
+        // ones and keep their names through a load and a save; repeated or built-in names are not added twice.
+        _putenv_s("EXMBO_EXTRA_RESOLUTIONS", "3840x1080;2880x1200;;2880x1200;4K;3440x1440");
+        const auto names = G::ResolutionNames();
+        assert(names.size() == 24 && names[22] == "3840x1080" && names[23] == "2880x1200");
+        {
+            std::ofstream out(path);
+            out << "render_resolution=2880x1200\n";
+        }
+        SanctuarySettings::Load();
+        assert(v.render_resolution == 23);
+        SanctuarySettings::Save();
+        assert(Read(path).find("render_resolution=2880x1200\n") != std::string::npos);
+        _putenv_s("EXMBO_EXTRA_RESOLUTIONS", "");  // the mod is off: its resolution is unknown, so native
+        SanctuarySettings::Load();
+        assert(v.render_resolution == 0 && G::ResolutionNames().size() == 22);
+    }
+
+    {
+        // EXMBO_ALLOWED_RESOLUTIONS keeps only the listed built-ins (WipEout profile); extras still follow,
+        // repeated or unknown names are ignored, and an all-unknown list still shows native.
+        _putenv_s("EXMBO_ALLOWED_RESOLUTIONS", "native;2560x1080;5120x2160");
+        _putenv_s("EXMBO_EXTRA_RESOLUTIONS", "3440x1440");
+        const auto filtered = G::ResolutionNames();
+        assert(filtered.size() == 4 && filtered[0] == "native" && filtered[1] == "2560x1080" &&
+               filtered[2] == "5120x2160" && filtered[3] == "3440x1440");
+        _putenv_s("EXMBO_ALLOWED_RESOLUTIONS", "nope");
+        assert(G::ResolutionNames().front() == "native" && G::ResolutionNames().size() == 2);
+        _putenv_s("EXMBO_ALLOWED_RESOLUTIONS", "");
+        _putenv_s("EXMBO_EXTRA_RESOLUTIONS", "");
+    }
+
+    {
+        std::ofstream out(path);
+        out << "display_mode=huge\nfps_limit=7\nrender_resolution=8K\nengine_fps=1\n"
+               "rcas_strength=250\nframes_queued=9\n";
+    }
+    _putenv_s("EXMBO_ASYNC_SHADERS", "1");  // the environment still wins at start
+    v.async_shaders = false;
+    SanctuarySettings::Load();
+    assert(v.display_mode == G::Windowed && v.fps_limit == 0 && v.render_resolution == 0 && v.engine_fps == 120);
+    assert(v.rcas_strength == 75 && v.frames_queued == 1);
+    assert(v.async_shaders);
+    {
+        std::ofstream out(path);
+        out << "cheat_double_jumps=1\ncheat_very_hard=1\n";
+    }
+    SanctuarySettings::Load();
+    SanctuarySettings::Save();
+    const std::string cheats = Read(path);
+    assert(cheats.find("cheat_double_jumps=1\n") != std::string::npos);
+    assert(cheats.find("cheat_very_hard=1\n") != std::string::npos);
+    std::remove(path);
+    std::puts("PASS: graphics settings");
+}

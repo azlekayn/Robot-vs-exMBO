@@ -1,0 +1,143 @@
+# Builds the Linux AppImage and the Windows zip on Ubuntu 24.04 and attaches them to the
+# GitHub release. Supply-chain inputs are pinned in packaging/security/upstream-lock.sh;
+# action refs are full commits, not floating major tags.
+#
+# The AppImage job installs Podman on the runner and builds the portable 2.38 runtime with
+# build-portable.sh from Containerfile.deck (digest-pinned base image). The policy suites run
+# before any sudo build step so a clean checkout fails closed before root-owned scratch exists.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to attach the AppImage and the Windows zip to'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  appimage:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          submodules: recursive
+      - name: Policy suites
+        # These are release gates, not optional local checks. Run them before any sudo build
+        # step so a clean checkout fails closed before root-owned scratch exists.
+        run: |
+          bash packaging/security/test-supply-chain.sh
+          bash packaging/deck/test-portable-defaults.sh
+      - name: Install Podman and AppImage packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends podman rsync patchelf file binutils \
+            python3 zstd libarchive-tools libxkbcommon-x11-dev libxkbcommon0
+      - name: Build the pinned portable launcher
+        # Rust bookworm image is digest-pinned in packaging/security/upstream-lock.sh. Cargo
+        # fetches the locked crates over HTTPS; the release path does not use the host Rust.
+        run: sudo -E bash packaging/deck/launcher.sh
+      - name: Build the portable 2.38 runtime (same bytes as Deck)
+        # No host-toolchain escape here: this must be the portable 2.38 path.
+        run: sudo -E bash build-portable.sh --require-launcher
+      - name: Policy suites (strict release mode)
+        # After the build the image, stage and patchelf exist. Release mode turns any skipped
+        # fixture check into a failure, so this gate cannot pass silently.
+        run: |
+          stage=$(cat .agent-work/deck-deploy/portable-stage-current.txt)
+          sudo -E env EXMBO_RELEASE=1 EXMBO_PORTABLE_STAGE="$stage" \
+            bash packaging/security/test-supply-chain.sh
+          sudo -E env EXMBO_RELEASE=1 EXMBO_PORTABLE_STAGE="$stage" \
+            bash packaging/deck/test-portable-defaults.sh
+      - name: Build AppImage from the portable runtime
+        env:
+          EXMBO_APPIMAGE_PORTABLE: '1'
+        run: sudo -E bash packaging/linux/build.sh
+      - name: Smoke test
+        run: sudo bash packaging/linux/smoke-test.sh dist/Robot-vs-exMBO-linux-x86_64.AppImage
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Robot-vs-exMBO-linux-x86_64.AppImage
+          path: dist/Robot-vs-exMBO-linux-x86_64.AppImage
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Robot-vs-exMBO-linux-x86_64.tar.gz
+          path: dist/Robot-vs-exMBO-linux-x86_64.tar.gz
+
+  windows:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          submodules: recursive
+      - name: Dependencies (pinned LLVM key and rustup bootstrap)
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          source packaging/security/upstream-lock.sh
+          # HTTPS transport for the Ubuntu archive; authenticity still relies on the
+          # runner image's trusted archive keys (residual apt index trust).
+          sudo find /etc/apt -maxdepth 2 -type f \( -name '*.list' -o -name '*.sources' \) -exec \
+            sed -i 's|http://archive.ubuntu.com|https://archive.ubuntu.com|g; s|http://security.ubuntu.com|https://security.ubuntu.com|g; s|http://ports.ubuntu.com|https://ports.ubuntu.com|g' {} +
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config glslang-tools zstd \
+              libarchive-tools gcc gcc-mingw-w64-x86-64 python3 curl git ca-certificates gpg
+          key="$RUNNER_TEMP/llvm-snapshot.gpg.key"
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error \
+            --location --retry 3 -o "$key" "$LLVM_KEY_URL"
+          printf '%s  %s\n' "$LLVM_KEY_SHA256" "$key" | sha256sum -c -
+          fpr=$(gpg --show-keys --with-colons --with-fingerprint "$key" | awk -F: '/^fpr:/{print $10; exit}')
+          [[ $fpr == "$LLVM_KEY_FINGERPRINT" ]] || { echo "LLVM key fingerprint mismatch: $fpr" >&2; exit 1; }
+          sudo install -m 0644 "$key" /usr/share/keyrings/llvm.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | \
+            sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21
+          echo /usr/lib/llvm-21/bin >> "$GITHUB_PATH"
+          bash packaging/security/fetch-verified.sh \
+            "$RUSTUP_INIT_URL" "$RUSTUP_INIT_SHA256" "$RUNNER_TEMP/rustup-init" "rustup-init"
+          chmod 0755 "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --profile minimal --default-toolchain none --no-modify-path
+          source "$HOME/.cargo/env" 2>/dev/null || export PATH="$HOME/.cargo/bin:$PATH"
+          (cd launcher-rust && rustup target add x86_64-pc-windows-gnu)
+      - name: Package
+        run: |
+          source "$HOME/.cargo/env" 2>/dev/null || export PATH="$HOME/.cargo/bin:$PATH"
+          bash packaging/windows/package.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Robot-vs-exMBO-windows.zip
+          path: dist/Robot-vs-exMBO-windows.zip
+
+  publish:
+    needs: [appimage, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "$TAG" --notes "" || gh release view "$TAG" >/dev/null
+          (cd dist && sha256sum Robot-vs-exMBO-linux-x86_64.AppImage > Robot-vs-exMBO-linux-x86_64.AppImage.sha256 \
+              && sha256sum Robot-vs-exMBO-linux-x86_64.tar.gz > Robot-vs-exMBO-linux-x86_64.tar.gz.sha256 \
+              && sha256sum Robot-vs-exMBO-windows.zip > Robot-vs-exMBO-windows.zip.sha256)
+          gh release upload "$TAG" \
+            dist/Robot-vs-exMBO-linux-x86_64.AppImage dist/Robot-vs-exMBO-linux-x86_64.AppImage.sha256 \
+            dist/Robot-vs-exMBO-linux-x86_64.tar.gz dist/Robot-vs-exMBO-linux-x86_64.tar.gz.sha256 \
+            dist/Robot-vs-exMBO-windows.zip dist/Robot-vs-exMBO-windows.zip.sha256 --clobber

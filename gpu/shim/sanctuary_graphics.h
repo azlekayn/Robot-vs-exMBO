@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// sanctuary: graphics options of the in-game menu (Insert / R3+L2), kept in exmbo.ini. The live ones
+// apply on the next frame; the startup ones (patches, GPU readback modes) are read by run.py and
+// apply through "Apply and restart". The launcher reads and writes the same keys.
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace SanctuaryGraphics {
+
+enum DisplayMode : int { Windowed = 0, Borderless = 1, Fullscreen = 2, DisplayModeCount };
+inline constexpr std::array<std::string_view, DisplayModeCount> DisplayModeKeys = {
+    "windowed", "borderless", "fullscreen"};
+inline constexpr std::array<const char*, DisplayModeCount> DisplayModeNames = {
+    "Windowed", "Borderless", "Fullscreen"};
+
+/// Present rate limits; 0 = unlimited.
+inline constexpr std::array<int, 6> FpsLimits = {30, 60, 100, 120, 240, 0};
+
+/// Game patch suffixes ("Resolution Patch - <name>"); "native" is no resolution patch.
+/// The ones after 900p are the Ultrawide mod's sizes (#202) and the 16:10 and 4:3 ones, built in as beta
+/// (scripts/graphics_options.py).
+inline constexpr std::array<std::string_view, 22> Resolutions = {
+    "native", "480p", "720p", "900p", "1440p", "1800p", "4K",
+    "2560x1080", "3440x1440", "3840x1600", "5120x1440", "1920x1200", "2560x1600", "1280x800",
+    "1440x900", "1360x768",
+    "1280x960", "1440x1080", "1920x1440", "2048x1536", "2560x1920",
+    "5120x2160"};
+/// The resolutions to choose from: the built-in ones, then those of the enabled mods' patch files
+/// (EXMBO_EXTRA_RESOLUTIONS, ";"-separated sizes such as "3440x1440"; run.py sets it at every start).
+/// EXMBO_ALLOWED_RESOLUTIONS, when set, keeps only the built-in names it lists (same syntax); a per-game
+/// profile uses it to hide sizes whose resolution patch does nothing for that game.
+inline std::vector<std::string> ResolutionNames() {
+    const auto split = [](const char* value) {
+        std::vector<std::string_view> out;
+        for (std::string_view rest = value ? value : ""; !rest.empty();) {
+            const std::size_t end = rest.find(';');
+            if (const std::string_view name = rest.substr(0, end); !name.empty()) out.push_back(name);
+            rest = end == std::string_view::npos ? std::string_view() : rest.substr(end + 1);
+        }
+        return out;
+    };
+    std::vector<std::string> names;
+    const char* allowed = std::getenv("EXMBO_ALLOWED_RESOLUTIONS");
+    if (allowed && allowed[0]) {
+        const std::vector<std::string_view> keep = split(allowed);
+        for (const auto& r : Resolutions)
+            if (std::find(keep.begin(), keep.end(), r) != keep.end()) names.emplace_back(r);
+        if (names.empty()) names.emplace_back(Resolutions[0]);  // never show an empty list
+    } else {
+        names.assign(Resolutions.begin(), Resolutions.end());
+    }
+    for (const auto& name : split(std::getenv("EXMBO_EXTRA_RESOLUTIONS")))
+        if (std::find(names.begin(), names.end(), name) == names.end()) names.emplace_back(name);
+    return names;
+}
+/// The size in pixels of a resolution name: the built-in ones (as scripts/graphics_options.py SIZES)
+/// or a mod's "<width>x<height>"; anything else is native.
+inline constexpr std::array<std::pair<std::string_view, std::pair<int, int>>, 7> ResolutionSizes = {{
+    {"native", {1920, 1080}}, {"480p", {854, 480}}, {"720p", {1280, 720}},
+    {"900p", {1600, 900}}, {"1440p", {2560, 1440}}, {"1800p", {3200, 1800}}, {"4K", {3840, 2160}}}};
+inline std::pair<int, int> ResolutionSize(std::string_view name) {
+    for (const auto& [key, size] : ResolutionSizes) {
+        if (key == name) return size;
+    }
+    const std::size_t x = name.find('x');
+    if (x != std::string_view::npos) {
+        const int w = std::atoi(std::string(name.substr(0, x)).c_str());
+        const int h = std::atoi(std::string(name.substr(x + 1)).c_str());
+        if (w > 0 && h > 0) return {w, h};
+    }
+    return ResolutionSizes[0].second;
+}
+/// Engine frame rate ceilings: 60 is the game's own, 100 (for 100 Hz displays), 120 and 240 are frame rate patches.
+inline constexpr std::array<int, 4> EngineFps = {60, 100, 120, 240};
+
+template <typename T, std::size_t N>
+constexpr int IndexOf(const std::array<T, N>& values, const T& value, int fallback) {
+    for (std::size_t i = 0; i < N; ++i) {
+        if (values[i] == value) return int(i);
+    }
+    return fallback;
+}
+
+inline int ParseDisplayMode(std::string_view text) {
+    return IndexOf(DisplayModeKeys, text, Windowed);
+}
+/// A listed limit, else unlimited.
+inline int ParseFpsLimit(int value) {
+    return IndexOf(FpsLimits, value, -1) >= 0 ? value : 0;
+}
+/// Index into ResolutionNames(); unknown text is native.
+inline int ParseResolution(std::string_view text) {
+    const std::vector<std::string> names = ResolutionNames();
+    const auto found = std::find(names.begin(), names.end(), text);
+    return found == names.end() ? 0 : int(found - names.begin());
+}
+/// A listed ceiling, else 120 (the default patch).
+inline int ParseEngineFps(int value) {
+    return IndexOf(EngineFps, value, -1) >= 0 ? value : 120;
+}
+
+/// Anisotropic filtering forced on the game's mipmapped textures; 0 = the game's own. Samplers
+/// are cached, so it applies on restart.
+inline constexpr std::array<int, 5> Anisotropies = {0, 2, 4, 8, 16};
+inline int ParseAnisotropy(int value) {
+    return IndexOf(Anisotropies, value, -1) >= 0 ? value : 0;
+}
+
+/// Frames the GPU command thread may queue ahead of the GPU; 0 = unbounded.
+inline constexpr std::array<int, 3> FramesQueued = {1, 2, 0};
+inline int ParseFramesQueued(int value) {
+    return IndexOf(FramesQueued, value, -1) >= 0 ? value : 1;
+}
+/// RCAS strength in percent; invalid values fall back to 75.
+inline int ParseRcasStrength(int value) {
+    return value >= 0 && value <= 100 ? value : 75;
+}
+/// FSR RCAS attenuation for a strength: 0 is the sharpest, 2 the softest.
+inline float RcasAttenuation(int strength) {
+    return 2.0f * (1.0f - float(ParseRcasStrength(strength)) / 100.0f);
+}
+/// The size the FSR pass writes, or {0, 0} when it does not run. FSR 1 upscales to the window
+/// when the window is larger than the game's image; otherwise RCAS sharpens at the image's own
+/// size and the regular scaling takes it to the window (any render resolution, GitHub #17).
+inline std::pair<int, int> FsrPassSize(bool fsr1, bool rcas, int in_w, int in_h, int out_w, int out_h) {
+    if (fsr1 && in_w < out_w && in_h < out_h) return {out_w, out_h};
+    if (rcas) return {in_w, in_h};
+    return {0, 0};
+}
+/// Whether the FSR pass runs (see FsrPassSize).
+inline bool FsrPassRuns(bool fsr1, bool rcas, int in_w, int in_h, int out_w, int out_h) {
+    return FsrPassSize(fsr1, rcas, in_w, in_h, out_w, out_h).first > 0;
+}
+
+/// What the present limit really allows: the engine ceiling caps it.
+inline int EffectiveFps(int limit, int engine_fps) {
+    return limit == 0 || limit > engine_fps ? engine_fps : limit;
+}
+
+/// The present thread's frame limit: never above the engine rate the patches applied, since the
+/// engine steps a fixed time per frame and faster flips speed the game up. Unlimited (0) is the
+/// engine rate; only a 60 FPS engine stays vblank paced (0), as the vblank is 60 Hz anyway.
+inline int PresentLimit(int limit, int engine_fps) {
+    return limit == 0 && engine_fps <= 60 ? 0 : EffectiveFps(limit, engine_fps);
+}
+
+} // namespace SanctuaryGraphics

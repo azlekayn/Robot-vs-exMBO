@@ -1,0 +1,1454 @@
+{
+  "schema": 1,
+  "_comment": "APPROVED SNAPSHOT. The owner approved candidate-2026-12-02.json (sha256 f16a60453505d709a748d12b4b376fc93d952da7c6e3840cada6f1f897f5495b) on 2026-12-02 after the R2 recheck. Changed entries: clang64.db 94c608eb75716b600c57453cf894b86b0a085581c8a789aa79d363e32bafcbf7, sdl3 3.4.22-1, ffmpeg 9.1-2, sdl2-compat 2.32.74-6; every other entry is unchanged. This file is the only authority: every use re-hashes against it. Generate a new candidate with refresh_candidate.py and re-review (security reviewer, then owner) instead of editing digests by hand.",
+  "generated_from": {
+    "python_embed": "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip",
+    "msys2_database": "https://repo.msys2.org/mingw/clang64/clang64.db",
+    "msys2_keyring": "https://repo.msys2.org/msys/x86_64/msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+    "msys2_keyring_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+    "python_embed_signer_fingerprint": "7ED10B6531D7C8E1BC296021FC624643487034E5"
+  },
+  "approved": {
+    "clang64.db": "94c608eb75716b600c57453cf894b86b0a085581c8a789aa79d363e32bafcbf7",
+    "https://files.pythonhosted.org/packages/04/9e/ab21c70472b605bbcaca5a181cfda56b0750b061f4a946192888142ec37c/iced_x86-1.21.0-cp38-abi3-win_amd64.whl": "04e04a8cc49ca7d89448fb78e3bab4ae364cf1fc888c996540a791c9999077c1",
+    "https://files.pythonhosted.org/packages/ff/cd/73a79ecdc822076002eb24b5e1e4a530b0bb5310fcb6d239abbec877110b/pillow-13.0.0-cp312-cp312-win_amd64.whl": "ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b",
+    "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip": "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3",
+    "mingw-w64-clang-x86_64-aom-3.15.3-1-any.pkg.tar.zst": "373814c274d05e8d33981f0d1511249a86b659b4ed5529d332f4123c38f736e3",
+    "mingw-w64-clang-x86_64-boost-1.92.0-4-any.pkg.tar.zst": "2236ec2a5a52b9543e5bd278bc9ce6fceab72f59d736ca7eb70293135d6469e3",
+    "mingw-w64-clang-x86_64-boost-libs-1.92.0-4-any.pkg.tar.zst": "6ff0d81300f38e8980a822154f55c094a23a3823aed6028fd6659f5f0ebb4f70",
+    "mingw-w64-clang-x86_64-brotli-1.2.1-1-any.pkg.tar.zst": "b1bda1ce6c6a50ae9367b9ad2acc71e1a9f0c7662da6ae70ca738b9741616f98",
+    "mingw-w64-clang-x86_64-bzip2-1.0.8-4-any.pkg.tar.zst": "bee14f4d52c1d58b59a17eb8953f1f4361689798d15709966a3d35ef7ce52dcf",
+    "mingw-w64-clang-x86_64-ca-certificates-20261123-2-any.pkg.tar.zst": "1587d6956fbc1e653ed36710a3c28e446f343616c935805d0de1fd5782859eb8",
+    "mingw-w64-clang-x86_64-cairo-1.18.6-2-any.pkg.tar.zst": "aaf9db0022f890f9907c7b6de5bcbea8802a195f8c721f033461d037b8e11045",
+    "mingw-w64-clang-x86_64-compiler-rt-23.1.6-3-any.pkg.tar.zst": "8abd9c1e78c13536a242c54a00036c146b69b2246a1d4470bd2f14cf75c49a16",
+    "mingw-w64-clang-x86_64-crt-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst": "5ae60856b1bc108e58c958a4cc852ac9d7727cf43993ee17a6c70fb2e05ad616",
+    "mingw-w64-clang-x86_64-curl-8.23.0-3-any.pkg.tar.zst": "e2cc971e51894dd78544d4b49e6d027a009c21c18baa51e8487b1e5a0e3ddf8c",
+    "mingw-w64-clang-x86_64-dav1d-1.5.5-1-any.pkg.tar.zst": "f72b54181e73ad3141aeb1d5db2a7ff5be8579127b18b70ff65c9c4bd70bed64",
+    "mingw-w64-clang-x86_64-expat-2.11.0-1-any.pkg.tar.zst": "38c999cf1512d5b32cbb95943d2a537e7c180ec2d3a29e8e7f69e868e1fd709c",
+    "mingw-w64-clang-x86_64-fc-libs-23.1.6-1-any.pkg.tar.zst": "244010338c881103c2a6f60f54d8dedbcefa012b13a04bc6e0914f6d95ca1b4c",
+    "mingw-w64-clang-x86_64-ffmpeg-9.1-2-any.pkg.tar.zst": "9f7158901695b7d8df94ac04910b7a19380802e420cae32e5b1953d176fc0005",
+    "mingw-w64-clang-x86_64-fmt-12.2.1-1-any.pkg.tar.zst": "0977e0f96bf9d7fb60f5ba5899e56aa4b22128da83ac9b869fe8ce8edfa63cc0",
+    "mingw-w64-clang-x86_64-fontconfig-2.18.4-1-any.pkg.tar.zst": "77c2e7002f06cd21316cfcfceee6531be7ed53e1941037ffc804b05b217be0de",
+    "mingw-w64-clang-x86_64-freetype-2.15.0-1-any.pkg.tar.zst": "8ed71c4dd4d7b1f99b53ed2c3cf29516a7f0a60006c9d28b0af3e10f8a2c0c3f",
+    "mingw-w64-clang-x86_64-frei0r-plugins-3.7.1-2-any.pkg.tar.zst": "ed6c2524707e48da6f3e6f4abdc81c34bce2dc24594979f821dac92b1c7b1105",
+    "mingw-w64-clang-x86_64-fribidi-1.0.18-1-any.pkg.tar.zst": "662f476dfb0b41106f038fc0b90608ef4cb274454702c3016266d0b4b67c84ce",
+    "mingw-w64-clang-x86_64-gdk-pixbuf2-2.44.8-1-any.pkg.tar.zst": "0d35295b35246ccd27346a4ac8b7ee53a7ceb0d0b568cebe47efc245597b9e8f",
+    "mingw-w64-clang-x86_64-gettext-runtime-1.0-1-any.pkg.tar.zst": "6f22a64727816c9d9c8289bac9493a3c50691da678de22489d0545114568bb90",
+    "mingw-w64-clang-x86_64-ggml-1.1.1-1-any.pkg.tar.zst": "56904e838d62d6114cb3528edc20f220d0269b150db0af9a80c12d1898c20b93",
+    "mingw-w64-clang-x86_64-giflib-6.1.3-1-any.pkg.tar.zst": "9a3f4394f7b431135f85ee817a31e43f39165208f9f80c22641cf91126d45ba0",
+    "mingw-w64-clang-x86_64-glib2-2.90.2-1-any.pkg.tar.zst": "02b358529e745d5c6d72aa391f91b0a135da5438825e9fb4c4e5fc2256038cfa",
+    "mingw-w64-clang-x86_64-glslang-16.6.0-1-any.pkg.tar.zst": "9f1d5ee3deeee13f2c24bbd47c394f251f03c2ad567f656ff2402c006b7db00e",
+    "mingw-w64-clang-x86_64-gmp-6.3.0-2-any.pkg.tar.zst": "69f2f77c6c25e9f6bb0fed4ce0df1883054282236857cd17e6eb1aa0e717470e",
+    "mingw-w64-clang-x86_64-gnutls-3.8.14-1-any.pkg.tar.zst": "7e015ddabc2e653a7eb5a4d01ff3d9f40df29863e58d89efcd13949ffbe42ac4",
+    "mingw-w64-clang-x86_64-graphite2-1.3.15-1-any.pkg.tar.zst": "1933e839670e5c94084c2f7ec7a9c1a6c47c3cac5992a610d2dd2af0a006ad3e",
+    "mingw-w64-clang-x86_64-gsm-1.0.24-1-any.pkg.tar.zst": "82c373a19e3bf37bd8013655a051c231899592b10b2a6f06963805fe7a65e2c2",
+    "mingw-w64-clang-x86_64-harfbuzz-15.2.0-1-any.pkg.tar.zst": "cdc8c967099b5ef2b6eb3e235e347abd873345aae90ba53d8cbb6e1bc13ef72f",
+    "mingw-w64-clang-x86_64-headers-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst": "c3b9f50400ad483be4d3561657548fa1f62c98e9fef9ff61dd8c260e911f38d6",
+    "mingw-w64-clang-x86_64-highway-1.4.0-3-any.pkg.tar.zst": "3cb45e4bfc957335c3c0bf854dc9b0302b4c4b69569fe0bd56ee751f3a719fc5",
+    "mingw-w64-clang-x86_64-icu-78.3-4-any.pkg.tar.zst": "5ad1328ee46d205ac21bd099bac26844c4818d398fa22ad7c5676ace0b1625b0",
+    "mingw-w64-clang-x86_64-imath-3.2.3-3-any.pkg.tar.zst": "116f6fedcbc02366d865201200890ee9f7d3a6ade1427be218bfc88a19c50b16",
+    "mingw-w64-clang-x86_64-jbigkit-2.1-6-any.pkg.tar.zst": "b58d83d6ee8f88270927a193235ad4cb848f7b2ec09c39304f6492702787ec3d",
+    "mingw-w64-clang-x86_64-lame-4.0-1-any.pkg.tar.zst": "cd0b2fe04e7f493d96413a16222fa4041e488772352bc14bc02ece0d8d2fa8fd",
+    "mingw-w64-clang-x86_64-lcms2-2.20-1-any.pkg.tar.zst": "57a0d8898da033ce2802fb9e2e7ec2cf6a88b04d4d669791e69f1836c11ec093",
+    "mingw-w64-clang-x86_64-lerc-4.1.1-1-any.pkg.tar.zst": "517787ee63915bc3a9661f998518ce0eb270e3b030e6a75f481d667b489fbc3d",
+    "mingw-w64-clang-x86_64-libass-0.17.5-1-any.pkg.tar.zst": "1ecb22b1db0e2a58e6ba4f19a846ba812accbabf1493b67deb74c9ac3db18053",
+    "mingw-w64-clang-x86_64-libbluray-1.5.0-1-any.pkg.tar.zst": "9d211dc33d33ecf025c7de8c1da629377b729123aec3b8f2c6dac921ac35cef4",
+    "mingw-w64-clang-x86_64-libc++-23.1.6-2-any.pkg.tar.zst": "bb963d6011a3e3c196206395d7be1820be14d6adf5f0f66426e502cd8425d66d",
+    "mingw-w64-clang-x86_64-libc++-runtime-23.1.6-2-any.pkg.tar.zst": "959e157e201d521fb23e5ce60d72b948fa37eb0d9a101f52405d4b8de7d98304",
+    "mingw-w64-clang-x86_64-libcaca-0.99.beta20-8-any.pkg.tar.zst": "d0ba0d7482ec044876314b660964e0e2d2ad3277df2dce7ca8848349fa25042f",
+    "mingw-w64-clang-x86_64-libdatrie-0.2.14-1-any.pkg.tar.zst": "6795b7c9cb5febebc35108dda37feee15d29767a6b86f24ca6286da5e808dcec",
+    "mingw-w64-clang-x86_64-libdeflate-1.27-1-any.pkg.tar.zst": "63b925b48a80e0f596816bc021729850c4520e6700e8c53e1a7509a27f5a2cd1",
+    "mingw-w64-clang-x86_64-libdovi-3.4.0-1-any.pkg.tar.zst": "ee12d3507cb418ed4292dcceb12daf69788aea498918f26a0ad72927e4a90962",
+    "mingw-w64-clang-x86_64-libexif-0.6.26-1-any.pkg.tar.zst": "e17ffa23549fca8adb5073bb1b7505790673db14442b3cb16ffb0b89c734cf2e",
+    "mingw-w64-clang-x86_64-libffi-3.8.2-1-any.pkg.tar.zst": "e401c8efee63e5ce76b977545f7e2ff4cc35c706a69b9c11d8888c611291d52f",
+    "mingw-w64-clang-x86_64-libgme-0.6.6-1-any.pkg.tar.zst": "e763ac90f34b7d871551826e824873eb94f6bb6c2b620979be9ebcc21d7daeb9",
+    "mingw-w64-clang-x86_64-libiconv-1.19.1-1-any.pkg.tar.zst": "8d16ca846553838f36ea4098dc543e0261bc248f77228d6765f3419a2dfd48da",
+    "mingw-w64-clang-x86_64-libidn2-2.3.8-5-any.pkg.tar.zst": "dad9fa7fc4381edabd51b2e098d6e5b8068439a9495a026097848a60a9dc8893",
+    "mingw-w64-clang-x86_64-libjpeg-turbo-3.2.1-1-any.pkg.tar.zst": "5cb26ea6e18c81e6cf8010ecfd6af7b04d5e615ca4ad19f90686ebb651723300",
+    "mingw-w64-clang-x86_64-libjxl-0.13.0-1-any.pkg.tar.zst": "76c34d73ca02fbbbe2f72fcf3801d37f71a43686427a061886c11e2d9bff9ff5",
+    "mingw-w64-clang-x86_64-liblc3-1.1.3-1-any.pkg.tar.zst": "41bb830189744a813f1139c6acc845f6583bea688b6d50f43bb26855ce21772c",
+    "mingw-w64-clang-x86_64-libmodplug-0.8.9.2-1-any.pkg.tar.zst": "c33f8cf07444da611f2efaf7f035fb1c6f689ff10d7211ce54fabf8b44683a3e",
+    "mingw-w64-clang-x86_64-libmysofa-1.3.5-1-any.pkg.tar.zst": "46ae39f5b08dfb06045d2a03f89e1ac76216a2809af4e45d18146094a01dd258",
+    "mingw-w64-clang-x86_64-libogg-1.3.6-1-any.pkg.tar.zst": "cfb8802eeae4211e6e51bbd1297fd43b8019f958a6c738f777a599dc68d50d64",
+    "mingw-w64-clang-x86_64-libplacebo-7.387.0-1-any.pkg.tar.zst": "125a17004d5070090404b77b66018f69250d38e0efd57c936ebd2422b0f46819",
+    "mingw-w64-clang-x86_64-libpng-1.6.59-2-any.pkg.tar.zst": "eea741fa4751aed64b8b2b45aec8b6107b2ef11c43293c2d326924fee82f07b2",
+    "mingw-w64-clang-x86_64-libpsl-0.21.5-3-any.pkg.tar.zst": "4c73a70283a095e53c58be5e0598e3f51a92e42d7933a0dc6983c548dbe36741",
+    "mingw-w64-clang-x86_64-librsvg-2.63.4-1-any.pkg.tar.zst": "e79c0f93d2f136b44de2076685c42fbf04ebbf783be3e3d8ca6fcf31ca70a7dc",
+    "mingw-w64-clang-x86_64-libsoxr-0.1.3-6-any.pkg.tar.zst": "158dd169041838fb87ac42392ec2069e31e9b7228625ffdc113b39829d606768",
+    "mingw-w64-clang-x86_64-libssh-0.12.2-2-any.pkg.tar.zst": "e2a03df7b020ef9c131fddff57095b8844742c31aa3a72278d8e2ff721c1cb22",
+    "mingw-w64-clang-x86_64-libssh2-1.11.1-4-any.pkg.tar.zst": "552b6217119aa949303375f70c0e1fe84be4ea12dcc2ff4dbe1becbdee056b85",
+    "mingw-w64-clang-x86_64-libsystre-1.0.2-3-any.pkg.tar.zst": "0158a1f32f17d8b68ad7f813df41dfbd453d7120c078326f5a4a328fb7eb1d4a",
+    "mingw-w64-clang-x86_64-libtasn1-4.21.0-2-any.pkg.tar.zst": "5f5eb7ac7a88da43b6c8b91594d3c52578e3485d9081bac10e7d8cb4d0b4d1fa",
+    "mingw-w64-clang-x86_64-libthai-0.1.30-1-any.pkg.tar.zst": "4dd10fae08a1020e802eab59022fb09d676d2bc4fbac6b71bed31fcbdf38e77d",
+    "mingw-w64-clang-x86_64-libtheora-1.2.0-2-any.pkg.tar.zst": "18932f188e7d80509dd88bab36761239bb1b67855dca66ab2ebfa873db847639",
+    "mingw-w64-clang-x86_64-libtiff-4.7.2-2-any.pkg.tar.zst": "1a16a4b3e3518e1d2a4b3903c74d7cc7be8b52366b0fd773724cd8a8ed285767",
+    "mingw-w64-clang-x86_64-libtre-0.9.0-2-any.pkg.tar.zst": "ce8b27b32545029dd072fb481ae0427f3b8ef34128f9a6b9c12fdbd1c85f5c47",
+    "mingw-w64-clang-x86_64-libunibreak-7.0-1-any.pkg.tar.zst": "910376ad7aa4c89a5ec637373394a4ded936b41066890a9708b38f01697cb861",
+    "mingw-w64-clang-x86_64-libunistring-1.5-1-any.pkg.tar.zst": "9ca57408572ec06ad613c432bbf980bf4932da9446cafb6c9738a0fdc382f006",
+    "mingw-w64-clang-x86_64-libunwind-23.1.6-2-any.pkg.tar.zst": "d505026a0cbc05a67d194b523bc109cfbc476c706b136329c6498a814843aeeb",
+    "mingw-w64-clang-x86_64-libva-2.24.1-1-any.pkg.tar.zst": "1df8d8c3dbe231b882f116720dd60f397407c3e016b8b56b4d7a325c623bac70",
+    "mingw-w64-clang-x86_64-libvorbis-1.3.7-3-any.pkg.tar.zst": "3d8731e195d6bfca0404a1f1145646862c1d3c1e2ffd0d9d49df99467f4649b8",
+    "mingw-w64-clang-x86_64-libvpl-2.17.0-1-any.pkg.tar.zst": "84c72b0656b40eee125198c1763208c2f21e833a603458b9031a99533f13da69",
+    "mingw-w64-clang-x86_64-libvpx-1.17.0-1-any.pkg.tar.zst": "c03c249976710057699dd124fa27f4668df87029b06f73487555f47a4353486a",
+    "mingw-w64-clang-x86_64-libwebp-1.6.0-1-any.pkg.tar.zst": "441f8d7a5bcb9a435bf567e8414ac489e4d72e415e6ccab4d048b6e3a986571d",
+    "mingw-w64-clang-x86_64-libwinpthread-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst": "17b9e40ae87a7a12c3d708645699588c6a538a3c0ad6e2dec50f42566bd4dee7",
+    "mingw-w64-clang-x86_64-libx264-0.165.r3222.b35605a-3-any.pkg.tar.zst": "e9bfb39b61bfa25833f904e467d5661ed83a575271ef7353061be914330500f6",
+    "mingw-w64-clang-x86_64-libxml2-2.15.4-3-any.pkg.tar.zst": "10fecf310113c94e1c318b54a42647b58d6d9df4cfa5673de56a5a7ad1f7af18",
+    "mingw-w64-clang-x86_64-llama.cpp-1~1.1.0-1-any.pkg.tar.zst": "feba141a36749e845f2035c6a3f262ee31691e3cb197d75d59890064fa2e0663",
+    "mingw-w64-clang-x86_64-llvm-openmp-23.1.6-1-any.pkg.tar.zst": "48f25d1369e793a1e6cf8c532d7381f94f1f2073663a4b155c0858bd7589b02a",
+    "mingw-w64-clang-x86_64-lzo2-2.10-3-any.pkg.tar.zst": "014d7700a4a81b71d73b29e64cbc32c02be1ae7b0c170aa731bf4d0ad700f578",
+    "mingw-w64-clang-x86_64-mpdecimal-4.0.1-3-any.pkg.tar.zst": "ee3946fa273e98c3b0e0da1a6e85c3ceb92cf231b2aea16ee16e1cc1996f5ac9",
+    "mingw-w64-clang-x86_64-mpg123-1.33.7-2-any.pkg.tar.zst": "4fa42be1bfcc14a9f0f8dc4e903f7613f0d6e0ce5299cdaa2190f51d7f21aa71",
+    "mingw-w64-clang-x86_64-ncurses-6.6-5-any.pkg.tar.zst": "e54f773276fa09e3aacf2f4b13e73e029535d2ced8a2f0f81006fbb67f8abc80",
+    "mingw-w64-clang-x86_64-nettle-4.0-1-any.pkg.tar.zst": "626c06c8e2198c2e5cc5c8e2ba0a1faa2670039ae1f5968ac8df8655a594b64c",
+    "mingw-w64-clang-x86_64-nghttp2-1.71.0-1-any.pkg.tar.zst": "f96c4285b7efae58728c8ef21675c0bbe0eee70b1192a7da5955a434c27550a9",
+    "mingw-w64-clang-x86_64-nghttp3-1.19.0-1-any.pkg.tar.zst": "ccac40525f8d41d63342cd0493ae914e7d3f10ae865f53e6e896c12a9a28a501",
+    "mingw-w64-clang-x86_64-ngtcp2-1.26.0-3-any.pkg.tar.zst": "5587fef3c66f68acaad79190d24ae38cecc7c4329e7ad9dbd7f527c97fb64269",
+    "mingw-w64-clang-x86_64-openal-1.25.2-1-any.pkg.tar.zst": "21ac02b95333e1889a00c1f6d2c0d6c51cc67b505e3a78d217daa0d35aa1dcdc",
+    "mingw-w64-clang-x86_64-openblas-0.3.34-1-any.pkg.tar.zst": "3536654fd43a6aba07c4019ce27a623f10528913efc5bd559b95e282cfdb9f7f",
+    "mingw-w64-clang-x86_64-opencl-icd-2026.05.29-1-any.pkg.tar.zst": "5c250f0e6e7a6d4c00a5cb3b3601746fdc77230fea6078b86b83846bd387dd27",
+    "mingw-w64-clang-x86_64-opencore-amr-0.1.6-1-any.pkg.tar.zst": "df7a7809946de7b9f472e9f1c8f6171137725facd5f1c4cb605113911c8ad0f5",
+    "mingw-w64-clang-x86_64-openexr-3.5.5-1-any.pkg.tar.zst": "593e2bc3ecaae55a6237cf2a8e75e3bc01502b8af556733230f62ccc428f3284",
+    "mingw-w64-clang-x86_64-openjpeg2-2.5.4-2-any.pkg.tar.zst": "219a86027279bf561a1e159b3e350e0500798b112678991332f720387086b564",
+    "mingw-w64-clang-x86_64-openjph-0.33.0-1-any.pkg.tar.zst": "15a2df1794da5b4a17473e57b0c9addb7b98265a59396ad6f577c214eccba434",
+    "mingw-w64-clang-x86_64-openssl-4.1.1-1-any.pkg.tar.zst": "cf208959c221067a17c02b6ba10c4934ca731bce907b995ae5d364b90d0dcae3",
+    "mingw-w64-clang-x86_64-opus-1.6.1-2-any.pkg.tar.zst": "2f334ee8a4752842231fb1e42335bbb353192f03b41c8a78e5a37c59cded4867",
+    "mingw-w64-clang-x86_64-p11-kit-0.26.6-1-any.pkg.tar.zst": "5f941def928b44452e1a05a654aa5c4f4af147d35285f519e63d3935df2a4d98",
+    "mingw-w64-clang-x86_64-pango-1.58.2-1-any.pkg.tar.zst": "16a25876127c6dcfdc0de86ecdb32a8ef79df89c798995c74d88cffbe7914420",
+    "mingw-w64-clang-x86_64-pcre2-10.49-2-any.pkg.tar.zst": "e85d1a750adace50e929b9fcd99f41b7bf6850b50f3a2eed52684233329c9826",
+    "mingw-w64-clang-x86_64-pixman-0.46.4-3-any.pkg.tar.zst": "1104bac77fb10bba4ddfd83c6220149e0a7e56127f9f57c7946c2d0299c9b8a3",
+    "mingw-w64-clang-x86_64-python-3.14.10-4-any.pkg.tar.zst": "9cf1cd0cde87b2c0ebe634d4eda6803ed3890e7cc4b4197e613b1dfb43e4bf56",
+    "mingw-w64-clang-x86_64-python-packaging-26.4-1-any.pkg.tar.zst": "39d7611fc2e6af6f8f8331b644060a14d1a718fcffd38e7cdf16fab82d57206c",
+    "mingw-w64-clang-x86_64-rav1e-0.8.1-1-any.pkg.tar.zst": "d1b51d897953a758a221f480cb6ea768fdd3070d699436464ef8cf311e924d79",
+    "mingw-w64-clang-x86_64-robin-map-1.4.1-1-any.pkg.tar.zst": "b75a553db1d568fa19716aca1bb009ebf84f7337f965aca92b2b42254e487b4e",
+    "mingw-w64-clang-x86_64-rtmpdump-2.6-2-any.pkg.tar.zst": "45877443ff71890749504d3b8d6687ea012a2612302006f532f2e95a264e0af8",
+    "mingw-w64-clang-x86_64-sdl2-compat-2.32.74-6-any.pkg.tar.zst": "c63fa7028df1a466afdb18983825637789499e8c3620f7a3f9fd931a9dc3955f",
+    "mingw-w64-clang-x86_64-sdl3-3.4.22-1-any.pkg.tar.zst": "0722adbe39f54ad05340a1b196dfefffbb834c7acbd74b3e3961fbbb4af76859",
+    "mingw-w64-clang-x86_64-shaderc-2026.4-1-any.pkg.tar.zst": "1eb1df14e08720f354e4a99bb8d8512ab4d6c2a8179023ee60f809a66bbe13b4",
+    "mingw-w64-clang-x86_64-speex-1.2.1-1-any.pkg.tar.zst": "963b49323ea5973e2d493c39c0f49dc516239a31d5b12b27e99dc2323a80736f",
+    "mingw-w64-clang-x86_64-speexdsp-1.2.1-2-any.pkg.tar.zst": "90b407be2f8a64dec2f362ed35b7be786377e78aafaecdc3633ab315764e591a",
+    "mingw-w64-clang-x86_64-spirv-cross-1~1.4.363.0-1-any.pkg.tar.zst": "926c01e9c7f4540233b102e9a870f1ec2018a491cc6f42f88e4057d69423c043",
+    "mingw-w64-clang-x86_64-spirv-headers-2~1.4.363.0-1-any.pkg.tar.zst": "bd00e5589a326b15c3c7c23916551eb6b6657065e539eff08be6170c89493f02",
+    "mingw-w64-clang-x86_64-spirv-tools-3~1.4.363.0-1-any.pkg.tar.zst": "36cc50416ce16081510b196e7fabdb07fd2220f54d21e3290d87b90db797ddd0",
+    "mingw-w64-clang-x86_64-sqlite-3.54.1-2-any.pkg.tar.zst": "8e6527058a7b5ac8975a7ce269527be836c4a644320c308dbc6eb2013e138d60",
+    "mingw-w64-clang-x86_64-srt-1.5.7-2-any.pkg.tar.zst": "679eb2b5fafcd248d39a84c0c3c87063eadf8ac5dbab02fc97f56f29ae848462",
+    "mingw-w64-clang-x86_64-svt-av1-4.3.0-1-any.pkg.tar.zst": "792c1ac99d0c383ac2a8e036ddb2fd9a4cf3cf08f26ca85db54157a1dcffaf54",
+    "mingw-w64-clang-x86_64-tcl-8.6.18-1-any.pkg.tar.zst": "007c0c97a703089c2afde17ed1ac62a5eb68c1ad5e47f9402d5919ff52f1264b",
+    "mingw-w64-clang-x86_64-tk-8.6.18-1-any.pkg.tar.zst": "c85db1bccfabf1037a4cf8433ba9113bf467ae7dea1feb70da5b23913a244ea4",
+    "mingw-w64-clang-x86_64-tzdata-2026f-1-any.pkg.tar.zst": "f1c4fde1130bf636b84def9199a9f3acefaa6b008ae75e5f3160dab7cf7b6b85",
+    "mingw-w64-clang-x86_64-vid.stab-1.1.2-1-any.pkg.tar.zst": "e011afcbf200e1d57aad4b8fb32f72f9a1da8fb84be17244863893471aad372c",
+    "mingw-w64-clang-x86_64-vulkan-headers-1~1.4.363.0-1-any.pkg.tar.zst": "7eabb1efd99c5bd80d2a2b3b5f9ef76afee32f096a175e0e4d0f86793fcb7247",
+    "mingw-w64-clang-x86_64-vulkan-loader-1~1.4.363.0-1-any.pkg.tar.zst": "1299c3ffd60fefbb22cb985ea1d81f3a36dd5185f6c5ac8e5ff0e3257b37e2f5",
+    "mingw-w64-clang-x86_64-vulkan-memory-allocator-3.5.0-1-any.pkg.tar.zst": "60a48bc0ae8691eb66641d9b0b4a3f31c1e325eadf89527fa5c608ad21546d3e",
+    "mingw-w64-clang-x86_64-whisper.cpp-1~1.9.6.r181.g79b11911d-1-any.pkg.tar.zst": "6209033e6c6c81a8a32f0c9f90497be757aa0041b2d2b87f88c04ad44ad2cb49",
+    "mingw-w64-clang-x86_64-wineditline-2.208-1-any.pkg.tar.zst": "853aa831a43b781c157181c6bd35589014721e864d823f0c0a13dc80ba0a2d75",
+    "mingw-w64-clang-x86_64-winpthreads-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst": "7eafff476b3a357d5e48417fa29d82db09e300341aea4c9d4da030e2795a9c55",
+    "mingw-w64-clang-x86_64-x265-4.3-1-any.pkg.tar.zst": "c6d18e823b11639c26e815bb5f8f04f554796f726c920dc6221fdafe50473547",
+    "mingw-w64-clang-x86_64-xvidcore-1.3.7-5-any.pkg.tar.zst": "580ee68270d1ef0404d9a9927c2947b8f0e6aa5e8ac3de9faa47948c81cf56a0",
+    "mingw-w64-clang-x86_64-xxhash-0.8.4-1-any.pkg.tar.zst": "f46362401700e4d3bc6a214065614cf3ddfcadf48c7ea5f306c38483807c52a8",
+    "mingw-w64-clang-x86_64-xz-5.8.4-1-any.pkg.tar.zst": "6fc8efc101a0a638f7d637731b24cc2989f479a0a41d76a6723fd82ae3bffac9",
+    "mingw-w64-clang-x86_64-zimg-3.0.6-3-any.pkg.tar.zst": "058f8098e3344cd3e46a685fbf313d2dfe9a5fad16f3780c02945ffac818d9b3",
+    "mingw-w64-clang-x86_64-zlib-1.4-2-any.pkg.tar.zst": "346b9f1fec4339ed3a7ca0280de060bdfe8e52294193331c40629ca741a9b109",
+    "mingw-w64-clang-x86_64-zstd-1.6.0-1-any.pkg.tar.zst": "2b277df2602e6e862800c261b0bc7fd479b00cc51e20bb2123191536ab10605e",
+    "mingw-w64-clang-x86_64-zvbi-0.2.46-1-any.pkg.tar.zst": "cad05d9ceeb61660ebcb182e28b9e092778402ed972eb4eb17d85e3cbbc0d2fa",
+    "mingw-w64-clang-x86_64-zycore-c-1.5.2-2-any.pkg.tar.zst": "210ca4f14092504dc6330110a8ae6a1219c20000bfc78817d99a3ad1a7d95c06",
+    "mingw-w64-clang-x86_64-zydis-4.1.1-1-any.pkg.tar.zst": "f141ee463c0e92affb391be13f4f1ca5a82fda5656f1ee005311508e4434b507"
+  },
+  "provenance": {
+    "clang64.db": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/clang64.db.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "https://files.pythonhosted.org/packages/04/9e/ab21c70472b605bbcaca5a181cfda56b0750b061f4a946192888142ec37c/iced_x86-1.21.0-cp38-abi3-win_amd64.whl": {
+      "method": "PyPI JSON API digest cross-checked against the downloaded bytes",
+      "json_url": "https://pypi.org/pypi/iced-x86/1.21.0/json",
+      "filename": "iced_x86-1.21.0-cp38-abi3-win_amd64.whl",
+      "version": "1.21.0",
+      "json_sha256": "04e04a8cc49ca7d89448fb78e3bab4ae364cf1fc888c996540a791c9999077c1",
+      "downloaded_sha256": "04e04a8cc49ca7d89448fb78e3bab4ae364cf1fc888c996540a791c9999077c1",
+      "verified": true
+    },
+    "https://files.pythonhosted.org/packages/ff/cd/73a79ecdc822076002eb24b5e1e4a530b0bb5310fcb6d239abbec877110b/pillow-13.0.0-cp312-cp312-win_amd64.whl": {
+      "method": "PyPI JSON API digest cross-checked against the downloaded bytes",
+      "json_url": "https://pypi.org/pypi/pillow/json",
+      "filename": "pillow-13.0.0-cp312-cp312-win_amd64.whl",
+      "version": null,
+      "json_sha256": "ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b",
+      "downloaded_sha256": "ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b",
+      "verified": true
+    },
+    "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip": {
+      "method": "OpenPGP detached signature over the downloaded file",
+      "signature_url": "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip.asc",
+      "signer": "Steve Dower (Python Release Signing)",
+      "fingerprint": "7ED10B6531D7C8E1BC296021FC624643487034E5",
+      "public_key_url": "https://keybase.io/stevedower/pgp_keys.asc?fingerprint=7ed10b6531d7c8e1bc296021fc624643487034e5",
+      "downloaded_sha256": "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-aom-3.15.3-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-aom-3.15.3-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-aom-3.15.3-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-boost-1.92.0-4-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-boost-1.92.0-4-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-boost-1.92.0-4-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-boost-libs-1.92.0-4-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-boost-libs-1.92.0-4-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-boost-libs-1.92.0-4-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-brotli-1.2.1-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-brotli-1.2.1-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-brotli-1.2.1-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-bzip2-1.0.8-4-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-bzip2-1.0.8-4-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-bzip2-1.0.8-4-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-ca-certificates-20261123-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-ca-certificates-20261123-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-ca-certificates-20261123-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-cairo-1.18.6-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-cairo-1.18.6-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-cairo-1.18.6-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-compiler-rt-23.1.6-3-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-compiler-rt-23.1.6-3-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-compiler-rt-23.1.6-3-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-crt-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-crt-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-crt-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-curl-8.23.0-3-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-curl-8.23.0-3-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-curl-8.23.0-3-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-dav1d-1.5.5-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-dav1d-1.5.5-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-dav1d-1.5.5-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-expat-2.11.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-expat-2.11.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-expat-2.11.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-fc-libs-23.1.6-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-fc-libs-23.1.6-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-fc-libs-23.1.6-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-ffmpeg-9.1-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-ffmpeg-9.1-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-ffmpeg-9.1-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-fmt-12.2.1-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-fmt-12.2.1-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-fmt-12.2.1-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-fontconfig-2.18.4-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-fontconfig-2.18.4-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-fontconfig-2.18.4-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-freetype-2.15.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-freetype-2.15.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-freetype-2.15.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-frei0r-plugins-3.7.1-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-frei0r-plugins-3.7.1-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-frei0r-plugins-3.7.1-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-fribidi-1.0.18-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-fribidi-1.0.18-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-fribidi-1.0.18-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-gdk-pixbuf2-2.44.8-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-gdk-pixbuf2-2.44.8-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-gdk-pixbuf2-2.44.8-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-gettext-runtime-1.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-gettext-runtime-1.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-gettext-runtime-1.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-ggml-1.1.1-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-ggml-1.1.1-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-ggml-1.1.1-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-giflib-6.1.3-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-giflib-6.1.3-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-giflib-6.1.3-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-glib2-2.90.2-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-glib2-2.90.2-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-glib2-2.90.2-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-glslang-16.6.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-glslang-16.6.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-glslang-16.6.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-gmp-6.3.0-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-gmp-6.3.0-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-gmp-6.3.0-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-gnutls-3.8.14-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-gnutls-3.8.14-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-gnutls-3.8.14-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-graphite2-1.3.15-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-graphite2-1.3.15-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-graphite2-1.3.15-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-gsm-1.0.24-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-gsm-1.0.24-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-gsm-1.0.24-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-harfbuzz-15.2.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-harfbuzz-15.2.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-harfbuzz-15.2.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-headers-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-headers-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-headers-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-highway-1.4.0-3-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-highway-1.4.0-3-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-highway-1.4.0-3-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-icu-78.3-4-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-icu-78.3-4-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-icu-78.3-4-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-imath-3.2.3-3-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-imath-3.2.3-3-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-imath-3.2.3-3-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-jbigkit-2.1-6-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-jbigkit-2.1-6-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-jbigkit-2.1-6-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-lame-4.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-lame-4.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-lame-4.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-lcms2-2.20-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-lcms2-2.20-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-lcms2-2.20-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-lerc-4.1.1-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-lerc-4.1.1-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-lerc-4.1.1-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libass-0.17.5-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libass-0.17.5-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libass-0.17.5-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libbluray-1.5.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libbluray-1.5.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libbluray-1.5.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libc++-23.1.6-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libc++-23.1.6-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libc++-23.1.6-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libc++-runtime-23.1.6-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libc++-runtime-23.1.6-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libc++-runtime-23.1.6-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libcaca-0.99.beta20-8-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libcaca-0.99.beta20-8-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libcaca-0.99.beta20-8-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libdatrie-0.2.14-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libdatrie-0.2.14-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libdatrie-0.2.14-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libdeflate-1.27-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libdeflate-1.27-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libdeflate-1.27-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libdovi-3.4.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libdovi-3.4.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libdovi-3.4.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libexif-0.6.26-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libexif-0.6.26-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libexif-0.6.26-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libffi-3.8.2-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libffi-3.8.2-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libffi-3.8.2-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libgme-0.6.6-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libgme-0.6.6-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libgme-0.6.6-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libiconv-1.19.1-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libiconv-1.19.1-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libiconv-1.19.1-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libidn2-2.3.8-5-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libidn2-2.3.8-5-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libidn2-2.3.8-5-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libjpeg-turbo-3.2.1-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libjpeg-turbo-3.2.1-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libjpeg-turbo-3.2.1-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libjxl-0.13.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libjxl-0.13.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libjxl-0.13.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-liblc3-1.1.3-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-liblc3-1.1.3-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-liblc3-1.1.3-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libmodplug-0.8.9.2-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libmodplug-0.8.9.2-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libmodplug-0.8.9.2-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libmysofa-1.3.5-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libmysofa-1.3.5-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libmysofa-1.3.5-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libogg-1.3.6-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libogg-1.3.6-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libogg-1.3.6-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libplacebo-7.387.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libplacebo-7.387.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libplacebo-7.387.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libpng-1.6.59-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libpng-1.6.59-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libpng-1.6.59-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libpsl-0.21.5-3-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libpsl-0.21.5-3-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libpsl-0.21.5-3-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-librsvg-2.63.4-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-librsvg-2.63.4-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-librsvg-2.63.4-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libsoxr-0.1.3-6-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libsoxr-0.1.3-6-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libsoxr-0.1.3-6-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libssh-0.12.2-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libssh-0.12.2-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libssh-0.12.2-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libssh2-1.11.1-4-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libssh2-1.11.1-4-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libssh2-1.11.1-4-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libsystre-1.0.2-3-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libsystre-1.0.2-3-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libsystre-1.0.2-3-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libtasn1-4.21.0-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libtasn1-4.21.0-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libtasn1-4.21.0-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libthai-0.1.30-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libthai-0.1.30-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libthai-0.1.30-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libtheora-1.2.0-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libtheora-1.2.0-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libtheora-1.2.0-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libtiff-4.7.2-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libtiff-4.7.2-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libtiff-4.7.2-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libtre-0.9.0-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libtre-0.9.0-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libtre-0.9.0-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libunibreak-7.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libunibreak-7.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libunibreak-7.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libunistring-1.5-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libunistring-1.5-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libunistring-1.5-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libunwind-23.1.6-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libunwind-23.1.6-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libunwind-23.1.6-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libva-2.24.1-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libva-2.24.1-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libva-2.24.1-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libvorbis-1.3.7-3-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libvorbis-1.3.7-3-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libvorbis-1.3.7-3-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libvpl-2.17.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libvpl-2.17.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libvpl-2.17.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libvpx-1.17.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libvpx-1.17.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libvpx-1.17.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libwebp-1.6.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libwebp-1.6.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libwebp-1.6.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libwinpthread-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libwinpthread-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libwinpthread-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libx264-0.165.r3222.b35605a-3-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libx264-0.165.r3222.b35605a-3-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libx264-0.165.r3222.b35605a-3-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-libxml2-2.15.4-3-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libxml2-2.15.4-3-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libxml2-2.15.4-3-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-llama.cpp-1~1.1.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-llama.cpp-1~1.1.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-llama.cpp-1~1.1.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-llvm-openmp-23.1.6-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-llvm-openmp-23.1.6-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-llvm-openmp-23.1.6-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-lzo2-2.10-3-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-lzo2-2.10-3-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-lzo2-2.10-3-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-mpdecimal-4.0.1-3-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-mpdecimal-4.0.1-3-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-mpdecimal-4.0.1-3-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-mpg123-1.33.7-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-mpg123-1.33.7-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-mpg123-1.33.7-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-ncurses-6.6-5-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-ncurses-6.6-5-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-ncurses-6.6-5-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-nettle-4.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-nettle-4.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-nettle-4.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-nghttp2-1.71.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-nghttp2-1.71.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-nghttp2-1.71.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-nghttp3-1.19.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-nghttp3-1.19.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-nghttp3-1.19.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-ngtcp2-1.26.0-3-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-ngtcp2-1.26.0-3-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-ngtcp2-1.26.0-3-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-openal-1.25.2-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-openal-1.25.2-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-openal-1.25.2-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-openblas-0.3.34-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-openblas-0.3.34-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-openblas-0.3.34-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-opencl-icd-2026.05.29-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-opencl-icd-2026.05.29-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-opencl-icd-2026.05.29-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-opencore-amr-0.1.6-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-opencore-amr-0.1.6-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-opencore-amr-0.1.6-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-openexr-3.5.5-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-openexr-3.5.5-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-openexr-3.5.5-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-openjpeg2-2.5.4-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-openjpeg2-2.5.4-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-openjpeg2-2.5.4-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-openjph-0.33.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-openjph-0.33.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-openjph-0.33.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-openssl-4.1.1-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-openssl-4.1.1-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-openssl-4.1.1-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-opus-1.6.1-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-opus-1.6.1-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-opus-1.6.1-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-p11-kit-0.26.6-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-p11-kit-0.26.6-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-p11-kit-0.26.6-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-pango-1.58.2-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-pango-1.58.2-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-pango-1.58.2-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-pcre2-10.49-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-pcre2-10.49-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-pcre2-10.49-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-pixman-0.46.4-3-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-pixman-0.46.4-3-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-pixman-0.46.4-3-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-python-3.14.10-4-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-python-3.14.10-4-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-python-3.14.10-4-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-python-packaging-26.4-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-python-packaging-26.4-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-python-packaging-26.4-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-rav1e-0.8.1-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-rav1e-0.8.1-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-rav1e-0.8.1-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-robin-map-1.4.1-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-robin-map-1.4.1-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-robin-map-1.4.1-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-rtmpdump-2.6-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-rtmpdump-2.6-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-rtmpdump-2.6-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-sdl2-compat-2.32.74-6-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-sdl2-compat-2.32.74-6-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-sdl2-compat-2.32.74-6-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-sdl3-3.4.22-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-sdl3-3.4.22-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-sdl3-3.4.22-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-shaderc-2026.4-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-shaderc-2026.4-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-shaderc-2026.4-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-speex-1.2.1-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-speex-1.2.1-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-speex-1.2.1-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-speexdsp-1.2.1-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-speexdsp-1.2.1-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-speexdsp-1.2.1-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-spirv-cross-1~1.4.363.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-spirv-cross-1~1.4.363.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-spirv-cross-1~1.4.363.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-spirv-headers-2~1.4.363.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-spirv-headers-2~1.4.363.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-spirv-headers-2~1.4.363.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-spirv-tools-3~1.4.363.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-spirv-tools-3~1.4.363.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-spirv-tools-3~1.4.363.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-sqlite-3.54.1-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-sqlite-3.54.1-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-sqlite-3.54.1-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-srt-1.5.7-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-srt-1.5.7-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-srt-1.5.7-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-svt-av1-4.3.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-svt-av1-4.3.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-svt-av1-4.3.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-tcl-8.6.18-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-tcl-8.6.18-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-tcl-8.6.18-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-tk-8.6.18-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-tk-8.6.18-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-tk-8.6.18-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-tzdata-2026f-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-tzdata-2026f-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-tzdata-2026f-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-vid.stab-1.1.2-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-vid.stab-1.1.2-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-vid.stab-1.1.2-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-vulkan-headers-1~1.4.363.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-vulkan-headers-1~1.4.363.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-vulkan-headers-1~1.4.363.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-vulkan-loader-1~1.4.363.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-vulkan-loader-1~1.4.363.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-vulkan-loader-1~1.4.363.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-vulkan-memory-allocator-3.5.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-vulkan-memory-allocator-3.5.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-vulkan-memory-allocator-3.5.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-whisper.cpp-1~1.9.6.r181.g79b11911d-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-whisper.cpp-1~1.9.6.r181.g79b11911d-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-whisper.cpp-1~1.9.6.r181.g79b11911d-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-wineditline-2.208-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-wineditline-2.208-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-wineditline-2.208-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-winpthreads-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-winpthreads-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-winpthreads-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-x265-4.3-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-x265-4.3-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-x265-4.3-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-xvidcore-1.3.7-5-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-xvidcore-1.3.7-5-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-xvidcore-1.3.7-5-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-xxhash-0.8.4-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-xxhash-0.8.4-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-xxhash-0.8.4-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-xz-5.8.4-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-xz-5.8.4-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-xz-5.8.4-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-zimg-3.0.6-3-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-zimg-3.0.6-3-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-zimg-3.0.6-3-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-zlib-1.4-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-zlib-1.4-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-zlib-1.4-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-zstd-1.6.0-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-zstd-1.6.0-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-zstd-1.6.0-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-zvbi-0.2.46-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-zvbi-0.2.46-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-zvbi-0.2.46-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-zycore-c-1.5.2-2-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-zycore-c-1.5.2-2-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-zycore-c-1.5.2-2-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    },
+    "mingw-w64-clang-x86_64-zydis-4.1.1-1-any.pkg.tar.zst": {
+      "method": "MSYS2 OpenPGP detached .sig",
+      "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-zydis-4.1.1-1-any.pkg.tar.zst",
+      "signature_url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-zydis-4.1.1-1-any.pkg.tar.zst.sig",
+      "signer_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "keyring": "msys2-keyring-1~20260814-1-any.pkg.tar.zst",
+      "keyring_sha256": "a9a02c41bc14eb0965fb23b7e7d43a1d0eb20d9e70cbfeb193fcbf68bb0dc5d0",
+      "verified": true
+    }
+  }
+}

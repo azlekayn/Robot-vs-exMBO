@@ -1,0 +1,79 @@
+{
+  "component": "wine",
+  "version": "10.0",
+  "purpose": "Functional/interoperability gate for the Windows network module (DESIGN §9.2 T1). Never security sign-off.",
+  "source": {
+    "url": "https://dl.winehq.org/wine/source/10.0/wine-10.0.tar.xz",
+    "sha256": "c5e0b3f5f7efafb30e9cd4d9c624b85c583171d33549d933cd3402f341ac3601",
+    "signature_url": "https://dl.winehq.org/wine/source/10.0/wine-10.0.tar.xz.sign",
+    "signer": "Alexandre Julliard <julliard@winehq.org>",
+    "signing_key_fingerprint": "DA23579A74D4AD9AF9D3F945CEFAC8EAAF17519D",
+    "signing_key_file": "keys/winehq.asc",
+    "signing_key_sha256": "e9a28c4809026fd1635c042191fba5bd22751387f0b9f4a2ce8e87e4314f5b9c",
+    "verification": "gpgv against the vendored key, then the tarball SHA-256"
+  },
+  "license": {
+    "spdx": "LGPL-2.1-or-later",
+    "files": {
+      "COPYING.LIB": "e237fa56668030e928551ddd60f05df5fe957f75eab874bbd017e085ed722e7c",
+      "LICENSE": "62ee29c6334de7719922090246c7377d20ed941b4a5903486a7652b45c0affc0"
+    },
+    "note": "Wine is distributed under the GNU LGPL 2.1 or later; the build is unmodified upstream source."
+  },
+  "build": {
+    "base_image": "docker.io/library/ubuntu:22.04@sha256:b682e31336cc8e0a73ed91ab32b7a95e32591c5ff09994490a20accf9b3600f9",
+    "apt_snapshot": "20261202T170000Z",
+    "apt_snapshot_inrelease_sha256": {
+      "jammy": "c14060cd8c6d625874dfcb9523a35a395bf4865c28b6b6a82569ef326fe92dc6",
+      "jammy-updates": "25078cdad402639ac621a22e111ad734311f2379a1f2c1951f94274eb60c2586",
+      "jammy-security": "02a9c91f8d2484da1f56fa4f9c0f8ff717c08389a5fe8786105ab4675667d91c"
+    },
+    "apt_packages": {
+      "build-essential": "12.9ubuntu3",
+      "bison": "2:3.8.2+dfsg-1build1",
+      "flex": "2.6.4-8build2",
+      "gettext": "0.21-4ubuntu4",
+      "gnupg": "2.2.27-3ubuntu2.5",
+      "pkg-config": "0.29.2-1ubuntu3",
+      "xz-utils": "5.2.5-2ubuntu1.2"
+    },
+    "configure": [
+      "--enable-win64",
+      "--disable-tests",
+      "--without-x",
+      "--without-freetype",
+      "--without-alsa",
+      "--without-pulse",
+      "--without-capi",
+      "--without-dbus",
+      "--without-gnutls",
+      "--without-krb5",
+      "--without-netapi",
+      "--without-opencl",
+      "--without-opengl",
+      "--without-oss",
+      "--without-sane",
+      "--without-udev",
+      "--without-usb",
+      "--without-v4l2",
+      "--without-vulkan",
+      "--without-wayland",
+      "--without-xinerama",
+      "--without-xshm"
+    ],
+    "note": "A console-only win64 build: the gate runs headless Windows executables, so X11, OpenGL, Vulkan, audio, gnutls and krb5 are not linked."
+  },
+  "image": {
+    "tag": "localhost/sanctuary-wine:10.0",
+    "digest": "sha256:0fa4598bb5ad8d2422edabd2ee69722dc73d04c003d58af7c97bee9a97574eb3",
+    "prefix": "/opt/wineprefix",
+    "binary": "/usr/local/bin/wine64 (symlinked as wine)"
+  },
+  "gate": {
+    "script": "tests/win-net-wine.sh",
+    "port_base_default": 32333,
+    "production_ports_never_used": [31333, 31334, 31337],
+    "w5_recorder_image": "localhost/sanctuary-netdeps:windows@sha256:b47db32604eca6835116b85b354d1c46f6804da7eaa6a58fe560457c6b735d94",
+    "evidence_tier": "functional/interop only; native shortlist in DESIGN §9.8 remains security sign-off"
+  }
+}

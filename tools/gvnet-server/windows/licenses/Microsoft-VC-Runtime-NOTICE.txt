@@ -1,0 +1,24 @@
+Microsoft Visual C++ runtime (statically linked) — notice
+=========================================================
+
+gvnet-server.exe and gvnet-platform-test.exe were compiled with clang-cl
+23.1.6 targeting the MSVC ABI and linked with the static C++ runtime (/MT).
+They statically contain the Microsoft Visual C++ runtime libraries
+libcmt.lib, libvcruntime.lib and libucrt.lib, and were linked with Windows SDK
+import libraries from the MSVC CRT and Windows SDK 10.0.26100 obtained through
+the xwin tool.
+
+Those Microsoft runtime components are redistributable only as part of an
+application under the Microsoft Visual Studio license terms ("Distributable
+Code"). They are not licensed to you separately by this package, no Microsoft
+source code is included, and this notice grants no rights beyond those terms.
+If you redistribute these executables, keep this notice with them.
+
+Windows system DLLs imported by the executables (KERNEL32, WS2_32, ADVAPI32,
+IPHLPAPI and dbghelp) are supplied by Windows and are not redistributed here.
+See IMPORTS.txt for the full import audit.
+
+Toolchain used:
+- clang-cl / lld-link 23.1.6 (LLVM, Apache-2.0 WITH LLVM-exception)
+- Microsoft Visual C++ runtime and Windows SDK 10.0.26100 (via xwin)
+- CMake 3.25.1 and Ninja 1.11.1 (build tools only; not distributed)

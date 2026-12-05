@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Robot vs exMBO
+Comment=Mobile Suit Gundam Extreme VS. Maxi Boost ON (PS4, CUSA18683/CUSA18758)
+Exec=AppRun
+Icon=robot-vs-exmbo
+Categories=Game;
+Terminal=false
+StartupWMClass=robot-vs-exmbo

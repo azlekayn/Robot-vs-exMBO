@@ -1,0 +1,19 @@
+# Build context for Containerfile.deck. The image needs only packaging/security/upstream-lock.sh,
+# but the whole checkout is sent unless it is excluded. Keep local data, credentials and build
+# products out of the image context.
+.git
+.gitignore
+.agent-work
+out
+out-test
+dist
+user
+plugin-data
+settings.json
+exmbo.ini
+*.log
+__pycache__
+*.pyc
+launcher-rust/target
+.pkg_extracted
+pgo

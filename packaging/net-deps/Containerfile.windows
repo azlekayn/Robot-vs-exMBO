@@ -1,0 +1,28 @@
+# Build image for the pinned Windows (CLANG64) network-dependency prefix.
+#
+# The compiler/linker/sysroot image is pinned by digest. No package manager runs at build time:
+# OpenSSL's Configure needs a few Perl core modules this minimal Fedora image does not ship
+# (FindBin, IPC::Cmd and its pure-Perl dependencies), so they are vendored from the pinned perl
+# 5.44.0 source tree (packaging/net-deps/perl/, hashes and provenance in manifest.json/README.md). The image is
+# therefore this file plus the base digest; the CLANG64 sysroot is a separate reviewed input
+# (packaging/windows/msys2_fetch.py).
+ARG WINCLIENT_IMAGE=localhost/exmbo-winclient:3@sha256:ba23b978e25e95061df6b2db7ae9b9a46f15b4602efe504b1f25cd7cfd075a44
+FROM ${WINCLIENT_IMAGE}
+
+COPY perl /opt/sanctuary-perl
+# Time::Piece is XS-backed, so it cannot be vendored as pure Perl. Take the Fedora package payload
+# (pinned RPM, sha256 in manifest.json) and extract it into the private Perl tree instead of
+# installing through dnf.
+COPY rpms/perl-Time-Piece-1.4100-527.fc45.x86_64.rpm.b64 /tmp/perl-time-piece.rpm.b64
+RUN set -eux; \
+    base64 -d /tmp/perl-time-piece.rpm.b64 > /tmp/perl-time-piece.rpm; \
+    echo "52110dece0d1b798fab8f88add60276fefccd7205c914d590a0db87e81378434  /tmp/perl-time-piece.rpm" | sha256sum -c -; \
+    mkdir -p /opt/sanctuary-perl/lib/Time /opt/sanctuary-perl/lib/auto/Time/Piece; \
+    cd /tmp; \
+    rpm2archive -n perl-time-piece.rpm | tar -x; \
+    cp usr/lib64/perl5/Time/Piece.pm usr/lib64/perl5/Time/Seconds.pm /opt/sanctuary-perl/lib/Time/; \
+    cp usr/lib64/perl5/auto/Time/Piece/Piece.so /opt/sanctuary-perl/lib/auto/Time/Piece/; \
+    rm -rf /tmp/perl-time-piece.rpm /tmp/perl-time-piece.rpm.b64 usr
+ENV PERL5LIB=/opt/sanctuary-perl/lib
+
+WORKDIR /src

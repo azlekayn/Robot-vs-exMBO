@@ -1,0 +1,1575 @@
+//! The Elm application: state, messages, update, view and subscriptions.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use iced::animation::{Animation, Easing};
+use iced::keyboard::key::Named;
+use iced::keyboard::{self, Key, Location, Modifiers};
+use iced::time::Instant;
+use iced::widget::{button, column, container, mouse_area, row, space, stack, text};
+use iced::{
+    window, Background, Center, Color, Element, Fill, Point, Shrink, Size, Subscription, Task,
+};
+use serde_json::Value;
+
+use crate::core::desktop::{linux_tools, open_path, LinuxTools};
+use crate::core::gpu::{list_displays, monitor_options, monitor_selection, Display, GpuRow};
+use crate::core::i18n::{is_rtl, launcher_language, system_language, tr};
+use crate::core::installation::Installation;
+use crate::core::invite::{format_code_entry_edit, Invite};
+use crate::core::joysticks::{JoyError, Joysticks};
+use crate::core::log::{LogBuffer, MAX_LOG_LINES};
+use crate::core::paths::Paths;
+use crate::core::platform;
+use crate::core::platform::tool::SystemTools;
+use crate::core::release::ReleaseId;
+use crate::core::server::ServerState;
+use crate::core::settings::SettingsFile;
+use crate::core::single_instance::{self, InviteListener};
+use crate::core::store::Store;
+use crate::core::update::{GitHubReleases, ReleaseHost};
+use crate::startup::confirm_window;
+use crate::ui::drawer::{self, DrawerState};
+use crate::ui::fire::{intensity_for, probe_gpu, Fire};
+use crate::ui::follow::{follow, Cause};
+use crate::ui::home::{self, HomeFacts};
+use crate::ui::hover_menu::HoverMenu;
+use crate::ui::lang_menu::{self, LangMenu, LangMessage};
+use crate::ui::pages::advanced;
+use crate::ui::pages::control_center::{self, LivePad};
+use crate::ui::pages::controls::{self, ControlsMessage, ControlsView};
+use crate::ui::pages::game::{self, BackupMessage, PatchesView, ProfileMessage};
+use crate::ui::pages::log::{self, LogMessage};
+use crate::ui::pages::mapper::{self, MapperMessage, MapperState};
+use crate::ui::pages::performance;
+use crate::ui::pages::server::{self, ServerMessage};
+use crate::ui::pages::trophies::{self, TrophiesMessage, TrophiesView};
+use crate::ui::pages::Page;
+use crate::ui::persist::{self, Persisted};
+use crate::ui::play::{self, GameMessage, GameState};
+use crate::ui::setup::{self, SetupMessage, SetupState};
+use crate::ui::splash::{self, SplashMessage, SplashState};
+use crate::ui::tasks::blocking;
+use crate::ui::theme::{self, palette, window_zoom, HEADING_SMALL};
+use crate::ui::update::{self, UpdateMessage, Updater};
+use crate::ui::version_menu::{self, VersionMessage};
+use crate::ui::widgets;
+use crate::ui::widgets::modal::{
+    Modal, ModalKind, ModalMessage, PromptChoice, PROMPT_FIELD, PROMPT_PORT_FIELD,
+};
+
+/// Starting and minimum window size, in logical pixels.
+pub const WINDOW_SIZE: Size = Size::new(1280.0, 800.0);
+/// Height of the bottom tab bar.
+pub const BAR_HEIGHT: f32 = 52.0;
+/// Clock period while nothing animates.
+const IDLE_CLOCK: Duration = Duration::from_millis(100);
+/// Drawer slide duration.
+pub const DRAWER_SLIDE: Duration = Duration::from_millis(220);
+
+/// Everything the window shows; only `update` changes it.
+pub struct State {
+    pub paths: Paths,
+    /// `settings.json` and the ini: every setting is read and stored through it.
+    pub store: Store,
+    /// What the files held after the last save (or at the start): Save is active while the
+    /// window differs from it (`persist::dirty`).
+    pub saved: Option<Persisted>,
+    pub page: Page,
+    pub drawer: DrawerState,
+    pub drawer_progress: Animation<bool>,
+    /// The share of the window the drawer takes, sliding between the narrow and the wide size
+    /// when the open page changes (ruling R81).
+    pub drawer_fraction: Animation<f32>,
+    pub lang: String,
+    /// Whether the interface language reads right to left (Arabic).
+    pub rtl: bool,
+    /// The interface zoom (`theme::zoom`): screen pixels per logical pixel.
+    pub scale: f32,
+    /// The desktop's own scale where the window opened; 1.0 until the window reports it.
+    pub desktop_scale: f32,
+    /// The window's monitor in screen pixels, once known; GUI Scale Auto fits the window to it.
+    pub monitor_px: Option<Size>,
+    pub splash: SplashState,
+    pub game: GameState,
+    /// The Home status line while the game starts, runs or its system files are copied; empty
+    /// otherwise, when the line shows the in-game menu hint.
+    pub status: String,
+    /// The last preparation progress event while the game prepares; `None` for a runner that
+    /// emits none (older `run.py`) or once the game window is running.
+    pub preparing: Option<crate::core::progress::Progress>,
+    /// What PLAY starts instead of `<exe> --run` (tests start the fake game); `None` in use.
+    pub launch_command: Option<Vec<String>>,
+    /// SanctuaryPort: the running or last PKG install, shared with its thread.
+    pub pkg_install: std::sync::Arc<std::sync::Mutex<crate::ui::pages::game::PkgStatus>>,
+    /// The program PLAY starts with `--run`; `None` is this program (tests name a copy in a port).
+    pub launcher_exe: Option<PathBuf>,
+    pub log: LogBuffer,
+    pub gpus: Vec<GpuRow>,
+    /// The Aspect ratio filter of the Graphics page: not saved, it follows the render resolution.
+    pub aspect: String,
+    pub displays: Vec<Display>,
+    /// The window system the monitors were listed under; `persist::refresh_monitors` lists them
+    /// again when the pending one differs.
+    pub displays_backend: String,
+    pub monitor_pairs: Vec<(String, String)>,
+    pub trophies: TrophiesView,
+    pub server: ServerState,
+    /// A parsed invite waiting for Yes; nothing is written to the settings before that.
+    pub pending_invite: Option<Invite>,
+    /// Forwarded `exmbo://` links from a second start; `None` when this start did not take the
+    /// single-instance socket.
+    pub invites: Option<InviteListener>,
+    pub controls: ControlsView,
+    /// The "Set up a controller" page while it is open, with the joysticks it reads.
+    pub mapper: Option<MapperState>,
+    /// The pad the Controls page reads while it shows the gamepad.
+    pub live_pad: Option<LivePad>,
+    /// SanctuaryPort: the pad that changes tab with LB/RB while the Controls page has none open.
+    pub nav_pad: Option<LivePad>,
+    /// SDL could not be opened for `nav_pad`: no more tries this run.
+    pub nav_failed: bool,
+    /// What opens that pad; the tests hand in a scripted one.
+    pub joystick_opener: fn(&Paths) -> Result<Box<dyn Joysticks>, JoyError>,
+    pub patches: PatchesView,
+    /// The names of the save backups, newest first.
+    pub backups: Vec<String>,
+    /// The backup chosen in the Saves row.
+    pub backup_choice: String,
+    pub backup_details: Vec<crate::core::save_restore::Snapshot>,
+    /// The player profiles of the saves folder (Game page, GitHub #93).
+    pub profiles: Vec<crate::core::profiles::Profile>,
+    /// The `pad_profiles` keys of the controllers connected now (Game > Players).
+    pub connected_pads: Vec<String>,
+    /// Counts the tab pad's polls of the Game page: the controllers are listed every few.
+    pub pads_scan: u32,
+    pub restoring_saves: bool,
+    /// The release list, the installed release and the download; its host is a fake in the UI
+    /// tests.
+    pub updater: Updater,
+    pub lang_menu: LangMenu,
+    pub version_menu: HoverMenu,
+    /// The game and update folders as last read: the Home, the setup, PLAY and the pages answer
+    /// every question about the game from it.
+    pub installation: Installation,
+    /// What the Home chips read from the disk.
+    pub home: HomeFacts,
+    /// Another picture for the Home art layer instead of the key art; only the snapshot tests set
+    /// it, to keep the reference images small.
+    pub art_override: Option<home::Art>,
+    pub modal: Option<Modal>,
+    /// The folding sections that are open ("More options" on Graphics);
+    /// all start closed, so a pad reaches the common rows first.
+    pub open_sections: Vec<&'static str>,
+    /// SanctuaryPort: the exit code of the last start that ended in an error (crash report).
+    pub crash_code: Option<i32>,
+    /// Whether `settings.json` or the ini could not be read at start and nothing was saved since:
+    /// only Save and PLAY write then (spec §6), not closing, opening the ini or Add to Steam.
+    pub settings_unreadable: bool,
+    /// What `settings.json` was at the start; `State::open` opens the setup on `Missing`.
+    pub settings_file: SettingsFile,
+    /// The first-run setup while it is open; `None` on every other start.
+    pub setup: Option<SetupState>,
+    /// What the Linux options of the Advanced page can use, probed once at the start.
+    pub linux_tools: LinuxTools,
+    pub fire: Fire,
+    /// Whether the window is shown; `close_on_play` hides it while the game runs.
+    pub visible: bool,
+    /// Whether the window has the focus.
+    pub focused: bool,
+    /// Logical window size, for the drawer width.
+    pub window_size: Size,
+    /// The launcher window, once it has opened.
+    pub window: Option<window::Id>,
+    /// When the window opened, until `WINDOW_CONFIRM` later says it works.
+    pub window_unconfirmed: Option<Instant>,
+    /// Clock of the animations, advanced by `Tick` and by the messages that start them.
+    pub now: Instant,
+}
+
+impl State {
+    /// The state the program starts with: `new`, plus the first-run setup when there is no
+    /// `settings.json` yet.
+    pub fn open(paths: Paths) -> State {
+        let mut state = State::new(paths);
+        if state.settings_file == SettingsFile::Missing {
+            state.setup = Some(SetupState::new(&state));
+        }
+        state
+    }
+
+    /// Reads `settings.json` and the ini (one warning when either is there but unreadable);
+    /// everything else starts empty.
+    pub fn new(paths: Paths) -> State {
+        let host = Arc::new(GitHubReleases::from_env(&paths.port_dir));
+        State::with_host(paths, host)
+    }
+
+    /// `new` over `host`: the tests give it a fake so nothing reaches GitHub or the browser.
+    pub fn with_host(paths: Paths, host: Arc<dyn ReleaseHost>) -> State {
+        let (store, unreadable) = Store::load(&paths);
+        let settings_insecure = store.app_insecure();
+        let settings_tightened = store.app_tightened();
+        // PLAY runs the port's runner (game profiles and the runtime switches): run.sh,
+        // or run.py on Windows.
+        let launch_command = crate::core::launch::port_command(&paths.port_dir, cfg!(windows));
+        // What the load found at `config_file`.
+        let config = paths.config_file();
+        let settings_file = if unreadable.contains(&config) {
+            SettingsFile::Unreadable
+        } else if settings_insecure {
+            SettingsFile::Insecure
+        } else if settings_tightened {
+            SettingsFile::Tightened
+        } else if config.exists() {
+            SettingsFile::Read
+        } else {
+            SettingsFile::Missing
+        };
+        let lang = launcher_language(&store.text("ui_language"), system_language);
+        // The desktop's scale, which `window_zoom` takes out, is known once the window opens.
+        let scale = theme::zoom(&store.text("ui_scale"), 1.0, None);
+        let now = Instant::now();
+        let rtl = is_rtl(&lang);
+        let controls = ControlsView::new(store.app());
+        let installation = Installation::of(&store);
+        // Decrypt the user's trophy texts into the data-dir cache before the game starts, so the
+        // in-game notices have names even if the Trophies page was never opened.
+        crate::core::trophies::warm(&paths, &installation, &lang, &store.text("trophy_key"));
+        // `start_monitor_listing` lists them under this one.
+        let displays_backend = store.text("video_backend");
+        let server = ServerState::new(&paths, &store);
+        let mut state = State {
+            paths,
+            store,
+            saved: None,
+            page: Page::Home,
+            drawer: DrawerState::Closed,
+            // EaseOutQuint follows the spec's cubic-bezier(.2, .8, .2, 1) within 0.01; lilt's
+            // `Easing::Custom` can take the exact curve if it is ever needed.
+            drawer_progress: Animation::new(false)
+                .duration(DRAWER_SLIDE)
+                .easing(Easing::EaseOutQuint),
+            drawer_fraction: drawer::fraction_animation(drawer::drawer_fraction(Page::Home)),
+            lang,
+            rtl,
+            scale,
+            desktop_scale: 1.0,
+            monitor_px: None,
+            splash: SplashState::new(now),
+            game: Default::default(),
+            status: String::new(),
+            preparing: None,
+            launch_command,
+            pkg_install: Default::default(),
+            launcher_exe: None,
+            log: LogBuffer::new(MAX_LOG_LINES),
+            gpus: Vec::new(),
+            // What a render resolution without an aspect shows; the start's read below sets the
+            // aspect of the saved one.
+            aspect: "16:9".to_string(),
+            displays: Vec::new(),
+            displays_backend,
+            monitor_pairs: Vec::new(),
+            trophies: Default::default(),
+            server,
+            pending_invite: None,
+            invites: None,
+            controls,
+            mapper: None,
+            live_pad: None,
+            nav_pad: None,
+            nav_failed: false,
+            joystick_opener: control_center::open_sdl,
+            patches: Default::default(),
+            backups: Vec::new(),
+            backup_choice: String::new(),
+            backup_details: Vec::new(),
+            profiles: Vec::new(),
+            connected_pads: Vec::new(),
+            pads_scan: 0,
+            restoring_saves: false,
+            updater: Updater::new(host),
+            lang_menu: Default::default(),
+            version_menu: Default::default(),
+            installation,
+            home: Default::default(),
+            art_override: None,
+            open_sections: Vec::new(),
+            modal: None,
+            crash_code: None,
+            settings_unreadable: !unreadable.is_empty(),
+            settings_file,
+            setup: None,
+            linux_tools: if cfg!(windows) {
+                LinuxTools::default()
+            } else {
+                linux_tools(&|key| std::env::var(key).ok())
+            },
+            fire: Default::default(),
+            visible: true,
+            focused: true,
+            window_size: WINDOW_SIZE,
+            window: None,
+            window_unconfirmed: None,
+            now,
+        };
+        // Every view the start reads, at once: the Mods page's lists too, as the Python launcher
+        // reads them, so the first visit does not count as a change. Nothing is left to arrive
+        // from a thread (the Trophies list waits for its page), so the task is empty.
+        let task = follow(&mut state, Cause::Start);
+        // Dropped: a view read in a thread would never arrive.
+        debug_assert_eq!(task.units(), 0);
+        // Nothing to save after opening.
+        state.saved = Some(persist::gather(&state));
+        state.modal = persist::unreadable_warning(&state.lang, &unreadable)
+            .or_else(|| settings_insecure.then(|| persist::insecure_warning(&state.lang, &config)))
+            .or_else(|| {
+                settings_tightened.then(|| persist::tightened_warning(&state.lang, &config))
+            });
+        state
+    }
+}
+
+/// Everything that can happen: clicks, keys, the clock, the window and background work.
+#[derive(Debug, Clone)]
+pub enum Message {
+    ShowPage(Page),
+    CloseDrawer,
+    NextPage,
+    PreviousPage,
+    Set(String, Value),
+    /// The Upscaling choice of the Graphics page (`off`, `fsr1` or `fsr3`): sets `fsr1` and
+    /// `temporal_aa` together.
+    Upscaling(String),
+    /// The Aspect ratio box of the Graphics page.
+    Aspect(String),
+    /// Opens or closes a folding section (`widgets::section_fold`).
+    ToggleSection(&'static str),
+    Browse(String),
+    /// The folder of a folder setting: the dialog's answer, or the path typed into its field.
+    Browsed(String, Option<PathBuf>),
+    /// SanctuaryPort: pick .pkg files to install (game and add-ons).
+    InstallPkg,
+    /// The picked .pkg files (none when the dialog was closed).
+    InstallPicked(Vec<PathBuf>),
+    /// A game patch check box of the Game page.
+    PatchToggled(String, bool),
+    /// Turn off all cheats (Game page): every cheat off, every multiplier 1x (#1135).
+    Backup(BackupMessage),
+    /// The player profiles of the Game page.
+    Profile(ProfileMessage),
+    /// The monitors the probe listed, in the background.
+    MonitorsListed(Vec<Display>),
+    /// Opens a file or folder with the desktop's program for it.
+    OpenPath(PathBuf),
+    /// Makes the folder when it is missing, then opens it (Python `open_path`).
+    OpenFolder(PathBuf),
+    /// Saves, then opens `exmbo.ini` (Python `open_path` of an `.ini`).
+    OpenIni,
+    /// The window's close button: saves first (Python `close`).
+    CloseRequested(window::Id),
+    Play,
+    /// PLAY when the player accepted that a remote server did not answer.
+    PlayAnyway,
+    /// Yes to an invite: apply it and start PLAY.
+    InviteConfirmed,
+    Stop,
+    Save,
+    Tick(Instant),
+    /// A key press no widget took, with where the key sits (left, right or numpad).
+    Key(Key, Modifiers, Location),
+    WindowFocused(bool),
+    Resized(Size),
+    /// The window opened: its id and logical size.
+    WindowOpened(window::Id, Size),
+    /// The desktop's scale factor where the window opened.
+    DesktopScale(f32),
+    /// The desktop's scale factor changed under the window (another monitor, or the setting).
+    DesktopRescaled(f32),
+    /// The logical size of the monitor that shows the window, when the system tells it.
+    MonitorSize(Option<Size>),
+    Splash(SplashMessage),
+    Lang(LangMessage),
+    VersionMenu(VersionMessage),
+    Game(GameMessage),
+    Setup(SetupMessage),
+    Update(UpdateMessage),
+    Modal(ModalMessage),
+    Trophies(TrophiesMessage),
+    Server(ServerMessage),
+    Log(LogMessage),
+    Controls(ControlsMessage),
+    Mapper(MapperMessage),
+    DesktopShortcut,
+    /// The shortcut was made (the files it wrote; none on Windows) or why not.
+    ShortcutDone(Result<Vec<String>, String>),
+    AddToSteam,
+    /// The Steam bridge finished: the dialog text.
+    SteamDone(Result<String, String>),
+    /// Delete shader cache (Performance) and Clear shader cache (Advanced): the size is read first.
+    ClearShaderCache,
+    /// The bytes the shader cache holds: none says so, any asks before deleting.
+    ShaderCacheSized(u64),
+    /// Yes to the question: the cache goes.
+    ClearShaderCacheConfirmed,
+    /// Done, or the cache folder that would not go.
+    ShaderCacheCleared(Result<(), String>),
+    /// One read of `nav_pad`.
+    NavPoll,
+    /// Bundle the net-diag sessions, run/crash logs and BUILD-INFO into one ZIP.
+    CollectLogs,
+    /// The bundle's path, or why it could not be written.
+    CollectLogsDone(Result<PathBuf, String>),
+    /// Yes to the crash report question: the pre-filled issue and the log's folder open.
+    ReportCrash,
+    Noop,
+}
+
+/// What a key press means here: Esc closes, the arrows change tab, Enter on Home plays.
+pub fn key_message(state: &State, key: &Key) -> Option<Message> {
+    match key {
+        Key::Named(Named::Escape) => Some(Message::CloseDrawer),
+        Key::Named(Named::ArrowLeft) => Some(Message::PreviousPage),
+        Key::Named(Named::ArrowRight) => Some(Message::NextPage),
+        Key::Named(Named::Enter)
+            if state.page == Page::Home && state.drawer == DrawerState::Closed =>
+        {
+            Some(Message::Play)
+        }
+        _ => None,
+    }
+}
+
+/// The only place the state changes.
+pub fn update(state: &mut State, message: Message) -> Task<Message> {
+    match message {
+        Message::ShowPage(page) => return show_page(state, page),
+        // A closed drawer shows Home, so the Home tab is the active one again.
+        Message::CloseDrawer => return show_page(state, Page::Home),
+        Message::NextPage => return show_page(state, state.page.next()),
+        Message::PreviousPage => return show_page(state, state.page.previous()),
+        Message::Key(key, _modifiers, location) => {
+            // A dialog takes no keys, so none reaches what lies under it: Esc only closes a
+            // dialog that asks nothing (ruling R66).
+            if let Some(open) = &state.modal {
+                let dismissible = matches!(
+                    open.kind,
+                    ModalKind::Info
+                        | ModalKind::Error
+                        | ModalKind::Choose { .. }
+                        | ModalKind::Prompt { .. }
+                );
+                if dismissible && key == Key::Named(Named::Escape) {
+                    state.modal = None;
+                }
+                return Task::none();
+            }
+            // While the splash shows, any key only skips it.
+            if !state.splash.done {
+                splash::apply(state, SplashMessage::Skip);
+                return Task::none();
+            }
+            // During the setup the keyboard only answers Enter.
+            if state.setup.is_some() {
+                return setup::key_pressed(state, &key);
+            }
+            // The controller mapper takes the keys while it is open.
+            if state.mapper.is_some() {
+                return mapper::key_pressed(state, &key);
+            }
+            // Esc gives up on a pad remap of the Controls page.
+            if control_center::capturing(state) && key == Key::Named(Named::Escape) {
+                control_center::stop_capture(state);
+                return Task::none();
+            }
+            // While a key box of the Controls page waits, the key is its input.
+            if state.controls.capturing.is_some() {
+                return controls::key_pressed(state, &key, location);
+            }
+            // The keyboard picture shows the arrows: there they do not change the page.
+            if controls::shows_keys(state)
+                && matches!(key, Key::Named(Named::ArrowLeft | Named::ArrowRight))
+            {
+                return Task::none();
+            }
+            return match key_message(state, &key) {
+                Some(Message::Play) => Task::done(Message::Play),
+                Some(message) => update(state, message),
+                None => Task::none(),
+            };
+        }
+        Message::Resized(size) => state.window_size = size,
+        Message::WindowOpened(id, size) => {
+            state.window = Some(id);
+            state.window_unconfirmed = Some(state.now);
+            state.window_size = size;
+            return Task::batch([
+                window::scale_factor(id).map(Message::DesktopScale),
+                // The title bar takes the theme's colors (Windows only; elsewhere a no-op).
+                window::run(id, |window| {
+                    use iced::window::raw_window_handle::RawWindowHandle;
+                    if let Ok(handle) = window.window_handle() {
+                        if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+                            platform::dark_title_bar(win32.hwnd.get());
+                        }
+                    }
+                })
+                .discard(),
+            ]);
+        }
+        // The monitor the window opened on: the zoom takes its scale out of GUI Scale, and Auto
+        // follows it until `MonitorSize` caps it to the screen.
+        Message::DesktopScale(factor) => {
+            state.desktop_scale = factor;
+            state.scale = current_zoom(state);
+            return fit_window(state);
+        }
+        // GUI Scale 1x or 1.5x keeps its size on the new desktop; the window is neither refitted
+        // nor moved. Its logical size changes with the zoom, so it is read again. Auto takes the
+        // new desktop's scale and fits the window to the new monitor.
+        Message::DesktopRescaled(factor) => {
+            state.desktop_scale = factor;
+            state.scale = current_zoom(state);
+            if theme::ui_scale(&state.store.text("ui_scale")).is_none() {
+                return fit_window(state);
+            }
+            if let Some(id) = state.window {
+                return window::size(id).map(Message::Resized);
+            }
+        }
+        Message::MonitorSize(monitor) => {
+            // iced reports the monitor in logical pixels of the current zoom.
+            let monitor = known_monitor(monitor);
+            if let Some(monitor) = monitor {
+                state.monitor_px = Some(monitor * state.scale);
+            }
+            let zoom = current_zoom(state);
+            let monitor = match (monitor, state.monitor_px) {
+                (Some(_), Some(px)) if zoom != state.scale => {
+                    state.scale = zoom;
+                    Some(px * (1.0 / zoom))
+                }
+                _ => monitor,
+            };
+            return size_window(state, monitor);
+        }
+        Message::Tick(at) => {
+            tick(state, at);
+            // A finished PKG install sets the game folder it wrote.
+            let (game, update) = state
+                .pkg_install
+                .lock()
+                .map(|mut status| (status.installed_game.take(), status.installed_update.take()))
+                .unwrap_or_default();
+            if game.is_some() || update.is_some() {
+                if let Some(dir) = game {
+                    state
+                        .store
+                        .set("game_dir", Value::String(dir.display().to_string()));
+                }
+                if let Some(dir) = update {
+                    state
+                        .store
+                        .set("update_dir", Value::String(dir.display().to_string()));
+                }
+                return follow(state, Cause::Keys(&["game_dir", "update_dir"]));
+            }
+            if state
+                .window_unconfirmed
+                .is_some_and(|opened| at.saturating_duration_since(opened) >= WINDOW_CONFIRM)
+            {
+                state.window_unconfirmed = None;
+                confirm_window(&state.paths.data_dir);
+            }
+            lang_menu::update(state, LangMessage::Tick(at));
+            let check = version_menu::update(state, VersionMessage::Tick(at));
+            if state.version_menu.open {
+                state.lang_menu.open = false;
+            }
+            state.server.process.poll();
+            // Keep a Find-hosts result refreshing while the Join page is on screen, so a live
+            // host does not disappear just because the one-shot reply aged out.
+            let discovery_watch = state.store.text("online_mode") == "join"
+                && matches!(state.page, Page::Home | Page::Network);
+            state.server.discovery.set_watching(discovery_watch);
+            state.server.sync_at(&state.store, at);
+            // A live game keeps its server even if the launcher exits; Drop must not stop it.
+            if state.game.is_live() {
+                state.server.process.set_stop_on_drop(false);
+            }
+            if let Some(restart_at) = state.server.restart_at {
+                if restart_at <= at {
+                    state.server.restart_at = None;
+                    if let Err(error) = state.server.process.start(&state.store, &state.paths) {
+                        if error.contains("still stopping") {
+                            state.server.restart_at = Some(at + Duration::from_millis(500));
+                        } else {
+                            state.modal = Some(Modal::error(error));
+                        }
+                    }
+                    state.server.probe.refresh();
+                }
+            }
+            let play_wait = play::tick(state);
+            let mut invite_tasks = Vec::new();
+            if let Some(listener) = &state.invites {
+                let mut arrived = Vec::new();
+                while let Some(raw) = listener.try_recv() {
+                    arrived.push(raw);
+                }
+                for raw in arrived {
+                    invite_tasks.push(open_invite(state, &raw));
+                }
+            }
+            controls::tick(state, at);
+            control_center::tick(state, at);
+            control_center::nav_tick(state);
+            update::drain(state);
+            // The game's output arrives with the clock.
+            let mut tasks: Vec<Task<Message>> = vec![check, play::drain(state)];
+            if let Some(task) = play_wait {
+                tasks.push(task);
+            }
+            tasks.extend(invite_tasks);
+            return Task::batch(tasks);
+        }
+        Message::Play => return play::play(state),
+        Message::PlayAnyway => return play::play_anyway(state),
+        Message::InviteConfirmed => {
+            state.modal = None;
+            if let Some(invite) = state.pending_invite.take() {
+                // The accepted invite is the new intent: a wait or remembered host from the
+                // replaced decision must not continue after it.
+                cancel_pending_play(state);
+                server::confirm_invite(state, &invite);
+                return play::play(state);
+            }
+            return Task::none();
+        }
+        Message::Stop => play::stop(state),
+        Message::Save => return persist::save(state),
+        // Save persists what `Set` stored.
+        Message::Set(key, value) => return apply_set(state, &key, value),
+        Message::Upscaling(choice) => {
+            let temporal = if choice == "fsr3" { "fsr3" } else { "off" };
+            let fsr1 = choice == "fsr1" || (choice == "fsr3" && state.store.flag("fsr1"));
+            let a = state
+                .store
+                .set("temporal_aa", Value::String(temporal.into()));
+            let b = state.store.set("fsr1", Value::Bool(fsr1));
+            if a || b {
+                return follow(state, Cause::Keys(&["temporal_aa", "fsr1"]));
+            }
+        }
+        Message::Aspect(aspect) => performance::choose_aspect(state, &aspect),
+        Message::ToggleSection(name) => {
+            if let Some(at) = state.open_sections.iter().position(|open| *open == name) {
+                state.open_sections.remove(at);
+            } else {
+                state.open_sections.push(name);
+            }
+        }
+        Message::MonitorsListed(displays) => {
+            let saved = state.store.text("monitor");
+            state.monitor_pairs = monitor_options(&displays);
+            state.store.set(
+                "monitor",
+                Value::String(monitor_selection(&displays, &saved)),
+            );
+            // So nothing is dirty right after opening.
+            persist::follow_monitor_list(state, &displays);
+            state.displays = displays;
+        }
+        // The result is ignored, as the Python launcher ignores a failed open.
+        Message::OpenPath(path) => {
+            return blocking(move || {
+                let _ = open_path(&path);
+            })
+            .map(|()| Message::Noop);
+        }
+        // Task 21 filled Modal(Dismiss)
+        Message::Modal(ModalMessage::Dismiss) => {
+            state.pending_invite = None;
+            state.modal = None;
+        }
+        Message::Modal(ModalMessage::PromptInput(text)) => {
+            let previous = match state.modal.as_ref().map(|modal| &modal.kind) {
+                Some(ModalKind::Prompt { value, .. }) => value.clone(),
+                _ => return Task::none(),
+            };
+            let (code, port, cursor) = format_code_entry_edit(&previous, &text);
+            if let Some(Modal {
+                kind:
+                    ModalKind::Prompt {
+                        value,
+                        custom_port,
+                        port: port_field,
+                        ..
+                    },
+                ..
+            }) = &mut state.modal
+            {
+                *value = code;
+                if let Some(port) = port {
+                    *custom_port = true;
+                    *port_field = port;
+                }
+            }
+            // The value changed under the text input; put the cursor after the same real code
+            // characters instead of leaving it before an auto-inserted dash.
+            return iced::widget::operation::move_cursor_to(
+                iced::widget::Id::new(PROMPT_FIELD),
+                cursor,
+            );
+        }
+        Message::Modal(ModalMessage::PromptCustomPort(on)) => {
+            if let Some(Modal {
+                kind: ModalKind::Prompt { custom_port, .. },
+                ..
+            }) = &mut state.modal
+            {
+                *custom_port = on;
+            }
+            return iced::widget::operation::focus(iced::widget::Id::new(if on {
+                PROMPT_PORT_FIELD
+            } else {
+                PROMPT_FIELD
+            }));
+        }
+        Message::Modal(ModalMessage::PromptTogglePort) => {
+            let on = match state.modal.as_ref().map(|modal| &modal.kind) {
+                Some(ModalKind::Prompt { custom_port, .. }) => !*custom_port,
+                _ => return Task::none(),
+            };
+            return update(state, Message::Modal(ModalMessage::PromptCustomPort(on)));
+        }
+        Message::Modal(ModalMessage::PromptPortInput(text)) => {
+            if let Some(Modal {
+                kind: ModalKind::Prompt { port, .. },
+                ..
+            }) = &mut state.modal
+            {
+                *port = text
+                    .chars()
+                    .filter(|character| character.is_ascii_digit())
+                    .take(5)
+                    .collect();
+            }
+        }
+        // The handler that owns the prompt reads its value and closes it; keeping it open on a
+        // rejected value lets the player correct the text instead of retyping it.
+        Message::Modal(ModalMessage::PromptSubmit) => {
+            let ok = match state.modal.as_ref().map(|modal| &modal.kind) {
+                Some(ModalKind::Prompt { ok, .. }) => ok.clone(),
+                _ => return Task::none(),
+            };
+            return update(state, ok);
+        }
+        Message::Modal(ModalMessage::PromptCancel) => {
+            state.pending_invite = None;
+            state.modal = None;
+        }
+        Message::Modal(ModalMessage::PromptPrevious | ModalMessage::PromptNext) => {
+            if let Some(Modal {
+                kind: ModalKind::Prompt { choice, .. },
+                ..
+            }) = &mut state.modal
+            {
+                *choice = match *choice {
+                    PromptChoice::Ok => PromptChoice::Cancel,
+                    PromptChoice::Cancel => PromptChoice::Ok,
+                };
+            }
+        }
+        Message::Browse(key) => return browse(state, key),
+        // A folder chosen in the dialog or typed into its field is read at once. Choosing the
+        // folder already chosen reads it again (ruling R49): that is how the player has a dump
+        // copied into it meanwhile read, as the Python's variable trace fires on any write.
+        Message::Browsed(key, Some(path)) => {
+            state
+                .store
+                .set(&key, Value::String(path.display().to_string()));
+            return follow(state, Cause::Keys(&[key.as_str()]));
+        }
+        Message::Browsed(_, None) => {}
+        Message::InstallPkg => {
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_title(tr(&state.lang, "Choose the game and add-on PKG files"))
+                .add_filter("PKG", &["pkg", "PKG"])
+                .pick_files();
+            return Task::perform(dialog, |files| {
+                Message::InstallPicked(
+                    files
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|f| f.path().to_path_buf())
+                        .collect(),
+                )
+            });
+        }
+        Message::InstallPicked(files) => game::start_pkg_install(state, files),
+        Message::PatchToggled(name, on) => game::patch_toggled(state, &name, on),
+        Message::Backup(message) => return game::backup_update(state, message),
+        Message::Profile(message) => return game::profile_update(state, message),
+        Message::WindowFocused(focused) => {
+            state.focused = focused;
+            // As the Python's <FocusOut>: a key box of the Controls page gives up.
+            if !focused {
+                return controls::update(state, ControlsMessage::CaptureTimeout);
+            }
+            // The player may have copied the game files in a file manager meanwhile: the setup
+            // checks them again, and every view of the game folders follows.
+            if state.setup.is_some() {
+                return follow(state, Cause::Keys(&["game_dir", "update_dir"]));
+            }
+        }
+        Message::Splash(message) => splash::apply(state, message),
+        Message::Lang(message) => {
+            let picked = matches!(message, LangMessage::Pick(_));
+            lang_menu::update(state, message);
+            if state.lang_menu.open {
+                state.version_menu.open = false;
+            }
+            // Picking a language stores it and rebuilds the window in it, as Save does; during
+            // the setup nothing is written until Finish or Skip.
+            if picked {
+                if state.setup.is_some() {
+                    return setup::language_picked(state);
+                }
+                return persist::save(state);
+            }
+        }
+        Message::VersionMenu(message) => {
+            let task = version_menu::update(state, message);
+            if state.version_menu.open {
+                state.lang_menu.open = false;
+            }
+            return task;
+        }
+        Message::Game(message) => return play::update(state, message),
+        Message::Setup(message) => return setup::update(state, message),
+        Message::Update(message) => return update::update(state, message),
+        Message::Trophies(message) => return trophies::update(state, message),
+        Message::Server(message) => return server::update(state, message),
+        Message::Log(message) => return log::update(state, message),
+        Message::Controls(message) => return controls::update(state, message),
+        Message::Mapper(message) => return mapper::update(state, message),
+        message @ (Message::DesktopShortcut
+        | Message::ShortcutDone(_)
+        | Message::AddToSteam
+        | Message::SteamDone(_)
+        | Message::ClearShaderCache
+        | Message::ShaderCacheSized(_)
+        | Message::ClearShaderCacheConfirmed
+        | Message::ShaderCacheCleared(_)
+        | Message::CollectLogs
+        | Message::CollectLogsDone(_)) => return advanced::update(state, message),
+        Message::OpenFolder(folder) => {
+            // As the Python's `mkdir`: Explorer would open Documents instead, and `xdg-open`
+            // would fail without a word. A folder that cannot be made is opened all the same.
+            let _ = std::fs::create_dir_all(&folder);
+            return Task::done(Message::OpenPath(folder));
+        }
+        Message::OpenIni => {
+            if persist::collect_unless_unreadable(state) {
+                return Task::done(Message::OpenPath(state.paths.ini_path()));
+            }
+        }
+        Message::CloseRequested(id) => {
+            // Closing the window mid-setup saves nothing; the setup returns on the next start.
+            // A running game keeps running, as it does after the Python launcher closes.
+            if state.setup.is_some() || persist::collect_unless_unreadable(state) {
+                // The open controller mapper lets SDL go and saves nothing more.
+                mapper::close(state);
+                control_center::close_live(state);
+                // A live game keeps its matching/signaling server until the game exits.
+                if state.game.is_live() {
+                    state.server.process.set_stop_on_drop(false);
+                } else if !state.server.process.is_adopted()
+                    && (state.server.process.started_by_us || state.server.process.is_stopping())
+                    && !state.store.flag("server_keep_running")
+                {
+                    // The window is closing: finish this run's stop before the process goes away.
+                    // An adopted server is left for the next launcher run, like Drop leaves it.
+                    let _ = state.server.process.stop_now(&state.store, &state.paths);
+                }
+                return window::close(id);
+            }
+        }
+        Message::ReportCrash => {
+            state.modal = None;
+            let user = state.paths.user_dir(&state.store.text("user_dir"));
+            let log = std::fs::read_to_string(user.join(crate::core::crash_report::CRASH_LOG))
+                .unwrap_or_default();
+            let home = std::env::var("HOME")
+                .or_else(|_| std::env::var("USERPROFILE"))
+                .ok();
+            let url = crate::core::crash_report::issue_url(
+                env!("CARGO_PKG_VERSION"),
+                state.crash_code.unwrap_or(-1),
+                &log,
+                home.as_deref(),
+            );
+            match url {
+                Some(url) => {
+                    let _ = crate::core::desktop::open_url(&url);
+                }
+                None => {
+                    // No configured issue page: the player copies the kept log into their report.
+                    state.status = tr(
+                        &state.lang,
+                        "Copy user/last_crash.log into your bug report.",
+                    );
+                }
+            }
+            let _ = crate::core::desktop::open_path(&user);
+        }
+        Message::NavPoll => {
+            if let Some(step) = control_center::nav_poll(state) {
+                return update(state, step);
+            }
+        }
+        Message::Noop => {}
+    }
+    Task::none()
+}
+
+/// Settings that choose where PLAY goes. A change is a new user intent: a pending first-PLAY
+/// decision, chooser, warning or remembered discovered host belongs to the old one.
+fn online_intent(key: &str) -> bool {
+    matches!(
+        key,
+        "online_mode"
+            | "online_server"
+            | "web_server"
+            | "web_join_url"
+            | "room_code"
+            | "shadnet_server"
+            | "shadnet_npid"
+            | "shadnet_password"
+            | "shadnet_token"
+            | "server_name"
+            | "server_password"
+            | "server_port"
+            | "server_status_port"
+            | "server_discovery_port"
+            | "server_status_token"
+            | "server_start_command"
+            | "server_stop_command"
+            | "server_auto_discovery"
+            | "server_auto_start"
+            | "server_stop_on_exit"
+            | "server_keep_running"
+    )
+}
+
+/// Cancels a pending PLAY continuation when the player changes the online intent. It never stops
+/// or starts an owned server and never touches a game that is already starting or running; it only
+/// forgets decisions and waits so no old modal or wait can launch the game later.
+pub fn cancel_pending_play(state: &mut State) {
+    if !state.game.is_idle() {
+        return;
+    }
+    state.server.auto_join = None;
+    state.server.auto_choice = None;
+    state.server.restart_at = None;
+    let remembered =
+        state.server.auto_join.take().is_some() | state.server.auto_choice.take().is_some();
+    let waited = state.server.play_wait.take().is_some()
+        | state.server.probe_wait.take().is_some()
+        | state.server.discovery_wait.take().is_some();
+    let invite = state.pending_invite.take().is_some();
+    // The LAN chooser and the reachable question are PLAY decisions about the old intent; the
+    // invite question is the old invite. Other info/error dialogs stay readable.
+    let play_modal = match state.modal.as_ref().map(|modal| &modal.kind) {
+        Some(ModalKind::Choose { .. }) => true,
+        Some(ModalKind::YesNo { yes, .. }) => {
+            matches!(yes, Message::PlayAnyway | Message::InviteConfirmed)
+        }
+        _ => false,
+    };
+    if remembered || waited || invite {
+        state.status.clear();
+    }
+    if waited || invite || play_modal {
+        state.modal = None;
+    }
+}
+
+/// Stores a setting in the file it lives in; when its value changed, the views read from it follow
+/// (`follow`).
+pub fn apply_set(state: &mut State, key: &str, value: Value) -> Task<Message> {
+    let previous_server = state.store.text("online_server");
+    if state.store.set(key, value) {
+        if online_intent(key) {
+            cancel_pending_play(state);
+        }
+        // A typed code belongs to the host it was typed for. Moving from one host to a different
+        // endpoint clears it instead of carrying the old lobby token to the new server. Typing a
+        // host for the first time keeps a code that was entered first, for that same host.
+        if key == "online_server"
+            && !previous_server.trim().is_empty()
+            && crate::core::server::endpoint_key(&previous_server)
+                != crate::core::server::endpoint_key(&state.store.text("online_server"))
+            && !state.store.text("room_code").trim().is_empty()
+        {
+            state.store.set("room_code", "".into());
+            state.status = tr(&state.lang, "Invite code cleared for the new host.");
+        }
+        if key == "online_mode" {
+            state.server.refresh_host_code(&state.store);
+        }
+        // A valid trophy key (or clearing it) re-extracts before PLAY, so the in-game notices do
+        // not wait for the Trophies page to be opened.
+        if key == "trophy_key" {
+            let text = state.store.text("trophy_key");
+            if crate::core::trophies::trophy_key_problem(&text).is_none() {
+                crate::core::trophies::warm(&state.paths, &state.installation, &state.lang, &text);
+            }
+        }
+        return follow(state, Cause::Keys(&[key]));
+    }
+    Task::none()
+}
+
+/// Reads the game and update folders of the settings again into `state.installation`.
+pub(crate) fn refresh_installation(state: &mut State) {
+    state.installation = Installation::of(&state.store);
+    crate::core::trophies::warm(
+        &state.paths,
+        &state.installation,
+        &state.lang,
+        &state.store.text("trophy_key"),
+    );
+}
+
+/// Opens the folder dialog for the setting `key`; the answer comes back as `Browsed`.
+fn browse(state: &State, key: String) -> Task<Message> {
+    let start = if key == "install_dir" {
+        let current = state.store.text(&key);
+        if current.trim().is_empty() {
+            state.paths.install_dir_default().to_path_buf()
+        } else {
+            PathBuf::from(current)
+        }
+    } else {
+        match state.store.text(&key) {
+            current if current.is_empty() => state.paths.port_dir.clone(),
+            current => PathBuf::from(current),
+        }
+    };
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title(tr(&state.lang, game::browse_prompt(&key)))
+        .set_directory(start)
+        .pick_folder();
+    Task::perform(dialog, move |handle| {
+        Message::Browsed(key.clone(), handle.map(|h| h.path().to_path_buf()))
+    })
+}
+
+/// Lists the monitors in the background; the splash does not wait for it.
+pub fn start_monitor_listing(state: &State) -> Task<Message> {
+    let paths = state.paths.clone();
+    let backend = state.store.text("video_backend");
+    blocking(move || {
+        list_displays(&SystemTools, &paths, &backend, &|key| {
+            std::env::var(key).ok()
+        })
+    })
+    .map(Message::MonitorsListed)
+}
+
+/// Advances the clock, the fire and the splash.
+fn tick(state: &mut State, at: Instant) {
+    let dt = at
+        .saturating_duration_since(state.now)
+        .as_secs_f32()
+        .min(0.1);
+    state.now = at;
+    state.splash.advance(at);
+    // The fire stands still while a game runs: it shares the game's GPU.
+    if state.game.is_live() {
+        return;
+    }
+    // No fire while the splash covers the window; it fills in during the flight to the corner.
+    state.fire.set_intensity(intensity_for(
+        !state.splash.done && !state.splash.flying(),
+        state.setup.is_some(),
+        state.focused,
+        state.visible,
+        state.store.flag("launcher_effects"),
+    ));
+    state.fire.tick(dt, scene_size(state));
+}
+
+/// The scene: the window minus the tab bar; the whole window under the setup, which has no bar.
+pub fn scene_size(state: &State) -> Size {
+    let bar = if state.setup.is_none() {
+        BAR_HEIGHT
+    } else {
+        0.0
+    };
+    Size::new(
+        state.window_size.width,
+        (state.window_size.height - bar).max(0.0),
+    )
+}
+
+/// Home closes the drawer; any other page opens it, sliding in when it was closed. The Trophies
+/// page reloads its list each time it opens; the first open of Controls looks for a gamepad.
+/// Leaving the controller mapper closes it.
+pub fn show_page(state: &mut State, page: Page) -> Task<Message> {
+    if state.page == Page::Mapper && page != Page::Mapper {
+        mapper::close(state);
+    }
+    if state.page == Page::Controls && page != Page::Controls {
+        control_center::close_live(state);
+    }
+    let now = Instant::now();
+    state.now = now;
+    state.page = page;
+    let open = page != Page::Home;
+    // A drawer that opens comes in at its page's width; an open one slides to the new width.
+    let fraction = drawer::drawer_fraction(page);
+    match state.drawer {
+        DrawerState::Open(_) if open => state.drawer_fraction.go_mut(fraction, now),
+        DrawerState::Closed if open => state.drawer_fraction = drawer::fraction_animation(fraction),
+        _ => {}
+    }
+    state.drawer = if open {
+        DrawerState::Open(page)
+    } else {
+        DrawerState::Closed
+    };
+    state.drawer_progress.go_mut(open, now);
+    match page {
+        Page::Trophies => trophies::refresh(state),
+        Page::Controls => controls::opened(state),
+        _ => Task::none(),
+    }
+}
+
+/// Whether the Home block (PLAY, chips, version and language buttons) responds: not behind a
+/// wide drawer.
+pub fn home_interactive_enabled(state: &State) -> bool {
+    !matches!(state.drawer, DrawerState::Open(page) if page.wide())
+}
+
+/// Opacity of the Home block: 35 % behind a wide drawer, full otherwise.
+pub fn home_interactive_opacity(state: &State) -> f32 {
+    if home_interactive_enabled(state) {
+        1.0
+    } else {
+        0.35
+    }
+}
+
+/// The scene over the tab bar, bottom to top: the Home background, the dim layer that closes
+/// the drawer when clicked (only while it is open), the Home block, and the drawer. The Home
+/// block sits above the dim layer so it stays clickable next to a 46 % drawer. While the setup is
+/// open the scene fills the whole window instead: the setup's background and, once the splash is
+/// gone, its card, with no Home block, drawer or tab bar.
+pub fn view(state: &State) -> Element<'_, Message> {
+    let setup = state.setup.is_some();
+    let base = if setup {
+        setup::background(state)
+    } else {
+        home::background(state)
+    };
+    let mut scene = stack![base].width(Fill).height(Fill);
+    // The fire fills the Home behind the settings block; it is left out while a game runs.
+    if let Some(fire) = crate::ui::fire::layer(state) {
+        scene = scene.push(fire);
+    }
+    if setup {
+        if state.splash.done {
+            scene = scene.push(setup::view(state));
+        }
+    } else {
+        if let DrawerState::Open(_) = state.drawer {
+            scene = scene.push(dim_close_catcher());
+        }
+        scene = scene.push(home::block(state));
+    }
+    if state.lang_menu.open {
+        scene = scene.push(lang_menu::menu(state));
+    }
+    if state.version_menu.open && !setup {
+        scene = scene.push(version_menu::menu(state));
+    }
+    if !state.splash.done {
+        scene = scene.push(splash::view(state, &state.lang));
+    }
+    if !setup {
+        if let DrawerState::Open(page) = state.drawer {
+            scene = scene.push(drawer::view(state, page));
+        }
+    }
+    // Always a stack with the page first, layers or not: a root that changed kind with them would
+    // drop the state of the whole page (the drawer's scroll position) each time one comes or goes.
+    let mut window = if setup {
+        stack![column![scene]]
+    } else {
+        stack![column![scene, bar(state)]]
+    };
+    // While a key box of the Controls page waits, a click anywhere is its input.
+    if state.controls.capturing.is_some() {
+        window = window.push(controls::input_catcher());
+    }
+    if let Some(open) = &state.modal {
+        window = window.push(widgets::modal(
+            open.kind.clone(),
+            &open.title,
+            &open.text,
+            &state.lang,
+        ));
+    }
+    window.into()
+}
+
+/// Darkens the Home view behind an open drawer; a press on it closes the drawer. The spec also
+/// blurs the background, but iced has no cheap backdrop blur, so only the darkening is kept.
+fn dim_close_catcher<'a>() -> Element<'a, Message> {
+    let dim = container(space())
+        .width(Fill)
+        .height(Fill)
+        .style(|_| container::Style {
+            background: Some(Background::Color(Color {
+                a: 0.45,
+                ..palette::BG
+            })),
+            ..container::Style::default()
+        });
+    mouse_area(dim).on_press(Message::CloseDrawer).into()
+}
+
+/// The installed release and the system at the right of the bar (ruling R82): `v2.8.0 · Windows`
+/// or `v2.8.0 · beta2 · Windows`, with `· Linux` elsewhere (nothing tells a Steam Deck apart
+/// yet). `windows` is a parameter so tests can cover both systems.
+pub fn version_label(installed: &ReleaseId, windows: bool) -> String {
+    let system = if windows { "Windows" } else { "Linux" };
+    format!("v{} · {system}", installed.short())
+}
+
+/// The id of the red line along the bar's top edge.
+pub const BAR_EDGE_ID: &str = "bar-edge";
+
+/// The bottom bar: the red line on top (mockup `#bar` border-top), the nine tabs and the version.
+fn bar(state: &State) -> Element<'_, Message> {
+    let tabs = Page::ALL
+        .into_iter()
+        .fold(row![].spacing(2).height(Fill), |tabs, page| {
+            tabs.push(tab(state, page))
+        });
+    let version = text(version_label(state.updater.installed(), cfg!(windows)))
+        .size(13)
+        .style(theme::text_muted);
+    // Right to left, the bar is mirrored: the tabs sit at the right, the version at the left.
+    let line = if state.rtl {
+        row![version, space::horizontal(), tabs]
+    } else {
+        row![tabs, space::horizontal(), version]
+    };
+    let line = line.align_y(Center).padding([0, 16]).height(Fill);
+    container(column![widgets::hairline(BAR_EDGE_ID), line])
+        .width(Fill)
+        .height(BAR_HEIGHT)
+        .style(theme::container_panel)
+        .into()
+}
+
+/// One tab: the label button and, when active, the red underline. The tab is as wide as its label,
+/// so the labels never overlap.
+fn tab(state: &State, page: Page) -> Element<'_, Message> {
+    let active = state.page.tab() == page;
+    let label = text(tr(&state.lang, page.label_en()))
+        .font(HEADING_SMALL)
+        .size(14)
+        .height(Fill)
+        .align_y(Center);
+    let tab_button = button(label)
+        .padding([0, 14])
+        .height(Fill)
+        .style(theme::tab(active))
+        .on_press(Message::ShowPage(page));
+    let underline = container(space())
+        .width(Fill)
+        .height(2)
+        .style(move |_| container::Style {
+            background: active.then_some(Background::Color(palette::ACCENT_HI)),
+            ..container::Style::default()
+        });
+    column![tab_button, underline].width(Shrink).into()
+}
+
+/// Keys and the window (opening, size, focus); animation frames while the drawer slides; the mouse
+/// while a key box of the Controls page waits; the pad while the controller mapper is open. The
+/// clock also carries the game's output, so it keeps running while a game is live, even with the
+/// window hidden.
+pub fn subscription(state: &State) -> Subscription<Message> {
+    let keys = keyboard::listen().filter_map(|event| match event {
+        keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            location,
+            ..
+        } => Some(Message::Key(key, modifiers, location)),
+        _ => None,
+    });
+    let window_events = window::events().filter_map(window_message);
+    // The close button is ours: the window closes once the settings are saved.
+    let close = window::close_requests().map(Message::CloseRequested);
+    let frames = if drawer_animating(state) {
+        window::frames().map(Message::Tick)
+    } else {
+        Subscription::none()
+    };
+    // The splash needs the clock even when the fire is off.
+    // The hover timers of the language menu need it too, and a slow clock keeps `now` fresh for
+    // their stamps while the fire is off.
+    let clock = match clock(state) {
+        Clock::Fast => iced::time::every(Duration::from_millis(33)).map(Message::Tick),
+        Clock::Idle => iced::time::every(IDLE_CLOCK).map(Message::Tick),
+        Clock::Off => Subscription::none(),
+    };
+    let nav_pad = if state.nav_pad.is_some() {
+        iced::time::every(control_center::POLL).map(|_| Message::NavPoll)
+    } else {
+        Subscription::none()
+    };
+    // A complete Join room code masks itself when its field loses the focus. A slow poll is
+    // enough for a blur, and it keeps the secure flag in step with the real widget focus.
+    let room_code_focus = if server::room_code_focus_needed(state) {
+        iced::time::every(Duration::from_millis(250))
+            .map(|_| Message::Server(ServerMessage::PollRoomCodeFocus))
+    } else {
+        Subscription::none()
+    };
+    Subscription::batch([
+        keys,
+        window_events,
+        close,
+        frames,
+        clock,
+        controls::subscription(state),
+        mapper::subscription(state),
+        nav_pad,
+        room_code_focus,
+    ])
+}
+
+/// How long the window has to run before its start counts as good: past the first frames, which
+/// a broken driver dies on after the window has already opened.
+pub const WINDOW_CONFIRM: Duration = Duration::from_secs(2);
+
+/// How fast the clock runs.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clock {
+    Fast,
+    Idle,
+    Off,
+}
+
+/// The clock the state needs. The fire, on the game's GPU, stays off the fast clock while a game
+/// is live; the slow one still carries the game's output.
+#[doc(hidden)]
+pub fn clock(state: &State) -> Clock {
+    let fire = state.store.flag("launcher_effects") && state.visible && !state.game.is_live();
+    if fire || !state.splash.done || lang_menu::timing(state) || version_menu::timing(state) {
+        Clock::Fast
+    } else if state.visible || state.game.is_live() {
+        Clock::Idle
+    } else {
+        Clock::Off
+    }
+}
+
+/// Whether the drawer moves: it slides in or out, or its width changes.
+pub fn drawer_animating(state: &State) -> bool {
+    state.drawer_progress.is_animating(state.now) || state.drawer_fraction.is_animating(state.now)
+}
+
+/// What a window event means here: the window opened, changed size or desktop scale, or gained
+/// or lost the focus.
+pub fn window_message((id, event): (window::Id, window::Event)) -> Option<Message> {
+    match event {
+        window::Event::Opened { size, .. } => Some(Message::WindowOpened(id, size)),
+        window::Event::Resized(size) => Some(Message::Resized(size)),
+        window::Event::Rescaled(factor) => Some(Message::DesktopRescaled(factor)),
+        window::Event::Focused => Some(Message::WindowFocused(true)),
+        window::Event::Unfocused => Some(Message::WindowFocused(false)),
+        _ => None,
+    }
+}
+
+/// The zoom of the stored GUI Scale on the window's desktop and monitor (`theme::zoom`).
+pub fn current_zoom(state: &State) -> f32 {
+    theme::zoom(
+        &state.store.text("ui_scale"),
+        state.desktop_scale,
+        state.monitor_px,
+    )
+}
+
+/// The monitor's size when it is a real one: Wayland reports 0 × 0 for an output without a current
+/// mode (the Python checks `if width:`).
+fn known_monitor(monitor: Option<Size>) -> Option<Size> {
+    monitor.filter(|size| {
+        size.width.is_finite() && size.height.is_finite() && size.width > 0.0 && size.height > 0.0
+    })
+}
+
+/// Python `size_window`: `WINDOW_SIZE`, at most 90 % of the monitor (in logical pixels) when its
+/// size is known.
+pub fn fitted_window(monitor: Option<Size>) -> Size {
+    known_monitor(monitor).map_or(WINDOW_SIZE, |monitor| {
+        Size::new(
+            WINDOW_SIZE.width.min((monitor.width * 0.9).floor()),
+            WINDOW_SIZE.height.min((monitor.height * 0.9).floor()),
+        )
+    })
+}
+
+/// Asks for the monitor's size, to which `MonitorSize` fits the window; nothing before the window
+/// opened.
+pub fn fit_window(state: &State) -> Task<Message> {
+    match state.window {
+        Some(id) => window::monitor_size(id).map(Message::MonitorSize),
+        None => Task::none(),
+    }
+}
+
+/// Where the window of `size` sits centred on `monitor` (both in logical pixels at `zoom`), in the
+/// desktop's units that moving a window takes. The monitor is taken to start at the screen's
+/// origin: the window opens centred on the primary monitor, whose corner that is.
+pub fn centred_position(monitor: Size, size: Size, zoom: f32) -> Point {
+    Point::new(
+        ((monitor.width - size.width) / 2.0).max(0.0) * zoom,
+        ((monitor.height - size.height) / 2.0).max(0.0) * zoom,
+    )
+}
+
+/// Sizes the window for the current zoom, its minimum included, and centres it: the zoom changes
+/// what a logical pixel measures, and the window was opened before the desktop's scale was known.
+fn size_window(state: &mut State, monitor: Option<Size>) -> Task<Message> {
+    let monitor = known_monitor(monitor);
+    let size = fitted_window(monitor);
+    state.window_size = size;
+    let Some(id) = state.window else {
+        return Task::none();
+    };
+    // The new minimum first: the old one would stop the window from shrinking to a lower zoom.
+    let sized = window::set_min_size(id, Some(size)).chain(window::resize(id, size));
+    match monitor {
+        Some(monitor) => {
+            let zoom = window_zoom(state.scale, state.desktop_scale);
+            sized.chain(window::move_to(id, centred_position(monitor, size, zoom)))
+        }
+        None => sized,
+    }
+}
+
+/// The window as it opens: icon, starting and minimum size and place (`size_window` adjusts them
+/// once the desktop's scale and the monitor are known) and, on Linux, the application id the menu
+/// entry matches (`StartupWMClass`, the Python's Tk class). The close button only asks
+/// (`CloseRequested`), so the settings are saved before the window goes.
+fn window_settings() -> window::Settings {
+    window::Settings {
+        size: WINDOW_SIZE,
+        min_size: Some(WINDOW_SIZE),
+        position: window::Position::Centered,
+        exit_on_close_request: false,
+        icon: window::icon::from_file_data(home::MONOGRAM_PNG, None).ok(),
+        #[cfg(target_os = "linux")]
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: "robot-vs-exmbo".to_string(),
+            ..Default::default()
+        },
+        ..window::Settings::default()
+    }
+}
+
+/// Opens the launcher window and runs until it closes.
+/// Fills the Network page from a room code, address code or invite link, then asks before
+/// anything starts. Invalid links only show their error; nothing is launched.
+fn open_invite(state: &mut State, raw: &str) -> Task<Message> {
+    let invoice = crate::core::invite::parse_invite(raw);
+    let page = show_page(state, Page::Network);
+    match invoice {
+        Ok(invite) => match server::invite_question(state, &invite) {
+            Ok(question) => {
+                state.pending_invite = Some(invite);
+                state.modal = Some(Modal::ask(
+                    question,
+                    Message::InviteConfirmed,
+                    Message::Modal(ModalMessage::Dismiss),
+                ));
+            }
+            Err(message) => {
+                state.pending_invite = None;
+                state.modal = Some(Modal::info(message));
+            }
+        },
+        Err(error) => {
+            state.modal = Some(Modal::error(tr(&state.lang, &error)));
+        }
+    }
+    page
+}
+
+pub fn run(paths: Paths) -> iced::Result {
+    run_with_invite(paths, None)
+}
+
+/// `run`, then applying an invite link the command line carried. The link opens the Network page
+/// with its confirmation dialog; it never starts the game by itself.
+pub fn run_with_invite(paths: Paths, invite: Option<String>) -> iced::Result {
+    // Asked once, before the window: the shader fire needs iced to render with wgpu.
+    let shader_fire = probe_gpu();
+    let boot = move || {
+        let mut state = State::open(paths.clone());
+        state.fire = Fire::new(shader_fire);
+        // A second start forwards its link to the launcher that owns this socket.
+        state.invites = single_instance::listen(&paths.data_dir);
+        let checks = splash::start_checks(&state);
+        let monitors = start_monitor_listing(&state);
+        let mut tasks = vec![checks, monitors];
+        if let Some(raw) = &invite {
+            tasks.push(open_invite(&mut state, raw));
+        }
+        (state, Task::batch(tasks))
+    };
+    let app = iced::application(boot, update, view)
+        .title("Robot vs exMBO (PC)")
+        .theme(|_: &State| theme::theme())
+        .subscription(subscription)
+        .scale_factor(|state: &State| window_zoom(state.scale, state.desktop_scale))
+        .window(window_settings())
+        .default_font(theme::UI_FONT);
+    theme::font_bytes()
+        .into_iter()
+        .fold(app, |app, font| app.font(font))
+        .run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::widget::image::Handle;
+
+    #[test]
+    fn the_window_icon_is_the_monogram_artwork() {
+        let (pixels, size) = window_settings().icon.unwrap().into_raw();
+        let Handle::Bytes(_, bytes) = home::monogram() else {
+            panic!("the monogram is not embedded");
+        };
+        let monogram = ::image::load_from_memory(&bytes).unwrap().to_rgba8();
+        assert_eq!((size.width, size.height), monogram.dimensions());
+        assert_eq!((size.width, size.height), (512, 512));
+        assert!(pixels == monogram.into_raw(), "another picture");
+    }
+}

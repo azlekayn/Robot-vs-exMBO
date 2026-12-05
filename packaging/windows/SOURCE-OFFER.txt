@@ -1,0 +1,551 @@
+Robot vs exMBO for Windows - tester package rc5
+Written offer of corresponding source for GPL and LGPL components
+==================================================================
+
+Generated 2026-12-03 from the approved package set. Robot vs exMBO source commit:
+  @BUILD_COMMIT@ (online-lan)
+Approved Windows mirror: clang64.db SHA-256 94c608eb75716b600c57453cf894b86b0a085581c8a789aa79d363e32bafcbf7;
+download manifest SHA-256 b8508532e80e7e8d61febbe7368b93edc6a117cd4e1eb2860e1000935aedc561.
+
+Written offer
+-------------
+For at least three years from the date of this build, the distributor of this package will
+provide, to anyone who has received it, the complete corresponding source code for every GPL
+or LGPL component listed below, on request, for no more than the cost of physically performing
+source distribution (or free by network download). The Robot vs exMBO source will be published
+at <public repository URL — added at release>; the component sources below are available at the
+public URLs and hashes listed. The source packages below are the exact versions used; each MSYS2
+source package contains the upstream archive(s) and the MSYS2 build patches.
+
+Robot vs exMBO itself is GPL-2.0-or-later. Its complete source (commit above), including the
+packaging scripts, the pinned net-deps build recipes and the generated protobuf sources, will be
+published at <public repository URL — added at release> as a public GitHub repository. The Linux
+build uses the distribution FFmpeg libraries, which are also GPL-enabled; the same source offer
+applies to them.
+
+Verification
+------------
+  sha256sum <source-package>      # compare with the SHA-256 on its line
+
+MSYS2 components
+----------------
+### mingw-w64-cairo-1.18.6-2
+Binary package: mingw-w64-clang-x86_64-cairo-1.18.6-2-any
+Licence: spdx:LGPL-2.1-or-later OR MPL-1.1
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-cairo-1.18.6-2.src.tar.zst
+SHA-256: ff7124c2155b1169fe102a1dcba1cd7a21f69dace3adf88f1dd8f85ef7ad1e19
+Upstream sources and hashes:
+  https://cairographics.org/releases/cairo-1.18.6.tar.xz
+    sha256 1c767308174337a74694da0f3ec069c271452163a1ef4540964c50c301f157d4
+  0001-DWrite-Get-glyph-bitmap-with-D2D-in-selected-cases.patch
+    sha256 ccac43886a0fc1403f04d34bbc977ae3b0bc6086475806a835638d4a55b01b44
+  https://gitlab.freedesktop.org/cairo/cairo/-/merge_requests/673.patch
+    sha256 98ca730258da7a13f1e7577bc43438f1f7cf0c9ca0fd3bb8231e8c018aa90da7
+
+### mingw-w64-ffmpeg-9.1-2
+Binary package: mingw-w64-clang-x86_64-ffmpeg-9.1-2-any
+Licence: spdx:GPL-3.0-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-ffmpeg-9.1-2.src.tar.zst
+SHA-256: 4a6f43face62a94a6ffd2db86871463642f4dcdb0e28574c11c1139d49515031
+Upstream sources and hashes:
+  https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+    sha256 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+  pathtools.c
+    sha256 ebf471173f5ee9c4416c10a78760cea8afaf1a4a6e653977321e8547ce7bf3c0
+  pathtools.h
+    sha256 1585ef1b61cf53a2ca27049c11d49e0834683dfda798f03547761375df482a90
+  0005-Win32-Add-path-relocation-to-frei0r-plugins-search.patch
+    sha256 8c74e9b5800dbb41c33a60114712726ec768ad6de8f147c2eb30656fd4c899cc
+
+FFmpeg configure summary for this build (from the package): --enable-gpl
+--enable-version3 --enable-libx264 --enable-libx265 --enable-libxvid
+--enable-librtmp --enable-gnutls --enable-openssl --enable-shared.
+The resulting libraries report GPL version 3 or later.
+
+### mingw-w64-freetype-2.15.0-1
+Binary package: mingw-w64-clang-x86_64-freetype-2.15.0-1-any
+Licence: spdx:GPL-2.0-or-later OR FTL
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-freetype-2.15.0-1.src.tar.zst
+SHA-256: 2f09c60b72bd249642d055aa5a34edf2577392e592415f3f4730dd37990b47ad
+Upstream sources and hashes:
+  https://download-mirror.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz
+    sha256 93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5
+  freetype-2.10.0-enable-valid.patch
+    sha256 30e84993f899b66c31451992667f7ac6cc9e0b19dfe2f47ccb546d77bbc77ef5
+  freetype-2.10.0-enable-spr.patch
+    sha256 0571f18d97834df020e4cbdb1338b14f9160669f868237080951e01f5b86727c
+
+### mingw-w64-fribidi-1.0.18-1
+Binary package: mingw-w64-clang-x86_64-fribidi-1.0.18-1-any
+Licence: spdx:LGPL-2.1-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-fribidi-1.0.18-1.src.tar.zst
+SHA-256: 7cd0b6290516a7d61b1508d79c18d2661170a0e3189582ded99bd9879cc159b2
+Upstream sources and hashes:
+  https://github.com/fribidi/fribidi/releases/download/v1.0.18/fribidi-1.0.18.tar.xz
+    sha256 1de5e8073d035388b71d0b2d452b1da1f8caeea8a7702997b401fe1b6250727f
+
+### mingw-w64-gdk-pixbuf2-2.44.8-1
+Binary package: mingw-w64-clang-x86_64-gdk-pixbuf2-2.44.8-1-any
+Licence: spdx:LGPL-2.1-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-gdk-pixbuf2-2.44.8-1.src.tar.zst
+SHA-256: fb6637834e846c35879df9c137f8fc8da2174377657d88c64eb4676a7342e9ab
+Upstream sources and hashes:
+  https://download.gnome.org/sources/gdk-pixbuf/2.44/gdk-pixbuf-2.44.8.tar.xz
+    sha256 919f529512961a12e81cd4b4b466a48c3933469e7f9a310c6513cd4fb252ba3c
+  0003-fix-dllmain.patch
+    sha256 21bd9b2ba1447267c84f1b445cbcf50c62299254856c1c227cc7ba4babc9f27e
+  0004-build-all-loaders-plus-gdi.patch
+    sha256 f265628da99c0bc2a9a9a40a27d7ea0b8b783bf38200c14ee8db4ed879facbec
+  fix-missing-meson-dep.patch
+    sha256 c7a0e09fd611a6de0ed91348ba6776ad5c2c4fee4d834c61628318a374bc9318
+  gdk-pixbuf-query-loaders.hook.in
+    sha256 6277c30e763c7889a3446e2ce8c7b8dbe7212678497b2905582de8159831e3fb
+
+### mingw-w64-gettext-1.0-1
+Binary package: mingw-w64-clang-x86_64-gettext-runtime-1.0-1-any
+Licence: spdx:GPL-3.0-or-later AND LGPL-2.1-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-gettext-1.0-1.src.tar.zst
+SHA-256: cca0d0c8f60353faccc5ad40405240014e4a7ccc8b1c6ca9f4626aef3097d26e
+Upstream sources and hashes:
+  https://ftp.gnu.org/pub/gnu/gettext/gettext-1.0.tar.lz
+    sha256 d6342cbe1411a2fe7d139bfed80c2d63b1babc92acfedc72501cc105184f61ee
+  0005-Fix-compilation-of-pthread_sigmask.c.patch
+    sha256 cbc2f533012d646521afa20f8b256917fce040741ff42cf53fb6dd7123a6670a
+  122-Use-LF-as-newline-in-envsubst.patch
+    sha256 ec39103d851262c02c27b7038f3c538e03afaefc6aa050311d62519d192ff38c
+  0021-replace-fsync.patch
+    sha256 380dbddee2f9e2feee4c1435e8a942b5d11d0125e60c3350ebb10c19b19011aa
+  0022-libasprintf.patch
+    sha256 c354f6a7021069c99b90f1c6d6f6a4ccf40a01e9f6742b866df2b5a7286cb868
+  0024-disable-gnu-format.patch
+    sha256 ce7ccf6dd3a492cab322253cd67310899b546eccc25821c25cbc047a1a984633
+  0030-fix-build-with-mingw-w64-clang.patch
+    sha256 9b1b4f0c65b3bc1a3103c921a02c203cecf533d145f0bd90023406e760f81749
+
+### mingw-w64-glib2-2.90.2-1
+Binary package: mingw-w64-clang-x86_64-glib2-2.90.2-1-any
+Licence: spdx:LGPL-2.1-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-glib2-2.90.2-1.src.tar.zst
+SHA-256: 7278d2499669280a25257a86c8d15c62654b15dc9d6ea97e41ccd7d1114a7934
+Upstream sources and hashes:
+  https://download.gnome.org/sources/glib/2.90/glib-2.90.2.tar.xz
+    sha256 edf473b4f5ee70a31d2410622ee605dc4a2c8c46dbc0ec53c9abbaf3960232fd
+  https://gitlab.gnome.org/GNOME/glib/-/commit/7e69f88480a4bf8d9653efd0310c4c25390a0c8b.patch
+    sha256 4902e5748c6954ed38f690f27954db96709e705ff83bbdb4ebf7392a21f65824
+  0002-disable_glib_compile_schemas_warning.patch
+    sha256 396c25cfd740ffbb72209133c7b9453173167577265a4bb14502678de8d5a8f9
+  0004-disable-explicit-ms-bitfields.patch
+    sha256 48e94a9e61f8db9a2dc66556f12c725efe5e247a9ddc5b491f8cb8310a387293
+  glib-compile-schemas.hook.in
+    sha256 0c3d54636407e0e13429b73959cace626253cd772e1d4870de0fb92b0b99545a
+  gio-querymodules.hook.in
+    sha256 f18d27d98709dba8c5f9756672baaf0158fb4353c9edbdc2e80021f88ff34ced
+  pyscript2exe.py
+    sha256 3c65bc3dd7337877e14b19bc7c42918bde664a11a860cfc0b9db891f8a1052db
+
+### mingw-w64-gmp-6.3.0-2
+Binary package: mingw-w64-clang-x86_64-gmp-6.3.0-2-any
+Licence: LGPL3, GPL
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-gmp-6.3.0-2.src.tar.zst
+SHA-256: f288f944fd9609db220bcf6a8dd0703a5674eeb906ef35eb8485bb8192135994
+Upstream sources and hashes:
+  https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz
+    sha256 a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898
+  do-not-use-dllimport.diff
+    sha256 385ab704f82c47f3aecc9141f43c96e7b8de2bf0e654dc457ce0f1a039db2c68
+  gmp-staticlib.diff
+    sha256 7c3cde2634baa2cb1c31404bbfed2d8d7ba33556971ac842a08f2e87667849ab
+
+### mingw-w64-gnutls-3.8.14-1
+Binary package: mingw-w64-clang-x86_64-gnutls-3.8.14-1-any
+Licence: spdx:GPL-3.0-or-later, spdx:LGPL-2.1-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-gnutls-3.8.14-1.src.tar.zst
+SHA-256: 2e72998f38e4a41b4e46f8c74dc3129e888a38b5f7dd7fa1d3e96fbbbe62ac94
+Upstream sources and hashes:
+  https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.14.tar.xz
+    sha256 7e2d258071f5db9620aa7ff34259331d004f7beafa3eb18560cfaf60acfbf02a
+  0001-fix-build-with-mingw-w64-clang.patch
+    sha256 7941d0a98b46b48cc85985a2edf6576a699f854d9147e794c713465ec07958ab
+  0003-gnutls-fix-external-libtasn1-detection.patch
+    sha256 08e4e6311b935dab02f0fe203311f184fb8020603955fd519614e4c0acc4b90c
+  0004-disable-broken-examples.patch
+    sha256 cbf9e59fb2432d4ac1edcb70734023e074b8058fa4c010a036a40de8449f67fb
+  0005-remove-coverage-rules.patch
+    sha256 10ea5a84459af8d848788cc8871decd3b3cdd542b829883ebe4f6ec28d60578f
+  0006-record-include-errno.patch
+    sha256 6a4ecc7fdcf2d0f722195e5306d56ec871e08813661f8d39c8a4205013d5075c
+
+### mingw-w64-graphite2-1.3.15-1
+Binary package: mingw-w64-clang-x86_64-graphite2-1.3.15-1-any
+Licence: spdx:LGPL-2.1-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-graphite2-1.3.15-1.src.tar.zst
+SHA-256: eb76ce274c68ea6bad0883144c21e44a803ec94fed9dc0f6584feb0a8415a1d6
+Upstream sources and hashes:
+  https://github.com/silnrsi/graphite/releases/download/1.3.15/graphite2-1.3.15.tgz
+    sha256 c6bc8b4252724665297f7cad0c55897285c673f9b8e6db3522ace833593fe0b1
+  001-graphite2-1.3.12-win64.patch
+    sha256 a77a3e21099454b0732da2ec37067c871c267e9443a9c6c56ca44245e6a64c4f
+  002-graphite2-1.2.1-pkgconfig.patch
+    sha256 5ca68f1d7418c5d159c3eebb9f1ad31e71ebfe3b9492d3fe78db360bcf626ffe
+  003-graphite2-1.3.12-staticbuild.patch
+    sha256 7cfc9f8bcb786b89713cfd043bc471ef61441360fa6b45b5fc2e93cd69e79e93
+  004-graphite2-1.3.12-dllimport-fix.patch
+    sha256 cc33eab2ac0e335963d678ce7af15ccfef4cbc94e6722ffeb99b200f14a5003d
+  005-remove-unknown-dep.patch
+    sha256 026e1bf900610d4f01d9f191aa75dfc9e0398737653589f1b42f41659d21a828
+
+### mingw-w64-jbigkit-2.1-6
+Binary package: mingw-w64-clang-x86_64-jbigkit-2.1-6-any
+Licence: spdx:GPL-2.0
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-jbigkit-2.1-6.src.tar.zst
+SHA-256: 64757867df26308c14d22b184aaecb43742c25ee8d24f18da51e3d1e09be8ac2
+Upstream sources and hashes:
+  https://www.cl.cam.ac.uk/~mgk25/download/jbigkit-2.1.tar.gz
+    sha256 de7106b6bfaf495d6865c7dd7ac6ca1381bd12e0d81405ea81e7f2167263d932
+  allNewMainMakefile.all.patch
+    sha256 ce210309c47214599c451e680043dc827980ace647385c4ae26f3725d1054d97
+  manfiles.all.patch
+    sha256 d5cce4c1bae575563cb892c93de349a7747435c175e81ee57d77e65079d11908
+  pbmtoolsMakefile.all.patch
+    sha256 7f268260d596275a1bbe803a829baf6c4a6938f9e23e861dd433622e12c2487e
+  useLibtool.all.patch
+    sha256 10877f4c14c1251871b8d733b9748d8db66cb4d7e0453cfd92a5b30e1c268e5e
+  zzz_debug.mingw.patch
+    sha256 fe579b90d3b34e6d3209af91fcd9f84a172c2e45ca88a8b23e84f8eacd04f941
+
+### mingw-w64-lame-4.0-1
+Binary package: mingw-w64-clang-x86_64-lame-4.0-1-any
+Licence: LGPL
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-lame-4.0-1.src.tar.zst
+SHA-256: d6b09455f8a6803bbf8b1e6b9c43bc64e0d9b46b6bdfe6903e40450d6e61818a
+Upstream sources and hashes:
+  https://downloads.sourceforge.net/lame/lame-4.0.tar.gz
+    sha256 3df5124d5ad3a98312ffd7ba6a9b36230e4f8a3e66d3ce0f425e336c32d216eb
+  0002-07-field-width-fix.all.patch
+    sha256 d3ba595816761706d1e5dcf432f0b3ad8c9c6b37584032e21bf24c89e4fd0fc8
+  0005-no-gtk.all.patch
+    sha256 55f7fb63fd6a4e738f4d449d212ac928a522135e608c28449b86510fd33c0834
+  0006-dont-use-outdated-symbol-list.patch
+    sha256 723fcb34c969dd5052b44d6586236c262b9340c423ed75b1fc5104fb0e207434
+  0008-skip-termcap.patch
+    sha256 8fddeebd0ccdec62ede2932ce3bbe767af6ed6f06018f7f13113401d4ce06179
+  0010-frontend-utf8-id3v2-setters.patch
+    sha256 2885e151385022ed144bf6ebf25f8af46589c6a2bdb777bb983227eba0ace4c6
+
+### mingw-w64-lcms2-2.20-1
+Binary package: mingw-w64-clang-x86_64-lcms2-2.20-1-any
+Licence: spdx:MIT AND GPL-3.0-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-lcms2-2.20-1.src.tar.zst
+SHA-256: bd64f180388f8389be37b6c1191b8f8d4d624affed963fc453c0fe2a3700d942
+Upstream sources and hashes:
+  https://github.com/mm2/Little-CMS/releases/download/lcms2.20/lcms2-2.20.tar.gz
+    sha256 18ff5504fa9cc8a2b1f3591180d90ead16c8a2ea78e530523b46eab70e1ca6b9
+
+### mingw-w64-libbluray-1.5.0-1
+Binary package: mingw-w64-clang-x86_64-libbluray-1.5.0-1-any
+Licence: spdx:LGPL-2.1-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-libbluray-1.5.0-1.src.tar.zst
+SHA-256: 4dcdf8ceb22b2f249bccd06c7572b3e5edb4e6efd101ab440bf479b40ec60dcc
+Upstream sources and hashes:
+  https://download.videolan.org/pub/videolan/libbluray/1.5.0/libbluray-1.5.0.tar.xz
+    sha256 f676408e91a5d321abf8b8d4dfdae36205c297dab5c54c3ec519639025f474a2
+
+### mingw-w64-libdatrie-0.2.14-1
+Binary package: mingw-w64-clang-x86_64-libdatrie-0.2.14-1-any
+Licence: LGPL
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-libdatrie-0.2.14-1.src.tar.zst
+SHA-256: da58ca439051a8cfb1d7f15cdd82af104e1ea1eeefdb090e608d2305a747df7d
+Upstream sources and hashes:
+  https://linux.thai.net/pub/thailinux/software/libthai/libdatrie-0.2.14.tar.xz
+    sha256 f04095010518635b51c2313efa4f290b7db828d6273e39b2b8858f859dfe81d5
+
+### mingw-w64-libgme-0.6.6-1
+Binary package: mingw-w64-clang-x86_64-libgme-0.6.6-1-any
+Licence: spdx:LGPL-2.1-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-libgme-0.6.6-1.src.tar.zst
+SHA-256: 3e43e6ca9673f210de3d19e6b686ea188985f914456633fd6e6b9b60024d5f90
+Upstream sources and hashes:
+  https://github.com/libgme/game-music-emu/releases/download/0.6.6/libgme-0.6.6-src.tar.gz
+    sha256 e24407e28b0f9cff49fe725c9b5f71c0d6afd85176e907a3413188dc8dc142b7
+  0001-fix-pkgconfig.patch
+    sha256 65784ffefb1e3645573ac5aa547da10fefe29c0a69dad725cef9337cc16d6919
+
+### mingw-w64-libiconv-1.19.1-1
+Binary package: mingw-w64-clang-x86_64-libiconv-1.19.1-1-any
+Licence: spdx:GPL-3.0-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-libiconv-1.19.1-1.src.tar.zst
+SHA-256: ed46bb1b524ad9bd9d843091bf7b18ab23e5cd21fef6de743c8c943bdc11dabe
+Upstream sources and hashes:
+  https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.1.tar.gz
+    sha256 9a06844846d664d7122161700c10a64480d7c7bcead3091925a785b38c91edab
+  0003-add-cp65001-as-utf8-alias.patch
+    sha256 d5a19da369771cc001445588555e57c0cf9c4ae061dd47d2f1643ae64ed99680
+  0002-fix-cr-for-awk-in-configure.all.patch
+    sha256 5125319c3b1751b86baf779b512a4cc88bd7a5cc2fd71c76eb2bf6df7089e675
+  iconv.pc
+    sha256 56e7ec406bf42eb66b1d972f20d229f7a76ba00c38c7b4403bf348875704baae
+
+### mingw-w64-libidn2-2.3.8-5
+Binary package: mingw-w64-clang-x86_64-libidn2-2.3.8-5-any
+Licence: spdx:GPL-2.0-or-later, spdx:LGPL-3.0-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-libidn2-2.3.8-5.src.tar.zst
+SHA-256: 0d8c964fc0a203bd982070c736e0fad9ca53db409c95e215b907f8a384d2e3ec
+Upstream sources and hashes:
+  https://ftp.gnu.org/gnu/libidn/libidn2-2.3.8.tar.gz
+    sha256 f557911bf6171621e1f72ff35f5b1825bb35b52ed45325dcdee931e5d3c0787a
+
+### mingw-w64-libsoxr-0.1.3-6
+Binary package: mingw-w64-clang-x86_64-libsoxr-0.1.3-6-any
+Licence: spdx:LGPL-2.1-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-libsoxr-0.1.3-6.src.tar.zst
+SHA-256: f6808c093eb32c771268933e3f23ab41ba3780a32fa6a07b7f8116e637fd8b69
+Upstream sources and hashes:
+  0001-libsoxr-fix-pkgconfig-file.patch
+    sha256 77c45009fd5b84b56c8b0b5a90dcc6a093d129e571d13afc086c7dfe02c2be96
+  0002-libsoxr-fix-documentation-installation.patch
+    sha256 7c16beb3898279db96b09b365c069071b371a1022f0baf12bb3da9d45d387fdf
+  LICENSE-PFFFT
+    sha256 a9f3d236f3c14a41a1293f176d4c7c46d85404403417fcb8df6d6c9707104e42
+
+### mingw-w64-libssh-0.12.2-2
+Binary package: mingw-w64-clang-x86_64-libssh-0.12.2-2-any
+Licence: spdx:LGPL-2.1-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-libssh-0.12.2-2.src.tar.zst
+SHA-256: e2c0bb2713326729e301333e6203dee061bfae4e36be02e04d774939dcea251a
+Upstream sources and hashes:
+  https://www.libssh.org/files/0.12/libssh-0.12.2.tar.xz
+    sha256 49560f677d96e3706a904ac2de1116e25f3680937d51e5c92198fcba4a1c1e9f
+  002-libssh-fix-pkgconfig.patch
+    sha256 45eb3be0e97f9d50144ac14404545a1a337609b3d650aa3b2c353affefb220cd
+
+### mingw-w64-libtasn1-4.21.0-2
+Binary package: mingw-w64-clang-x86_64-libtasn1-4.21.0-2-any
+Licence: spdx:GPL-3.0-or-later AND LGPL-2.1-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-libtasn1-4.21.0-2.src.tar.zst
+SHA-256: 05f997ad59b7416a575be33e7cd5b1a1d0d46b4cb2872fc1eb4ce5eaf92ec324
+Upstream sources and hashes:
+  https://ftp.gnu.org/gnu/libtasn1/libtasn1-4.21.0.tar.gz
+    sha256 1d8a444a223cc5464240777346e125de51d8e6abf0b8bac742ac84609167dc87
+
+### mingw-w64-libthai-0.1.30-1
+Binary package: mingw-w64-clang-x86_64-libthai-0.1.30-1-any
+Licence: spdx:LGPL-2.1-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-libthai-0.1.30-1.src.tar.zst
+SHA-256: e4f8d840fca132eb47aed311fc2c36dc59604b9ecd0aa310161b9d1e2cee4d03
+Upstream sources and hashes:
+  https://linux.thai.net/pub/thailinux/software/libthai/libthai-0.1.30.tar.xz
+    sha256 ddba8b53dfe584c3253766030218a88825488a51a7deef041d096e715af64bdd
+  relocatable.patch
+    sha256 f258c748e37a11ce20d307a9a27cf68de9543d79b7e60ebd31c7cf4398b5f6d9
+
+### mingw-w64-libtheora-1.2.0-2
+Binary package: mingw-w64-clang-x86_64-libtheora-1.2.0-2-any
+Licence: spdx:BSD-3-Clause
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-libtheora-1.2.0-2.src.tar.zst
+SHA-256: 932ce8332b49f1ba1390db9324258d212004e1bb07b6a4846eeed64157d78b63
+Upstream sources and hashes:
+  https://downloads.xiph.org/releases/theora/libtheora-1.2.0.tar.gz
+    sha256 279327339903b544c28a92aeada7d0dcfd0397b59c2f368cc698ac56f515906e
+  001-example.patch
+    sha256 5627d26c3316fef71bca037e1834bcba063dbf949ea9293820f0e68b13641105
+
+### mingw-w64-libunistring-1.5-1
+Binary package: mingw-w64-clang-x86_64-libunistring-1.5-1-any
+Licence: spdx:LGPL-3.0-or-later OR GPL-3.0-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-libunistring-1.5-1.src.tar.zst
+SHA-256: fb3b29814966cc85ae2e44a4e66f59336d38fa597f3262de960d20e3984756ea
+Upstream sources and hashes:
+  https://ftp.gnu.org/gnu/libunistring/libunistring-1.5.tar.gz
+    sha256 5b0ecd46cbf225375f20ab4056197e66a7ac590e2684c069af407ae3383c9d81
+
+### mingw-w64-libvorbis-1.3.7-3
+Binary package: mingw-w64-clang-x86_64-libvorbis-1.3.7-3-any
+Licence: custom
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-libvorbis-1.3.7-3.src.tar.zst
+SHA-256: 429f3219de93435cbaa7737627b3b548ba8917d09c525f2005b9283ac5b39142
+Upstream sources and hashes:
+  https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.gz
+    sha256 0e982409a9c3fc82ee06e08205b1355e5c6aa4c36bca58146ef399621b0ce5ab
+
+### mingw-w64-libvpx-1.17.0-1
+Binary package: mingw-w64-clang-x86_64-libvpx-1.17.0-1-any
+Licence: spdx:BSD-3-Clause
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-libvpx-1.17.0-1.src.tar.zst
+SHA-256: 7b322fffe50501d26bbbb489135e5001f6096da2529ad992c712c00c94bb38dd
+Upstream sources and hashes:
+  https://github.com/webmproject/libvpx/archive/v1.17.0/libvpx-1.17.0.tar.gz
+    sha256 1020f184046187baa2985dbde38e0691f49c44088bca7a1842b0236c6081dc0a
+  0001-enable-shared-on.mingw.patch
+    sha256 f37a24525725cad215d73c538c0b06343b043f2b07553e7dc25835bd68af0695
+
+### mingw-w64-mpg123-1.33.7-2
+Binary package: mingw-w64-clang-x86_64-mpg123-1.33.7-2-any
+Licence: spdx:LGPL-2.1-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-mpg123-1.33.7-2.src.tar.zst
+SHA-256: faf63de4a196fdeafbbdb3f8b087c124206d55a997bc95c97f65ed6871f66d4e
+Upstream sources and hashes:
+  https://sourceforge.net/projects/mpg123/files/mpg123/1.33.7/mpg123-1.33.7.tar.bz2
+    sha256 31d0e35a4ca567ec9b5ebda6c3062bb4435d6d3eacd6ef0d95cadd7854dc03ee
+
+### mingw-w64-nettle-4.0-1
+Binary package: mingw-w64-clang-x86_64-nettle-4.0-1-any
+Licence: spdx:GPL-2.0-or-later, spdx:LGPL-3.0-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-nettle-4.0-1.src.tar.zst
+SHA-256: 453187e86139bce3c5b94542cc709ead7f523f0fc33ce4cc2b8fe9d5a9719cdd
+Upstream sources and hashes:
+  https://ftp.gnu.org/gnu/nettle/nettle-4.0.tar.gz
+    sha256 3addbc00da01846b232fb3bc453538ea5468da43033f21bb345cb1e9073f5094
+
+### mingw-w64-opencore-amr-0.1.6-1
+Binary package: mingw-w64-clang-x86_64-opencore-amr-0.1.6-1-any
+Licence: Apache
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-opencore-amr-0.1.6-1.src.tar.zst
+SHA-256: 359bb4bcea1f8f49f875898887c25ab5c3c95af5b34afeca00fffd7256e5bccb
+Upstream sources and hashes:
+  https://downloads.sourceforge.net/opencore-amr/opencore-amr-0.1.6.tar.gz
+    sha256 483eb4061088e2b34b358e47540b5d495a96cd468e361050fae615b1809dc4a1
+
+### mingw-w64-p11-kit-0.26.6-1
+Binary package: mingw-w64-clang-x86_64-p11-kit-0.26.6-1-any
+Licence: spdx:BSD-3-Clause
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-p11-kit-0.26.6-1.src.tar.zst
+SHA-256: 88422fd04de790924798e82133e56dc6731b29d785f4e694b7a086d50f7c6ae2
+Upstream sources and hashes:
+  https://github.com/p11-glue/p11-kit/releases/download/0.26.6/p11-kit-0.26.6.tar.xz
+    sha256 5fda95dc89964af32dbd8e01b139c166717cf96c4fee3d601bcd60bdb23d23c6
+  0002-fix-includes.patch
+    sha256 aa92f986d3f7dfc119e86f9a8f3987e6ac2562149921820eadbe09218c4df99c
+  0004-fix-abspath-check.all.patch
+    sha256 ea4593324db6d2d193733561f0352c6d679d1fb00aed0a2bae0d28aecbe92721
+  pathtools.c
+    sha256 ebf471173f5ee9c4416c10a78760cea8afaf1a4a6e653977321e8547ce7bf3c0
+  pathtools.h
+    sha256 1585ef1b61cf53a2ca27049c11d49e0834683dfda798f03547761375df482a90
+  0006-p11-kit-relocation.patch
+    sha256 59f320862821ac83aab707cc99e064e934d94c9791fc0fea87648aec93ec3721
+  0007-mmap-CreateFile-with-FILE_SHARE_READ.patch
+    sha256 2b0fc5c54776aca54e306315338323075e7412d8d800f490a31870008c34f8d1
+  0011-p11-kit-spawn-external.patch
+    sha256 3c4821c36f76fd45c0d1ec83474773e45ccefde4ac92ca88b8493425f7553cb9
+  0012-no-version-script.patch
+    sha256 15a2729f39e260f7fe8d55a91a399f2512854da626a69bc215470f902fc178cd
+  0013-fix-reallocarray-decl.patch
+    sha256 83ecf11aaf9a1c6f617790048e80febd7320edae6ba203958349264170956911
+
+### mingw-w64-pango-1.58.2-1
+Binary package: mingw-w64-clang-x86_64-pango-1.58.2-1-any
+Licence: spdx:LGPL-2.1
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-pango-1.58.2-1.src.tar.zst
+SHA-256: df981b2c47d9344f3a4869645a8f2392916dac3e470634778453410ec813e390
+Upstream sources and hashes:
+  https://download.gnome.org/sources/pango/1.58/pango-1.58.2.tar.xz
+    sha256 342385b6ca3b7c73455d7c80a13b7dbe4489e00bc3bd4c5bd6ed4dce421e374a
+
+### mingw-w64-rtmpdump-2.6-2
+Binary package: mingw-w64-clang-x86_64-rtmpdump-2.6-2-any
+Licence: spdx:GPL-2.0-or-later, spdx:LGPL-2.1-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-rtmpdump-2.6-2.src.tar.zst
+SHA-256: 1f2b4eb1886b9934e60728cbe4b60fffa5a316b339e8ccae4b1eef9180d32cb5
+Upstream sources and hashes:
+  rtmpdump::git+https://git.ffmpeg.org/rtmpdump#tag=v2.6
+    sha256 0cba5d49d41b5e35a34ea8230124ed853eeeac19091d17a4188a47c31a17d352
+  0001-mingw.mingw.patch
+    sha256 cfd82cad49aa6e84f5316befce5d223d1861b6997bfbf7d655503b71878f5423
+  0002-no-fPIC.mingw.patch
+    sha256 7c6f0360249996fa6b994bef025b742cdf7748a255f19d8cc46c50bbe4ff99c9
+  0003-better-w32-threading.all.patch
+    sha256 0a2f24ded2c025d324189a8246162f8f906afd0c1650ed31b6e748874ea31ea1
+  0004-gnu_printf.all.patch
+    sha256 eb6af4f8a570ff8274c0c412901e719cd0ef14badcc88358d7c36cb3ff29df17
+  0005-fix-unused-var-warning.all.patch
+    sha256 4afc6626fa29398a086a9385f251db9c2e5a885cf08b43c7aa88c16a91d72278
+  0006-deprecated-gnutls-type.all.patch
+    sha256 717b514c7686a39262edbb84791145cb805261f02a76b71f558db4ca4d9d3c24
+  0007-cast-appropriately-for-nettle.all.patch
+    sha256 c12973df7e9f01020f31acef6778884b02a6d6bdd6310d2d5396b4dcefdbf907
+  0009-correct-cast.all.patch
+    sha256 c3ac95d2b39fed97587f0cf379abea50d43708ab5bd5e49f43d618ae383fa108
+  0012-no-sbin.patch
+    sha256 4ba58ee78346e5e472671006adb91e581177c706b01d71f8e6cbd3aa4e776e2b
+  0013-no-extra-dll.patch
+    sha256 a663ed0927d9e1b0487f4a61cf0d5833344dde80741e95b102f8e78495768c89
+  0014-nettle-4.patch
+    sha256 d91be37b35368db605b25cdc51f3f0c467e3bf6ea68348f7f780e70fb821f361
+
+### mingw-w64-x264-0.165.r3222.b35605a-3
+Binary package: mingw-w64-clang-x86_64-libx264-0.165.r3222.b35605a-3-any
+Licence: custom
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-x264-0.165.r3222.b35605a-3.src.tar.zst
+SHA-256: 6a4d3620201074edec84681aeb25ffa1eceaa9451f7347ca1448f532634eed55
+Upstream sources and hashes:
+  x264::git+https://code.videolan.org/videolan/x264.git#commit=b35605ace3ddf7c1a5d67a2eb553f034aef41d55
+    sha256 e92edc35efe3f8c3effb0c04854de0f8428cc09a218b2062ec3fe44f8ad2aa4e
+  0001-beautify-pc.all.patch
+    sha256 8e92f4d6c1924664e7c9f5b797070a35f8eabbfce431f996167fe426fc833dda
+  0002-install-avisynth_c.h.mingw.patch
+    sha256 611d427742347e0dfbcea8d45c8c9b0fd15e29ab0b22207000f8bf5f3ba1a3a9
+  0003-pkgconfig-add-Cflags-private.patch
+    sha256 0cbf016c01291f1b8b97ffabdf7e52a8a8593ddf8d88c782245b60462a18bd60
+
+### mingw-w64-x265-4.3-1
+Binary package: mingw-w64-clang-x86_64-x265-4.3-1-any
+Licence: GPL
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-x265-4.3-1.src.tar.zst
+SHA-256: f2f94e2dd88cd9ce917bd68eb6cb3f41e15d63d56efbfa386416800efa3eae10
+Upstream sources and hashes:
+  x265-4.3.tar.gz::https://github.com/Multicorewareinc/x265/releases/download/4.3/x265_4.3.tar.gz
+    sha256 83c53e4c8bbb8f1e33ed59e10a7d621d1d7801ca853910c3eb41f038b8ffb121
+  0001-missing-include.patch
+    sha256 20e240c5365665e254b6030a458376fac16c1797903d607cae5863b280859a8f
+
+### mingw-w64-xvidcore-1.3.7-5
+Binary package: mingw-w64-clang-x86_64-xvidcore-1.3.7-5-any
+Licence: GPL
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-xvidcore-1.3.7-5.src.tar.zst
+SHA-256: 400fb6859dcfbfa3f416098a3ff0cde2ca89daaae587b59dc34d150175d4841a
+Upstream sources and hashes:
+  https://downloads.xvid.com/downloads/xvidcore-1.3.7.tar.bz2
+    sha256 aeeaae952d4db395249839a3bd03841d6844843f5a4f84c271ff88f7aa1acff7
+  0001-remove-dll-option-clang.patch
+    sha256 e100d96f183bf0e7334ab6ae12ded47a72157fc3976c10db32377ab8cda22715
+
+### mingw-w64-xz-5.8.4-1
+Binary package: mingw-w64-clang-x86_64-xz-5.8.4-1-any
+Licence: spdx:0BSD AND LGPL-2.1-or-later AND GPL-2.0-or-later
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-xz-5.8.4-1.src.tar.zst
+SHA-256: b8acbc56b2bfe08df7bffff423f3bf07ee85dbec4e07416017ab04c8afb9d13e
+Upstream sources and hashes:
+  https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.xz
+    sha256 4ce24038fd4221e0d13bc1a2de7a4db56e90b92b3bf75321f6c14be73f65de4b
+
+### mingw-w64-zvbi-0.2.46-1
+Binary package: mingw-w64-clang-x86_64-zvbi-0.2.46-1-any
+Licence: spdx:GPL-2.0-or-later AND BSD-2-Clause AND LGPL-2.1-or-later AND MIT
+MSYS2 source package: https://repo.msys2.org/mingw/sources/mingw-w64-zvbi-0.2.46-1.src.tar.zst
+SHA-256: 31eb2f5c92d50ef03e47dc96d9cf29b46089a3b86edbbcaf91097e44887cc937
+Upstream sources and hashes:
+  git+https://github.com/zapping-vbi/zvbi.git#tag=v0.2.46
+    sha256 6bfa25de6d2aa560dd52cb48ee0a12562597e441e4de33752016a6852c9a8601
+  0001-zvbi-no-undefined.patch
+    sha256 c29b9fb68e48dee88b6a881478a51ce6b7277f5b3c2fedbfab71cd0270c66e47
+
+Python and its OpenSSL
+----------------------
+Python 3.12.10 embeddable (PSF-2.0):
+  https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip
+  sha256 4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3
+Pillow 13.0.0 wheel (MIT-CMU):
+  https://files.pythonhosted.org/packages/ff/cd/73a79ecdc822076002eb24b5e1e4a530b0bb5310fcb6d239abbec877110b/pillow-13.0.0-cp312-cp312-win_amd64.whl
+  sha256 ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b
+iced-x86 1.21.0 wheel (MIT):
+  https://files.pythonhosted.org/packages/04/9e/ab21c70472b605bbcaca5a181cfda56b0750b061f4a946192888142ec37c/iced_x86-1.21.0-cp38-abi3-win_amd64.whl
+  sha256 04e04a8cc49ca7d89448fb78e3bab4ae364cf1fc888c996540a791c9999077c1
+OpenSSL 3.0.16 (Apache-2.0), shipped inside python\libssl-3.dll and python\libcrypto-3.dll:
+  https://www.openssl.org/source/openssl-3.0.16.tar.gz
+  sha256 57e03c50feab5d31b152af2b764f10379aecd8ee92f16c985983ce4a99f7ef86
+  Licence text: LICENSES/python-openssl/LICENSE.txt
+
+Other bundled MSYS2 packages (MIT/BSD/zlib/Apache/ISC-style licences) carry their licence
+texts under LICENSES/msys2/. Their exact source packages follow the same URL pattern:
+  https://repo.msys2.org/mingw/sources/mingw-w64-<name>-<version>.src.tar.zst
+and are available on the same written-offer terms on request.

@@ -1,0 +1,267 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Robot vs exMBO",
+  "repo": "example/Robot-vs-exMBO",
+  "game": {
+    "kind": "folder",
+    "label": "Your Mobile Suit Gundam Extreme VS. Maxi Boost ON dump from a PS4 you own: the folder with eboot.bin (CUSA18683 or CUSA18758).",
+    "check": {
+      "file": "eboot.bin",
+      "ids": [
+        "CUSA18683",
+        "CUSA18758"
+      ]
+    },
+    "update": {
+      "into": "update",
+      "label": "Your 1.15 update dump (CUSA18683-UPDATE or CUSA18758-UPDATE), if the update is dumped apart from the game.",
+      "accepts": "folder",
+      "optional": true
+    }
+  },
+  "start": {
+    "program": [
+      "exMBO-Launcher.exe",
+      "Robot-vs-exMBO.exe",
+      "SanctuaryPort.exe",
+      "Robot-vs-exMBO-linux-x86_64.AppImage"
+    ],
+    "args": [
+      "--play",
+      "--game",
+      "{game}",
+      "--update",
+      "{install}/update"
+    ]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{install}/exmbo.ini",
+          "if": "{install}/exMBO-Launcher.exe"
+        },
+        {
+          "path": "{install}/exmbo.ini",
+          "if": "{install}/Robot-vs-exMBO.exe"
+        },
+        {
+          "path": "{install}/sanctuary.ini",
+          "if": "{install}/SanctuaryPort.exe"
+        },
+        {
+          "path": "{local}/exmbo/exmbo.ini"
+        }
+      ]
+    }
+  ],
+  "saves": [
+    "{install}/user/savedata",
+    "{local}/exmbo/user/savedata"
+  ],
+  "folders": {
+    "saves": [
+      {
+        "path": "{install}/user/savedata",
+        "if": "{install}/exMBO-Launcher.exe"
+      },
+      {
+        "path": "{install}/user/savedata",
+        "if": "{install}/Robot-vs-exMBO.exe"
+      },
+      {
+        "path": "{install}/user/savedata",
+        "if": "{install}/SanctuaryPort.exe"
+      },
+      {
+        "path": "{local}/exmbo/user/savedata"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{install}/user",
+        "if": "{install}/exMBO-Launcher.exe"
+      },
+      {
+        "path": "{install}/user",
+        "if": "{install}/Robot-vs-exMBO.exe"
+      },
+      {
+        "path": "{install}/user",
+        "if": "{install}/SanctuaryPort.exe"
+      },
+      {
+        "path": "{local}/exmbo/user"
+      }
+    ]
+  },
+  "settings": [
+    {
+      "id": "display_mode",
+      "label": "Window mode",
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "display_mode": "windowed"
+          }
+        },
+        {
+          "label": "Borderless",
+          "set": {
+            "display_mode": "borderless"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "display_mode": "fullscreen"
+          }
+        }
+      ],
+      "defaults": {
+        "display_mode": "borderless"
+      }
+    },
+    {
+      "id": "render_resolution",
+      "label": "Render resolution",
+      "help": "What the 3D scene draws at. Native is the PS4's own 1080p; the game scales it to its 1080p picture.",
+      "choices": [
+        {
+          "label": "Native (1080p)",
+          "set": {
+            "render_resolution": "native"
+          }
+        },
+        {
+          "label": "720p",
+          "set": {
+            "render_resolution": "720p"
+          }
+        },
+        {
+          "label": "900p",
+          "set": {
+            "render_resolution": "900p"
+          }
+        },
+        {
+          "label": "1440p",
+          "set": {
+            "render_resolution": "1440p"
+          }
+        },
+        {
+          "label": "1800p",
+          "set": {
+            "render_resolution": "1800p"
+          }
+        }
+      ],
+      "defaults": {
+        "render_resolution": "native"
+      }
+    },
+    {
+      "id": "upscaler",
+      "label": "Upscaling",
+      "help": "FSR 3.1 works on any GPU and fits MBON's 1080p picture to a larger window.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "upscaler": "off"
+          }
+        },
+        {
+          "label": "FSR 3.1",
+          "set": {
+            "upscaler": "fsr3"
+          }
+        }
+      ],
+      "defaults": {
+        "upscaler": "off"
+      }
+    },
+    {
+      "id": "anti_aliasing",
+      "label": "Anti-aliasing",
+      "choices": [
+        {
+          "label": "Automatic",
+          "set": {
+            "no_msaa": ""
+          }
+        },
+        {
+          "label": "Off (fixes black lines)",
+          "set": {
+            "no_msaa": "1"
+          }
+        },
+        {
+          "label": "On (experimental on AMD and Intel)",
+          "set": {
+            "no_msaa": "0"
+          }
+        }
+      ],
+      "defaults": {
+        "no_msaa": ""
+      }
+    },
+    {
+      "id": "vsync",
+      "label": "V-Sync",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "vertical_sync": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "vertical_sync": "0"
+          }
+        }
+      ],
+      "defaults": {
+        "vertical_sync": "0"
+      }
+    },
+    {
+      "id": "fps_limit",
+      "label": "Frame rate limit",
+      "choices": [
+        {
+          "label": "30",
+          "set": {
+            "fps_limit": "30"
+          }
+        },
+        {
+          "label": "60",
+          "set": {
+            "fps_limit": "60"
+          }
+        },
+        {
+          "label": "Unlimited",
+          "set": {
+            "fps_limit": "0"
+          }
+        }
+      ],
+      "defaults": {
+        "fps_limit": "0"
+      }
+    }
+  ]
+}

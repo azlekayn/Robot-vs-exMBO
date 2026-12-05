@@ -1,0 +1,14 @@
+data/maxiboost_env.json — attribution and licence
+=================================================
+
+This file is vendored, unmodified, from MaxiboostPort:
+  https://github.com/johnnygentoo/MaxiboostPort
+
+It is the title-service `sys/get_env` reply used by MaxiboostPort for the same game version.
+Copyright (C) the MaxiboostPort contributors.
+Licence: GNU General Public License, version 2 (GPL-2.0), the same licence as this repository.
+The full licence text is in the repository's `LICENSE` file. The corresponding source for this
+file is the MaxiboostPort repository above (path `data/maxiboost_env.json` in that project).
+
+This is third-party configuration metadata, not a game asset: it is not extracted from a PKG,
+dump, trophy file or any other game data. The port reads it at runtime; it does not modify it.

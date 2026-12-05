@@ -1,0 +1,50 @@
+gvnet-server-windows — third-party notices
+==========================================
+
+This file lists the third-party components linked into the two Windows
+executables and the licences that apply. The full licence texts are in the
+LICENSES/ directory. The two executables are:
+
+  gvnet-server.exe          the matching server
+  gvnet-platform-test.exe   a focused socket/file adapter test
+
+gvnet-server (this project)
+  Licence: GPL-2.0-or-later. See the top-level LICENSE and
+  LICENSES/GPL-2.0-or-later.txt.
+  Source: gpu/bbnet/server and tools/gvnet-server in the Robot-vs-exMBO tree.
+
+Protocol Buffers (protobuf) 6.33.5
+  Licence: BSD-3-Clause (Copyright 2008 Google Inc.)
+  Text: LICENSES/protobuf-6.33.5-LICENSE.txt
+  Statically linked as libprotobuf-lite; the schema uses
+  optimize_for = LITE_RUNTIME.
+  Source: https://github.com/protocolbuffers/protobuf/releases/download/v33.5/protobuf-33.5.tar.gz
+  SHA256: c6c7c27fadc19d40ab2eaa23ff35debfe01f6494a8345559b9bb285ce4144dd1
+
+Abseil C++ 20250512.1
+  Licence: Apache License 2.0
+  Text: LICENSES/abseil-cpp-20250512.1-LICENSE.txt
+  Statically linked.
+  Source: https://github.com/abseil/abseil-cpp/archive/refs/tags/20250512.1.tar.gz
+  SHA256: 9b7a064305e9fd94d124ffa6cc358592eb42b5da588fb4e07d09254aa40086db
+
+utf8_range / utf8_validity (bundled with protobuf 33.5)
+  Licence: MIT (Copyright (c) 2019 Yibo Cai; Copyright 2022 Google LLC)
+  Text: LICENSES/utf8_range-LICENSE.txt
+  Statically linked as libutf8_validity.
+
+LLVM / clang / lld 23.1.6
+  Licence: Apache License 2.0 with LLVM Exceptions
+  Texts: LICENSES/Apache-2.0.txt and LICENSES/LLVM-23.1.6-copyright.txt
+  Used as the build compiler and linker. No LLVM code is intentionally
+  embedded in the executables; this is toolchain licence metadata.
+
+Microsoft Visual C++ runtime (static) and Windows SDK 10.0.26100
+  Licence: Microsoft Visual Studio licence terms (Distributable Code).
+  Notice: LICENSES/Microsoft-VC-Runtime-NOTICE.txt
+  The executables statically link libcmt, libvcruntime and libucrt from the
+  MSVC CRT, and use Windows SDK import libraries. Windows system DLLs are not
+  redistributed. No Microsoft source code is included.
+
+Build-only tools not distributed with this package: CMake 3.25.1 and
+Ninja 1.11.1.

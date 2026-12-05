@@ -1,0 +1,30 @@
+1 ICON "../../launcher/robot-vs-exmbo.ico"
+
+1 VERSIONINFO
+ FILEVERSION 0,7,3,0
+ PRODUCTVERSION 0,7,3,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Robot vs exMBO contributors"
+            VALUE "FileDescription", "Robot vs exMBO GPU capabilities"
+            VALUE "FileVersion", "0.7.3"
+            VALUE "InternalName", "exmbo-gpu-capabilities"
+            VALUE "LegalCopyright", "GPL-2.0-or-later"
+            VALUE "OriginalFilename", "exmbo-gpu-capabilities.exe"
+            VALUE "ProductName", "Robot vs exMBO"
+            VALUE "ProductVersion", "0.7.3"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

@@ -1,0 +1,113 @@
+#!/bin/sh
+# mbserver: start and stop MAXIBOOST ON's matching server (gvnet-server) by hand, like GODZILLA's
+# gzserver. Players join at <this PC>:31333. LAN discovery is opt-in (MBNET_ANNOUNCE=1), matching
+# gvnet-server's documented default; without it, join by address or room code.
+#
+#   mbserver [start|stop|restart|toggle|status|log [lines]|follow]
+#
+# The binary is ~/mbnet-server/mbnet-server; tools/gvnet-server/build.sh builds it as
+# tools/gvnet-server/out/gvnet-server, copy it under that other name:
+#
+#   install -D -m 755 tools/gvnet-server/out/gvnet-server ~/mbnet-server/mbnet-server
+#
+# MBNET_PORT (TCP, default 31333; UDP is the next port), MBNET_STATUS_PORT (default 31336),
+# MBNET_NAME (default host name), MBNET_ANNOUNCE=1 (LAN discovery; off by default) and MBNET_ARGS
+# (extra server arguments, e.g. "--public-url games.example.com") change the command.
+# For a server behind a proxy/source-NAT (or a published port), set
+# MBNET_ALL_PEERS_INTERNET=1 and register a code at startup with MBNET_ROOM_CODES_FILE
+# (0600, preferred) or MBNET_GENERATE_ROOM_CODE=1 plus MBNET_ROOM_CODE_OUT (the code is written
+# to that new 0600 file; mbnet.log only records the path, never the code). MBNET_ROOM_CODE also
+# works but appears in ps. MBNET_PASSWORD and MBNET_STATUS_TOKEN are exported as
+# GVNET_PASSWORD/GVNET_STATUS_TOKEN, so they never appear in ps or the journal. Output goes to
+# ~/mbnet-server/mbnet.log.
+#
+# The other name keeps servers apart: a GUNDAM VERSUS port's gvserver finds and stops its server by
+# the process name gvnet-server, so under that name it would also stop this one. Only the server
+# started from ~/mbnet-server is seen or stopped here.
+dir=${MBSERVER_DIR:-$HOME/mbnet-server}
+bin=$dir/mbnet-server
+port=${MBNET_PORT:-31333}
+status_port=${MBNET_STATUS_PORT:-31336}
+log=$dir/mbnet.log
+name=${MBNET_NAME:-$(hostname 2>/dev/null || echo 'MBO host')}
+
+pids() {
+    exe=$(readlink -f "$bin" 2>/dev/null)
+    for pid in $(pgrep -x mbnet-server); do
+        [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$exe" ] && echo "$pid"
+    done
+}
+running() { [ -n "$(pids)" ]; }
+
+lan_ip() {
+    ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p'
+}
+
+case ${1:-status} in
+toggle)
+    if running; then "$0" stop; else "$0" start; fi ;;
+start)
+    if running; then echo "mbserver: already running (pid $(pids))"; exit 0; fi
+    if [ ! -x "$bin" ]; then echo "mbserver: no $bin (tools/gvnet-server/build.sh, then install it there)" >&2; exit 1; fi
+    mkdir -p "$dir"
+    # Server logs contain NPIDs and peer addresses: create/keep them owner-only.
+    [ -e "$log" ] || (umask 077; : > "$log")
+    chmod 600 "$log" 2>/dev/null || true
+    # Secrets go through the environment, not argv (ps and journalctl show command lines):
+    # MBNET_PASSWORD -> GVNET_PASSWORD, MBNET_STATUS_TOKEN -> GVNET_STATUS_TOKEN.
+    if [ -n "${MBNET_PASSWORD:-}" ]; then GVNET_PASSWORD=$MBNET_PASSWORD; export GVNET_PASSWORD; fi
+    if [ -n "${MBNET_STATUS_TOKEN:-}" ]; then
+        GVNET_STATUS_TOKEN=$MBNET_STATUS_TOKEN
+        export GVNET_STATUS_TOKEN
+    fi
+    # Detached from this shell: it keeps running after you log out of ssh.
+    # --status-trust-loopback lets the local `mbserver status` curl get detail; the status port is
+    # loopback-only. If MBNET_STATUS_TOKEN is set it is enforced as well (and the curl sends it).
+    announce=
+    [ "${MBNET_ANNOUNCE:-0}" = 1 ] && announce=--announce
+    all_internet=
+    [ "${MBNET_ALL_PEERS_INTERNET:-0}" = 1 ] && all_internet=--all-peers-internet
+    room=
+    [ -n "${MBNET_ROOM_CODES_FILE:-}" ] && room="$room --room-codes-file $MBNET_ROOM_CODES_FILE"
+    [ -n "${MBNET_ROOM_CODE:-}" ] && room="$room --room-code $MBNET_ROOM_CODE"
+    [ "${MBNET_GENERATE_ROOM_CODE:-0}" = 1 ] && room="$room --generate-room-code"
+    [ -n "${MBNET_ROOM_CODE_OUT:-}" ] && room="$room --room-code-out $MBNET_ROOM_CODE_OUT"
+    cd "$dir" && setsid nohup ./mbnet-server --bind 0.0.0.0 --port "$port" --name "$name" \
+        --status-port "$status_port" --status-bind 127.0.0.1 --status-trust-loopback \
+        $all_internet $room $announce ${MBNET_ARGS:-} >> "$log" 2>&1 < /dev/null &
+    sleep 1
+    if running; then
+        ip=$(lan_ip)
+        echo "mbserver: started (pid $(pids)), players join at ${ip:-<this PC>}:$port"
+        echo "  status: http://127.0.0.1:$status_port/status"
+    else
+        echo "mbserver: did not start, see: mbserver log" >&2
+        exit 1
+    fi ;;
+stop)
+    if running; then kill $(pids); sleep 1; echo "mbserver: stopped"; else echo "mbserver: not running"; fi ;;
+restart)
+    "$0" stop; "$0" start ;;
+status)
+    if running; then
+        echo "mbserver: running (pid $(pids)) on port $port"
+        echo "  signed in: $(ss -tn state established "( sport = :$port )" 2>/dev/null | tail -n +2 | wc -l)"
+        if command -v curl >/dev/null 2>&1; then
+            if [ -n "${MBNET_STATUS_TOKEN:-}" ]; then
+                curl -fsS -H "Authorization: Bearer $MBNET_STATUS_TOKEN" \
+                    "http://127.0.0.1:$status_port/status" 2>/dev/null | head -c 400 && echo
+            else
+                curl -fsS "http://127.0.0.1:$status_port/status" 2>/dev/null | head -c 400 && echo
+            fi
+        fi
+    else
+        echo "mbserver: stopped"
+    fi ;;
+log)
+    tail -n "${2:-40}" "$log" ;;
+follow)
+    tail -f "$log" ;;
+*)
+    echo "usage: mbserver [start|stop|restart|toggle|status|log [lines]|follow]" >&2
+    exit 2 ;;
+esac

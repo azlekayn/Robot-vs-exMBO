@@ -1,0 +1,14 @@
+# The Rust port of the runtime Python (`run.py` + `scripts/`). Nothing here is built into the
+# shipped launcher yet: `launcher-rust` stays its own workspace so its packaging and `Cargo.lock`
+# are untouched until phase 6 links the runner in.
+#
+# Build/test with the pinned Debian bookworm Rust image, from this folder:
+#   cargo test --manifest-path crates/port-run/Cargo.toml
+[workspace]
+resolver = "2"
+members = ["crates/port-core", "crates/port-run"]
+exclude = ["launcher-rust"]
+
+[profile.dev]
+# Keep the paths of a failing equivalence case readable.
+debug = "line-tables-only"

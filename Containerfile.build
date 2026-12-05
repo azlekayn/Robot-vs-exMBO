@@ -1,0 +1,17 @@
+# Build toolchain for SanctuaryPort, matched to this host's Fedora release (FEDORA, from
+# build-container.sh) so the binary links against the host's runtime libraries.
+# Nothing is installed on the host.
+# Zycore/Zydis and Vulkan-Headers are installed by container-build-inner.sh: Fedora's
+# Zydis has no CMake package (and ships a different major) and its Vulkan headers are
+# older than the 1.4 extensions the renderer uses.
+ARG FEDORA=44
+FROM registry.fedoraproject.org/fedora:${FEDORA}
+
+RUN dnf -y -q install \
+      gcc gcc-c++ cmake ninja-build pkgconf-pkg-config make git \
+      vulkan-loader-devel SDL3-devel fmt-devel boost-devel robin-map-devel \
+      xxhash-devel ffmpeg-free-devel glslang python3 \
+      protobuf-devel protobuf-compiler json-devel miniupnpc-devel openssl-devel zlib-ng-compat-devel \
+ && dnf -y -q clean all
+
+WORKDIR /src

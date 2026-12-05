@@ -1,0 +1,53 @@
+name: Game won't launch / crashes on startup
+description: Black screen, instant close, "prepare failed", param.sfo errors, etc.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Most launch failures come from an incomplete or misplaced game dump (missing `param.sfo`,
+        wrong update version, wrong folder selected). Check the README's setup section before
+        filing, it covers the folder layout the launcher expects.
+
+        **Never attach game files** (eboot.bin, PKGs, sce_module...) or links to them: issues with
+        game files are deleted. The log and screenshots are enough.
+
+  - type: input
+    id: version
+    attributes:
+      label: Port version
+      placeholder: v0.7.3
+    validations:
+      required: true
+
+  - type: input
+    id: game_version
+    attributes:
+      label: Game build / update version
+      description: e.g. CUSA18758 (US) or CUSA18683 (EU), base 1.00 + update 1.15
+    validations:
+      required: true
+
+  - type: textarea
+    id: folder
+    attributes:
+      label: Selected game folder
+      description: Screenshot of the folder you pointed the launcher at, showing eboot.bin, sce_sys and sce_module.
+    validations:
+      required: true
+
+  - type: textarea
+    id: error
+    attributes:
+      label: Exact error message
+      description: Copy the full text shown by the launcher or the game window, don't paraphrase it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: user/last_run.log
+      description: Attach the file from the port's folder.
+    validations:
+      required: true

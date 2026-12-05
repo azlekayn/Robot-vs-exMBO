@@ -1,0 +1,99 @@
+name: Online match report
+description: Played online with invite codes? Tell us how the connection felt and attach the logs
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **The zip has private details removed automatically, but please look it over before posting. It never contains your button presses.**
+
+  - type: dropdown
+    id: host_platform
+    attributes:
+      label: Host platform
+      options:
+        - Windows
+        - Linux
+        - Steam Deck
+    validations:
+      required: true
+
+  - type: dropdown
+    id: join_platform
+    attributes:
+      label: Joiner platform
+      options:
+        - Windows
+        - Linux
+        - Steam Deck
+    validations:
+      required: true
+
+  - type: dropdown
+    id: host_connection
+    attributes:
+      label: Host connection
+      options:
+        - Wired
+        - Wi-Fi
+        - Mobile hotspot
+    validations:
+      required: true
+
+  - type: dropdown
+    id: join_connection
+    attributes:
+      label: Joiner connection
+      options:
+        - Wired
+        - Wi-Fi
+        - Mobile hotspot
+    validations:
+      required: true
+
+  - type: input
+    id: locations
+    attributes:
+      label: Roughly where each player is
+      description: Country or region only. Optional.
+      placeholder: "Host: Germany; joiner: France"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: host
+    attributes:
+      label: Who hosted?
+      options:
+        - I hosted
+        - The other player hosted
+    validations:
+      required: true
+
+  - type: dropdown
+    id: feel
+    attributes:
+      label: How did it feel?
+      options:
+        - Smooth
+        - Some lag
+        - Bad
+        - Disconnected
+    validations:
+      required: true
+
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened?
+      description: What you saw, when it started, and anything you tried.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: logs
+    attributes:
+      label: Logs
+      options:
+        - label: "Attach the zip from Advanced → Collect logs (both players if you can)."
+          required: true

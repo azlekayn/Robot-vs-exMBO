@@ -1,0 +1,36 @@
+{
+  "step": "prepare",
+  "fixture": "cusa18758",
+  "note": "boot.bin = G3PROBE2 + imports + relocations + image",
+  "outputs": {
+    "0": {
+      "kind": "dir",
+      "mode": 493,
+      "size": 0
+    },
+    "0/analysis.json": {
+      "kind": "file",
+      "mode": 420,
+      "size": 31192,
+      "sha256": "6214d002d693a092786f0d7c4182f51e48ff73664268db2a52c0e905b50c7caa"
+    },
+    "0/boot.bin": {
+      "kind": "file",
+      "mode": 420,
+      "size": 51765212,
+      "sha256": "9fde724decc6362a05ce68344d3a9cf039be927da3d0e93ab5d311ff053fb38b"
+    },
+    "0/eboot.elf": {
+      "kind": "file",
+      "mode": 420,
+      "size": 28840348,
+      "sha256": "8ef63e3b5f533bc274b9b174052f1191a1cddfc5122b2c1eb2ff457adb344227"
+    },
+    "0/entry.bin": {
+      "kind": "file",
+      "mode": 420,
+      "size": 1024,
+      "sha256": "b368ddffcef29c1121f70fd4325f2c9e77ee45275beab0d395cf688b76ee4fdf"
+    }
+  }
+}

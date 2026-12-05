@@ -1,0 +1,26 @@
+# Build output, run data and game dumps never belong in the repository
+/out/
+/out-test/
+/user/
+/plugin-data/
+/trophies/
+/settings.json
+/launcher_gpu.txt
+/pgo/*.gcda
+*.log
+*.o
+*.a
+*.AppImage
+__pycache__/
+.pkg_extracted
+/dist/
+# Cargo's build tree, except the launcher binary the Deck package and run.sh install next to the
+# probe. Git cannot re-include a file below an ignored directory, hence the step-wise patterns.
+/tools/gvnet-server/out/
+/tools/gvnet-server/windows/build/
+/plugins/*.so
+.agent-work/
+/.build/
+/launcher-rust/target/
+# The Rust-port workspace's build tree (crates/port-core + crates/port-run).
+/target/

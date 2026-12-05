@@ -1,0 +1,53 @@
+# gvnet-server alone: MAXIBOOST ON's matching server for a headless host, with no game, GPU, X11,
+# Vulkan, launcher or Rust toolchain. Build and run:
+#
+#   podman build -f Containerfile.server -t gvnet-server .
+#   # (podman's default OCI image format ignores HEALTHCHECK; add --format docker to keep it)
+#
+#   # Containers are codes-only: every peer is INTERNET. Generate a code into a mounted
+#   # directory and read it from that file (the log records only the path).
+#   podman run -d --name gvnet-server -p 31333:31333/tcp -p 31334:31334/udp \
+#     -v "$PWD/gvnet-data:/data:Z" \
+#     gvnet-server --all-peers-internet --generate-room-code --room-code-out /data/room-code
+#   cat gvnet-data/room-code   # mode 0600, created once with O_EXCL; keep it secret
+#   # Or mount a 0600 codes file and use --room-codes-file (preferred over argv --room-code).
+#
+# **Run LAN play natively, not in this container.** A container always treats every peer as
+# INTERNET (containers are codes-only) because pasta/slirp/bridge NAT and port publishing rewrite
+# source addresses. There is no trust flag. Use the launcher's normal native Host mode for LAN.
+# A host-side proxy/source-NAT is also undetectable from the peer address; use
+# --all-peers-internet for it too. Never publish UDP 31337 (LAN discovery) on the internet.
+#
+# The status port is loopback-only in the image; without a token it reports aggregate counts.
+# Provide the secrets through the environment, not argv:
+#
+#   -e GVNET_STATUS_TOKEN=... -e GVNET_PASSWORD=...
+#
+# or pass --status-token-file/--password-file with a mounted 0600 file (see docs/online-server.md).
+LABEL org.exmbo.internet-note="containers are codes-only: every peer is INTERNET; use --all-peers-internet with --room-codes-file or --generate-room-code (write the code to a mounted 0600 file); run natively for LAN"
+
+ARG FEDORA=45
+FROM registry.fedoraproject.org/fedora:${FEDORA} AS build
+RUN dnf -y -q install gcc-c++ protobuf-devel protobuf-compiler pkgconf-pkg-config \
+ && dnf -y -q clean all
+WORKDIR /src
+COPY gpu/bbnet/shadps4/shadnet/shadnet.proto gpu/bbnet/shadps4/shadnet/
+COPY gpu/bbnet/server/gvnet_server.cpp gpu/bbnet/server/platform.cpp \
+     gpu/bbnet/server/platform.h gpu/bbnet/server/sha256.h gpu/bbnet/server/
+RUN protoc --proto_path=gpu/bbnet/shadps4/shadnet --cpp_out=/src \
+      gpu/bbnet/shadps4/shadnet/shadnet.proto \
+ && g++ -std=c++20 -O2 -o /src/gvnet-server gpu/bbnet/server/gvnet_server.cpp \
+      gpu/bbnet/server/platform.cpp /src/shadnet.pb.cc -I/src -Igpu/bbnet/server \
+      $(pkg-config --cflags --libs protobuf) -lpthread
+
+FROM registry.fedoraproject.org/fedora-minimal:${FEDORA}
+RUN microdnf install -y protobuf-cpp glibc curl-minimal shadow-utils \
+ && microdnf clean all \
+ && useradd --system --uid 10001 --create-home --shell /sbin/nologin gvnet
+COPY --from=build /src/gvnet-server /usr/local/bin/gvnet-server
+USER 10001
+EXPOSE 31333/tcp 31334/udp 31336/tcp 31337/udp
+HEALTHCHECK --interval=15s --timeout=3s --start-period=5s \
+  CMD ["curl","-fsS","http://127.0.0.1:31336/healthz"]
+ENTRYPOINT ["/usr/local/bin/gvnet-server", "--bind", "0.0.0.0", "--port", "31333", \
+            "--status-bind", "0.0.0.0", "--status-port", "31336", "--all-peers-internet"]

@@ -1,0 +1,8 @@
+# Build image for shadNet (Qt6 HTTP server + SQL), the online backend for shadPS4.
+FROM docker.io/library/ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential cmake ninja-build pkg-config git ca-certificates \
+      qt6-base-dev qt6-httpserver-dev qt6-websockets-dev libqt6sql6-sqlite \
+      zlib1g-dev libssl-dev python3 file \
+ && rm -rf /var/lib/apt/lists/*

@@ -1,0 +1,25 @@
+[package]
+name = "port-run"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.87"
+description = "CLI front end for the Rust port of the Robot vs exMBO runtime Python steps"
+license = "GPL-2.0-or-later"
+publish = false
+
+[[bin]]
+name = "exmbo-run"
+path = "src/main.rs"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[dependencies]
+port-core = { path = "../port-core" }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+# The equivalence tests build stored zip fixtures (mods).
+crc32fast = "1"

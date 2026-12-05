@@ -1,0 +1,144 @@
+{
+  "schema": 1,
+  "scope": "network framework only: libexmbonet.so, exmbonet.dll, gvnet-server",
+  "reviewed_at": "2026-12-02",
+  "review_report": ".agent-work/review/win-net-deps-review.md",
+  "policy": "Library changes are auto-approved unless the reviewer flags a CVE, provenance, maintenance or licence problem.",
+  "openssl_owner": "sanctuary network maintainer (record the name in the release commit)",
+  "openssl_review_cadence": "monthly, every OpenSSL security announcement, and before every release that ships the static module",
+  "openssl_version_assert": "gpu/bbnet/net_deps_build_info.cpp static_asserts OPENSSL_VERSION_TEXT is 4.1.1 and returns OpenSSL_version(OPENSSL_VERSION); gpu/bbnet/CMakeLists.txt keeps it with --undefined, so libexmbonet.so/exmbonet.dll carry the string. build-inner.sh checks libcrypto.a and tests/net-deps-version-assert.sh plus packaging/windows/smoke-test.ps1 check the built module, failing closed",
+  "components": [
+    {
+      "name": "protobuf",
+      "version": "36.2",
+      "url": "https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protobuf-36.2.tar.gz",
+      "sha256": "3d9642a662d10e68ebae5e53f14dcce5105684212d5078f8e0d47d1ab3ae6b64",
+      "licence": "BSD-3-Clause",
+      "provenance": "HTTPS release asset + SHA-256. The tag/commit and source tarball are not signed upstream; the Sigstore attestation covers the Bazel tarball (a different tree). Recorded limitation.",
+      "used_by": [
+        "exmbonet",
+        "exmbonet.dll",
+        "gvnet-server",
+        "host proto-golden"
+      ],
+      "build": "CMake; libprotobuf-lite.a for shipping, full libprotobuf.a for the host golden tool, host protoc from the same tree"
+    },
+    {
+      "name": "abseil-cpp",
+      "version": "20260817.0",
+      "url": "https://github.com/abseil/abseil-cpp/archive/refs/tags/20260817.0.tar.gz",
+      "sha256": "f7e05179df39c45434cad433f5783840bb3788ef322976f9138bc6b72b3a107d",
+      "licence": "Apache-2.0",
+      "provenance": "Tag archive; tag commit 2065f4de is GitHub-verified (signed). Static and private to protobuf.",
+      "used_by": [
+        "protobuf"
+      ],
+      "build": "CMake; static, PIC, ABSL_PROPAGATE_CXX_STD=ON"
+    },
+    {
+      "name": "openssl",
+      "version": "4.1.1",
+      "url": "https://github.com/openssl/openssl/releases/download/openssl-4.1.1/openssl-4.1.1.tar.gz",
+      "sha256": "cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62",
+      "licence": "Apache-2.0",
+      "provenance": "Release asset + detached .asc, verified in the source build with the vendored key keys/openssl.asc (primary B146647E45A7B33947AB226B2A2C87D161692D40, signing subkey C46ED3F2CBEFDA1FDAADA44264ED7B1DCCE71CB2, Good signature from OpenSSL <openssl@openssl.org>).",
+      "used_by": [
+        "exmbonet",
+        "exmbonet.dll"
+      ],
+      "build": "Configure no-shared no-module no-tests no-apps; static libssl.a/libcrypto.a with the default provider compiled in"
+    },
+    {
+      "name": "zlib",
+      "version": "1.4",
+      "url": "https://zlib.net/zlib-1.4.tar.gz",
+      "sha256": "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584",
+      "licence": "Zlib",
+      "provenance": "zlib.net release + .asc, verified in the source build with keys/zlib.asc (Mark Adler <madler@alumni.caltech.edu>, key 5ED46A6721D365587791E2AA783FCD8E58BCAFBA, Good signature).",
+      "used_by": [
+        "exmbonet",
+        "exmbonet.dll"
+      ],
+      "build": "CMake; ZLIB_BUILD_SHARED=OFF, ZLIB_BUILD_STATIC=ON; Windows names the archive libzs.a, copied to libz.a"
+    },
+    {
+      "name": "miniupnpc",
+      "version": "2.3.5",
+      "url": "https://github.com/miniupnp/miniupnp/releases/download/miniupnpc_2_3_5/miniupnpc-2.3.5.tar.gz",
+      "sha256": "b9a1e57233216c5f62572de6d628e73e910f50cdb71e9c0eb89b169ce154d256",
+      "licence": "BSD-3-Clause",
+      "provenance": "Signed release asset; detached .sig verified in the source build with keys/miniupnpc.asc (miniupnp <miniupnp@free.fr>, key 751E9FF6944A3B36A5432216DB511043A31ACAAF, Good signature). 2.3.5 contains the minixml CVE-2026-110655/-110656 fix.",
+      "used_by": [
+        "exmbonet",
+        "exmbonet.dll"
+      ],
+      "build": "CMake; UPNPC_BUILD_SHARED=OFF, UPNPC_BUILD_STATIC=ON, tests/sample off"
+    },
+    {
+      "name": "nlohmann-json",
+      "version": "3.12.0",
+      "url": "https://github.com/nlohmann/json/releases/download/v3.12.0/json.hpp",
+      "sha256": "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63",
+      "licence": "MIT",
+      "provenance": "Signed single-header release asset json.hpp.asc plus the json.tar.xz/.asc licence archive, both verified in the source build with keys/nlohmann.asc (Niels Lohmann <mail@nlohmann.me>, key 797167AE41C0A6D9232E48457F3CEA63AE251B69, Good signature).",
+      "used_by": [
+        "exmbonet",
+        "exmbonet.dll"
+      ],
+      "build": "header-only; install as include/nlohmann/json.hpp"
+    },
+    {
+      "name": "fmt",
+      "version": "12.2.1",
+      "url": "https://github.com/fmtlib/fmt/releases/download/12.2.1/fmt-12.2.1.zip",
+      "sha256": "870a49acec5bcdab236aeea834ebd7f0b8548a7d8cea33c996b6873a37f2d50c",
+      "licence": "MIT",
+      "provenance": "Release .zip with Sigstore attestation https://github.com/fmtlib/fmt/releases/download/12.2.1/fmt-12.2.1.intoto.jsonl. The attestation is not verified in-build (cosign/Fulcio trust root is not part of the toolchain); the tag commit 208219da is unsigned. Recorded limitation.",
+      "used_by": [
+        "exmbonet",
+        "exmbonet.dll"
+      ],
+      "build": "header-only; FMT_HEADER_ONLY=1, install include/fmt"
+    },
+    {
+      "name": "wepoll",
+      "version": "1.5.8",
+      "commit": "0598a791bf9cbbf480793d778930fc635b044980",
+      "url": "https://github.com/piscisaureus/wepoll/archive/0598a791bf9cbbf480793d778930fc635b044980.tar.gz",
+      "tarball_sha256_note": "GitHub tag archives are generated on demand and are not byte-stable; the authoritative pin is the signed commit plus the vendored file hashes below. The reviewer's correct current tarball bytes are 3f68e5f2f5a35c2eb641b73a6d0e605668ea66e5bd9ff1e170660e3b2a60c74e, recorded only as an observation.",
+      "licence": "BSD-2-Clause",
+      "provenance": "Signed tag fba0eb38 / commit 0598a791 (GitHub-verified). Vendored files: wepoll.c b89a91fa9b3b665c6d6cfaac807ed17831202187738284eb5a08514c2b4eaa3c, wepoll.h 20aa8653cea63caf6f234f278f5681288cd3c5c27aeab6961151b362bf5e47e1, LICENSE 3e56262d2c0e9492f113089916ed624e98f88b31dfd6acae24ede59cdfda5a69.",
+      "used_by": [
+        "exmbonet.dll"
+      ],
+      "build": "compile packaging/net-deps/wepoll/wepoll.c into exmbonet.dll"
+    }
+  ],
+  "build": {
+    "linux_base": "docker.io/library/ubuntu:22.04@sha256:b682e31336cc8e0a73ed91ab32b7a95e32591c5ff09994490a20accf9b3600f9 (amd64 manifest digest; glibc 2.35, GCC 11), so static archives cannot raise the module's GLIBC/GLIBCXX floor",
+    "ubuntu_snapshot": "20261202T170000Z with InRelease SHA-256 jammy c14060cd8c6d625874dfcb9523a35a395bf4865c28b6b6a82569ef326fe92dc6, jammy-updates 25078cdad402639ac621a22e111ad734311f2379a1f2c1951f94274eb60c2586, jammy-security 02a9c91f8d2484da1f56fa4f9c0f8ff717c08389a5fe8786105ab4675667d91c; direct packages version-pinned (build-essential 12.9ubuntu3, cmake 3.22.1-1ubuntu1.22.04.2, gnupg 2.2.27-3ubuntu2.5, ninja-build 1.10.1-1, perl 5.34.0-3ubuntu1.10, python3 3.10.6-1~22.04.1, unzip 6.0-26ubuntu3.2, xz-utils 5.2.5-2ubuntu1.2). The CA/curl bootstrap from the signed live archive is the documented residual and is transport only; jammy-backports is removed from the sources because nothing needs it.",
+    "windows_toolchain": "existing MSYS2 CLANG64 sysroot + clang/lld from localhost/exmbo-winclient:3@sha256:ba23b978e25e95061df6b2db7ae9b9a46f15b4602efe504b1f25cd7cfd075a44; no dnf at build time. OpenSSL Configure needs Perl core modules the minimal image omits (FindBin, IPC::Cmd and its pure-Perl dependencies): vendored from the pinned perl 5.44.0 source tarball (sha256 3b855066b92491cb40e86affb1ca57d1a388aa43e51b91c7806a32c2f65f96c3; per-file hashes in SHA256SUMS). Time::Piece is XS, so its Fedora RPM (perl-Time-Piece-1.4100-527.fc45; RPM stored base64 as a text asset, sha256 of the decoded RPM 52110dece0d1b798fab8f88add60276fefccd7205c914d590a0db87e81378434) is extracted into the private Perl tree. Same source trees and CMake options as Linux",
+    "signature_policy": {
+      "verified_in_build": "OpenSSL, zlib, miniupnpc and nlohmann (json.hpp and json.tar.xz) via OpenPGP with vendored keys in keys/; the key fingerprints are asserted and gpgv fails closed",
+      "limitations": "protobuf and abseil release tarballs are unsigned; fmt has a Sigstore attestation but cosign/Fulcio verification is not run in-build. Both are review-time provenance only."
+    },
+    "licence_archives": {
+      "nlohmann-json": "json-3.12.0.tar.xz sha256 42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa (MIT text is not in the single header)",
+      "perl": "perl-5.44.0.tar.gz sha256 3b855066b92491cb40e86affb1ca57d1a388aa43e51b91c7806a32c2f65f96c3 (Artistic and Copying texts, plus the Powerdog BSD-2-Clause notice in cpan/Time-Piece/Piece.xs; build-tool provenance, not linked into artifacts)"
+    },
+    "common_cmake": [
+      "-DCMAKE_BUILD_TYPE=Release",
+      "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+      "-DBUILD_SHARED_LIBS=OFF",
+      "-DABSL_PROPAGATE_CXX_STD=ON",
+      "-Dprotobuf_BUILD_SHARED_LIBS=OFF",
+      "-Dprotobuf_BUILD_TESTS=OFF",
+      "-DUPNPC_BUILD_SHARED=OFF",
+      "-DUPNPC_BUILD_STATIC=ON",
+      "-DUPNPC_BUILD_TESTS=OFF",
+      "-DUPNPC_BUILD_SAMPLE=OFF"
+    ],
+    "prefix_layout": "include/, lib/, bin/protoc; static archives only for the network dependency set",
+    "outputs": "reproducible but not committed; default under .agent-work/net-deps/{linux,windows}"
+  }
+}

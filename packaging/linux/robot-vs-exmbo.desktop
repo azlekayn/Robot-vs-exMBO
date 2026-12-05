@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Robot vs exMBO
+Comment=Native PC port of MOBILE SUIT GUNDAM EXTREME VS. MAXIBOOST ON (PS4); bring your own game dump
+Exec=AppRun
+Icon=robot-vs-exmbo
+Categories=Game;
+Terminal=false
+StartupWMClass=robot-vs-exmbo
