@@ -351,6 +351,14 @@ if (WIN32)
     # The PS4 range (64 GiB - 1 TiB) must stay free: no high-entropy ASLR for heaps and stacks.
     # The guest main thread runs on the process stack: 16 MiB, committed (no stack probes).
     target_link_options(exmbo PRIVATE -Wl,--disable-high-entropy-va "SHELL:-Xlinker --stack -Xlinker 16777216,16777216")
+    # A guest fiber may be created on one thread and run on another (sceFiberRun allows it).
+    add_executable(fiber-cross-thread-test EXCLUDE_FROM_ALL ../tests/fiber_cross_thread_test.c ../src/runtime_fiber.c)
+    set_target_properties(fiber-cross-thread-test PROPERTIES
+        C_STANDARD 11 C_EXTENSIONS OFF
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/gpu")
+    target_compile_options(fiber-cross-thread-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+    target_include_directories(fiber-cross-thread-test PRIVATE .. ../src)
+    target_link_libraries(fiber-cross-thread-test PRIVATE -pthread)
     # sanctuary: runtime unit tests (ninja -C out/gpu mp3-test videodec-test services-test).
     add_executable(mp3-test EXCLUDE_FROM_ALL ../tests/test_mp3.c ../src/runtime_mp3.c ../src/compat_win.c)
     add_executable(videodec-test EXCLUDE_FROM_ALL ../tests/test_videodec.c ../src/compat_win.c)

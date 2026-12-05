@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Windows functional/interop gate under pinned Wine (DESIGN §9.2 T1).
 #
-# W1 DLL load/exports/init, W2 matching2 + P2P with native Linux peers in both room-ownership
+# W0 a guest fiber created on one thread and run on another, W1 DLL load/exports/init,
+# W2 matching2 + P2P with native Linux peers in both room-ownership
 # directions, W3 Wine-hosted gvnet-server with a Linux client and LAN discovery, W4 the lite
 # protocol golden under Wine, W5 UPnP off/on against a recording fake IGD, W6 malformed frames,
 # W7 TLS verification, W8 the launcher's Host -> Start server room-code path under Z: and C:.
@@ -312,7 +313,7 @@ if [[ $build -eq 1 ]]; then
               -DCMAKE_TOOLCHAIN_FILE='$repo/packaging/net-deps/windows-toolchain.cmake' \
               -DEXMBO_WIN_ROOT='$sysroot' \
               -DEXMBO_NET=ON -DEXMBO_NET_DEPS_ROOT='$netdeps' \
-              >/dev/null && ninja -C '$build_dir' win-net-harness win-net-upnp win-net-upnp-map exmbonet gvnet-server" \
+              >/dev/null && ninja -C '$build_dir' win-net-harness win-net-upnp win-net-upnp-map exmbonet gvnet-server fiber-cross-thread-test" \
         || fail "Windows gate tools did not build"
 fi
 
@@ -397,6 +398,7 @@ cp -f "$build_dir/gpu/win-net-upnp.exe" "$upnp_exe"
 cp -f "$build_dir/gpu/win-net-upnp-map.exe" "$upnp_map_exe"
 cp -f "$product_server" "$server_exe"
 cp -f "$launcher_exe" "$win_bin/host-start-probe.exe"
+cp -f "$build_dir/gpu/fiber-cross-thread-test.exe" "$win_bin/fiber-cross-thread-test.exe"
 copy_runtime "$win_bin" "$runtime_src"
 if [[ -f "$build_dir/gpu/libc++.dll" ]]; then
     copy_runtime "$win_bin" "$build_dir/gpu"
@@ -441,6 +443,15 @@ package_sha256=${pkg_sha:-}
 EOF
 echo "Wine: $wine_version ($wine_digest)"
 echo "DLL:  $dll_sha"
+
+# ---- W0: a guest fiber created on one thread runs on another -----------------------------
+if wine_run "$win_bin" fiber-cross-thread-test.exe >"$run/W0.log" 2>&1; then
+    grep -q 'fiber-cross-thread-ok' "$run/W0.log" || { cat "$run/W0.log"; fail "W0 did not report ok"; }
+    record W0 PASS "fiber created on one thread runs on another"
+else
+    cat "$run/W0.log"
+    fail "W0 cross-thread fiber switch failed"
+fi
 
 # ---- W1: load the shipped DLL, exports and init -------------------------------------------
 

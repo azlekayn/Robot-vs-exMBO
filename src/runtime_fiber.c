@@ -2,6 +2,8 @@
  * Windows. See fiber.h for the stack-size/address contract. */
 #include "fiber.h"
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #ifdef _WIN32
 
@@ -45,7 +47,15 @@ int sanctuary_fiber_create(SanctuaryFiber *fiber, void (*entry)(void *), void *a
 
 void sanctuary_fiber_switch(SanctuaryFiber *from, SanctuaryFiber *to) {
     (void)from; /* SwitchToFiber saves the current context in the OS fiber. */
-    if (to && to->handle) SwitchToFiber(to->handle);
+    if (!to || !to->handle) return;
+    /* A guest fiber may be created on one thread and run from another (the battle thread runs
+     * fibers a loader created). SwitchToFiber needs the running thread to be a fiber too:
+     * without it, it treats the TEB's version field as the current fiber and writes through it. */
+    if (ensure_thread_fiber()) {
+        fputs("STOP: cannot convert this thread to a fiber\n", stderr);
+        exit(21);
+    }
+    SwitchToFiber(to->handle);
 }
 
 void sanctuary_fiber_yield(SanctuaryFiber *from) {

@@ -32,7 +32,7 @@ extraction from the user's dump, and the launcher's MBON branding.
 > This project is not affiliated with or endorsed by Bandai Namco Entertainment or Sony Interactive
 > Entertainment. Gundam and Mobile Suit Gundam are trademarks of their respective owners.
 
-## Testing online (rc8)
+## Testing online
 
 Windows testers: one player chooses **Host** and shares the invite code; the other chooses
 **Join**, enters the code with **Enter invite code**, and plays a few matches. Then **each player**

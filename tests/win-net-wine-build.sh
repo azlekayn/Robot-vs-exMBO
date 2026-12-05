@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Build the gate tools used by tests/win-net-wine.sh (DESIGN §9.2 T1).
 #
-# Windows side: harness, UPnP driver, the lite golden driver, and the product DLL/server, all
-# with the pinned cross prefix. Linux side: the native peer harness/server used for interop.
+# Windows side: harness, UPnP driver, the lite golden driver, the cross-thread fiber test, and
+# the product DLL/server, all with the pinned cross prefix. Linux side: the native peer
+# harness/server used for interop.
 # Everything lands under the work root; production out/ is not touched.
 set -euo pipefail
 
@@ -33,7 +34,7 @@ podman run --rm --security-opt label=disable -v "$repo:$repo" -w "$repo" \
           -DEXMBO_WIN_ROOT='$sysroot' \
           -DEXMBO_NET=ON -DEXMBO_NET_DEPS_ROOT='$netdeps' \
           >/dev/null
-        ninja -C '$build_dir' win-net-harness win-net-upnp win-net-upnp-map exmbonet gvnet-server
+        ninja -C '$build_dir' win-net-harness win-net-upnp win-net-upnp-map exmbonet gvnet-server fiber-cross-thread-test
     "
 
 echo "== Windows lite golden driver =="
@@ -85,5 +86,5 @@ podman run --rm --security-opt label=disable -v "$repo:$repo" -w "$repo" \
     -e TMPDIR="$tmp_root" -e EXMBO_NET_DEPS_ROOT="$linux_netdeps" \
     -e PROTO_GOLDEN_WORK="$golden_dir" "$linux_image" tests/run-proto-golden.sh
 
-echo "tools: $build_dir/gpu/{win-net-harness.exe,win-net-upnp.exe,proto-lite-roundtrip.exe,exmbonet.dll,gvnet-server.exe}"
+echo "tools: $build_dir/gpu/{win-net-harness.exe,win-net-upnp.exe,proto-lite-roundtrip.exe,fiber-cross-thread-test.exe,exmbonet.dll,gvnet-server.exe}"
 echo "linux: $linux_out/{win-net-harness,gvnet/gvnet-server}"
