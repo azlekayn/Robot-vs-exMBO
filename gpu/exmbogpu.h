@@ -29,9 +29,10 @@ void exmbogpu_dump_guest_writes(void *ucontext);
 int exmbogpu_text_input_begin(const char *initial_utf8, const char *prompt_utf8);
 int exmbogpu_text_input_poll(char *out_utf8, uint64_t size);
 /* A list for the player to choose from, drawn over the game (save list). images: a PNG path per
- * item drawn beside it (NULL array or entry: none). begin: 0 when no window exists.
- * poll: -1 while open, -2 cancelled, else the chosen index. */
-int exmbogpu_choice_begin(const char *title, const char *const *items, const char *const *images, int count, int focus);
+ * item drawn beside it (NULL array or entry: none). wait_release: 1 when the Circle/B (or
+ * Esc/Backspace) that opened it is still held, so its queued press is not a cancel.
+ * begin: 0 when no window exists. poll: -1 while open, -2 cancelled, else the chosen index. */
+int exmbogpu_choice_begin(const char *title, const char *const *items, const char *const *images, int count, int focus, int wait_release);
 int exmbogpu_choice_poll(void);
 /* After begin: only this gamepad (SDL joystick id) and the keyboard answer the list, and the
  * game's input is not held while it is open (a joining player chooses; the others play on).
@@ -67,6 +68,10 @@ void exmbogpu_menu_pointer(int on);
 int exmbogpu_mouse_aim_style(void);
 /* L2 aim sensitivity in percent (10 to 200), set in the menu. */
 int exmbogpu_mouse_aim_sensitivity(void);
+/* Mouse left/right clicks as Cross/Circle while the port menu is closed: 1 ready, 0 the choice
+ * is off, -1 ready but this click must be ignored (the window is not focused, or the click is
+ * the one that gave it focus). */
+int exmbogpu_mouse_click(void);
 /* Number of symbols registered by the vendored libraries (diagnostics). */
 unsigned exmbogpu_symbol_count(void);
 /* Recomp plugins (saveserv-plugin's rp_loader): load them at boot, then tell them when the game

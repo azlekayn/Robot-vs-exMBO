@@ -27,6 +27,10 @@ int ControlRecvFrom(void* buf, u32 len, u32* from_addr, u16* from_port);
 bool TransportIsReady();
 u16 ConfiguredPort();
 u32 AdvertisedAddr();
+// The mapped (STUN-echoed) endpoint of our own socket, network byte order. Port 0 means the
+// matching server has not confirmed a mapping yet, so nothing should be advertised to peers.
+u16 AdvertisedPort();
+bool EndpointRegistered();
 bool EnsureTransport();
 
 using PeerResolver = bool (*)(std::string_view online_id, u32* out_addr, u16* out_port);

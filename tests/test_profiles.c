@@ -19,8 +19,8 @@ int exmbogpu_overlay_captures_input(void) { return captured; }
 static int window=1, choice_open, choice_answer=-1, choice_count, ended, text_open, text_answer;
 static uint32_t choice_owner, text_owner;
 static char choice_title[64], choice_items[8][32], text_start[64], text_answer_text[64];
-int exmbogpu_choice_begin(const char *title, const char *const *items, const char *const *images, int count, int focus) {
-    (void)images; (void)focus;
+int exmbogpu_choice_begin(const char *title, const char *const *items, const char *const *images, int count, int focus, int wait_release) {
+    (void)images; (void)focus; (void)wait_release;
     if (!window) return 0;
     snprintf(choice_title,sizeof choice_title,"%s",title);
     for (int i=0;i<count && i<8;++i) snprintf(choice_items[i],sizeof choice_items[i],"%s",items[i]);

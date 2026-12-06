@@ -69,7 +69,11 @@ bool PublicUnicastIPv4(const std::string& text, bool allow_documentation) {
 std::string ForRecipient(bool member_local, bool recipient_internet,
                          const std::string& member_addr, const std::string& public_ip) {
     if (!member_local || !recipient_internet) return member_addr;
-    if (!ValidIPv4(member_addr) || !ValidIPv4(public_ip)) return member_addr;
+    // An INTERNET recipient can only use a public address for a LOCAL member. With no public
+    // address (--no-upnp and no --public-ip) the private LAN address would be current, usable
+    // only inside the LAN, and a disclosure; publish nothing instead and keep the warning.
+    if (!ValidIPv4(public_ip)) return {};
+    if (!ValidIPv4(member_addr)) return member_addr;
     return public_ip;
 }
 

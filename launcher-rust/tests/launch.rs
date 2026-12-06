@@ -137,7 +137,7 @@ fn a_signal_exit_is_minus_the_signal() {
     })
     .unwrap();
     match collect(&handle).last().unwrap().0 {
-        GameEvent::Exited(exit) => assert_eq!(exit.code, -9),
+        GameEvent::Exited(ref exit) => assert_eq!(exit.code, -9),
         GameEvent::Output(_) => unreachable!(),
     }
 }
@@ -334,4 +334,33 @@ fn own_group_has_its_own() {
     assert_eq!(group_of(handle.pid), handle.pid);
     handle.terminate();
     collect(&handle);
+}
+
+#[test]
+fn a_run_py_crash_code_reaches_the_exit_and_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("last_run.log");
+    let handle = start(
+        &[
+            "--say",
+            "exit code 0xC0000005 (access violation)",
+            "--exit",
+            "1",
+        ],
+        RunLog::open(&path),
+    );
+    let exit = match collect(&handle).pop().unwrap().0 {
+        GameEvent::Exited(exit) => exit,
+        GameEvent::Output(_) => unreachable!(),
+    };
+    let status = exit.status.expect("the real code");
+    assert_eq!(status.code, 0xC0000005);
+    assert_eq!(status.name.as_deref(), Some("access violation"));
+    assert_eq!(status.label(), "0xC0000005 (access violation)");
+    // last_run.log keeps run.py's line, and the journal's exit record names the real code.
+    let log = std::fs::read_to_string(&path).unwrap();
+    assert!(log.contains("exit code 0xC0000005 (access violation)"), "{log}");
+    let exit_record = journal_records(&path).pop().unwrap();
+    assert_eq!(exit_record["code_hex"], "0xC0000005");
+    assert_eq!(exit_record["code_name"], "access violation");
 }

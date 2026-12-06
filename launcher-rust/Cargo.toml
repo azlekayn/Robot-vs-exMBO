@@ -59,6 +59,9 @@ md-5 = "0.10"
 crc32fast = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rfd = "0.17"
+# Gamepad navigation: XInput/WGI on Windows and evdev on Linux (libudev is an allowed
+# system library in packaging/deck). No new DLL on Windows.
+gilrs = "0.11"
 iced = { version = "0.14", features = ["wgpu", "tiny-skia", "image", "canvas", "advanced", "tokio"] }
 # The x86 decoder of `runner/isa_rewrite.rs`: the engine and version of the Python's binding, so the
 # sites are the same. `instr_info` gives the flow control and the register numbers and sizes.

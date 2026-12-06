@@ -1431,4 +1431,21 @@ bool GetPeerAddress(std::string_view online_id, u32* out_addr, u16* out_port) {
     return false;
 }
 
+void GetExternalEndpoint(u32* out_addr_nbo, u16* out_port_nbo) {
+    if (out_addr_nbo) *out_addr_nbo = 0;
+    if (out_port_nbo) *out_port_nbo = 0;
+    SignalingMutexGuard lock;
+    for (const auto& [ctx_id, ctx] : g_contexts) {
+        if (!ctx.active) continue;
+        const u32 addr = ctx.ext_addr.load(std::memory_order_relaxed);
+        const u16 port = ctx.ext_port.load(std::memory_order_relaxed);
+        // An echo arrives for the context that pinged; a second context may not have one yet.
+        if (addr != 0 && port != 0) {
+            if (out_addr_nbo) *out_addr_nbo = addr;
+            if (out_port_nbo) *out_port_nbo = port;
+            return;
+        }
+    }
+}
+
 } // namespace Libraries::Np::NpSignaling

@@ -74,6 +74,9 @@ gvnet-server (gpu/bbnet/server/gvnet_server.cpp): TCP 31333 (UDP 31334) matchmak
 | `EXMBO_PRESENCE_DIR` | unset | Discord Rich Presence cooperative file |
 | `EXMBO_USER_NAME` | `Player` | local user name |
 | `EXMBO_GPU_USER_DIR` | set by the GPU library | save/user root (mapped from `BB_GPU_USER_DIR`) |
+| `EXMBO_P2P_BIND` | unset (all interfaces) | dotted-decimal IPv4 address the P2P UDP transport binds; `127.0.0.1` keeps an instance loopback-only |
+| `EXMBO_P2P_RELAY` | on unless `0` | destination-granted one-hop peer relay: a member whose direct matching2 handshake does not complete is carried through the member with the best links to both ends (the host when it is that member). `0` turns the relay and its link reports off. |
+| `EXMBO_TEST_NET` | `OFF` | build-time only: `EXMBO_TEST_NET=1 bash build.sh` compiles the test-only `EXMBO_P2P_RELAY_DROP_PAIRS` hook into the module. Release builds do not contain it. |
 
 `SHADPS4_P2P_PORT`, `SHADPS4_HTTP_HOST_OVERRIDES_JSON` and `GVNET_WORLDS` keep their original
 names. `EXMBO_GVNET_NAME` (host name shown by LAN discovery), `EXMBO_GVNET_STATUS_PORT`
@@ -122,6 +125,35 @@ default. Local and Host
 start `gvnet-server` (`127.0.0.1` / `0.0.0.0`) from `run.sh`'s
 game branch, so the launcher re-exec path and a direct launch behave the same. Join leaves the
 server to the host and pins `SHADPS4_P2P_PORT=3658`, as Host does.
+
+### Several instances on one PC
+
+`tools/multi-instance.sh` starts 1–4 instances against one `gvnet-server`
+(`start N`, `status`, `stop`). The online module does not use the `EXMBO_LAN_IP` loopback mode in
+`src/runtime_net.c`: with `EXMBO_ONLINE=1` the `sceNet*` imports go to `libexmbonet.so`, whose P2P
+transport binds one UDP socket and multiplexes every virtual socket over it. Distinguish instances
+with `SHADPS4_P2P_PORT` instead (the script uses 3660, 3661, … and leaves 3658, the game's
+self-check port, unused). Same machine, same address, different ports is a valid member set:
+`gvnet-server` keys STUN by NPID and advertises the observed `(addr, port)`.
+
+`EXMBO_P2P_BIND=a.b.c.d` (dotted-decimal IPv4 only) binds that transport socket to one address.
+The script sets it to `127.0.0.1` by default so extra instances are loopback-only; `--lan` leaves
+it unset (`0.0.0.0`) and starts `gvnet-server --bind 0.0.0.0 --announce`, with a generated password,
+because a Deck then has to reach every instance.
+
+An instance is only reachable by a Deck if the address `gvnet-server` records for it is not
+loopback: `PublicAddr::ForRecipient` never rewrites a LOCAL member for a LOCAL recipient. The
+script therefore points **every** desktop instance at the host's LAN address in `--lan` mode
+(`EXMBO_SHADNET_SERVER=<LAN address>:31333`), so all of them are advertised as that address and told
+apart by port. Pointing extras at `127.0.0.1` is fine for a desktop-only match but makes them
+unreachable from the Deck.
+
+Per-instance state: `EXMBO_USER_DIR` (saves, shader/pipeline cache, net-diag), `EXMBO_DATA_DIR`
+(private `out/` copy so `game-update-*` and `mod-game-*` views never race), `EXMBO_CONFIG`,
+`EXMBO_PLUGINS_DIR` (an empty directory for instances 2+, so the save-sync plugin cannot upload),
+`EXMBO_PAD_INDEX` (0-based SDL gamepad index for player 1; the other pads stay out of local co-op)
+and `EXMBO_INSTANCE_LABEL` (window title suffix). `EXMBO_AUDIO=none` gives an extra instance a
+silent timer sink. Instance 1 keeps the normal save, plugins and shared `out/`.
 
 ### Automatic LAN discovery (launcher-side)
 
@@ -255,8 +287,20 @@ server can set `self_addr` to a victim and add a member at `(victim, 3658)`, whi
 game's 60 pps self-check go to that victim. This is a low-rate, client-originated send, not a
 reflection or amplification, and it is no worse than the server's existing ability to direct the
 game's traffic to arbitrary member endpoints. Restricting the known-peer exception to
-handshake-validated endpoints, or using only a trusted matching server, is required before
-exposing the client to an untrusted server.
+handshake-validated endpoints, or using only a trusted matching server, is required before exposing
+the client to an untrusted server.
+
+The one-hop relay does not widen this boundary. A relay frame is accepted only when it arrives from
+a current room member endpoint and carries a source member whose known endpoint matches the header;
+reserved vports (0, the internal 0xFFFF channel, and the relay marker) are rejected before anything
+is delivered. The destination must have granted that exact relay for that exact pair, and the relay
+must have received the destination's assignment before it forwards. A frame that already hopped, a
+member claiming a relay it was not granted, and a non-member source are all dropped. Forwarded
+traffic is capped per authenticated sender and globally. The relay does not authenticate the
+original sender beyond the direct path's endpoint rule, so a same-IP member could forge relayed
+traffic, exactly as it could forge a direct packet. Relayed payloads are not encrypted: the relay
+member can read them, the same visibility the host has when traffic goes through it and a TURN
+server would have.
 
 ## Testing
 

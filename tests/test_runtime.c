@@ -365,6 +365,40 @@ static void rw_timeouts(void) {
     assert(rw_unlock(&f.lock)==0);
     fixture_destroy(&f);
 }
+/* Issue #1 regression: the old fixed 4096-entry block table failed the guest's 1 MiB batches.
+ * Cross that ceiling with 4,100 concurrently live 16 KiB blocks, free them individually, and
+ * allocate the batch again (both sides of the table must stay consistent). */
+static void direct_memory_many_blocks(void) {
+    Allocate alloc=GET(Allocate,"rTXw65xmLIA#libkernel");
+    Release release=GET(Release,"MBuItvba6z8#libkernel");
+    typedef int32_t (ABI *Available)(int64_t,int64_t,uint64_t,int64_t *,uint64_t *);
+    Available available=(Available)runtime_resolve("C0f7TJcbfac#libkernel",0);
+    const uint64_t pool=536870912, piece=16384, count=4100;
+    int64_t *block=malloc(count*sizeof(*block));
+    assert(block);
+    for (uint64_t i=0;i<count;++i) {
+        block[i]=-1;
+        assert(alloc(0,(int64_t)pool,piece,piece,0,&block[i])==0);
+        assert(block[i]>=0 && (uint64_t)block[i]%piece==0);
+        if (i) assert(block[i]==block[i-1]+(int64_t)piece); /* first-fit with nothing released */
+    }
+    /* Free the first half and check the low hole is reported and reusable. */
+    for (uint64_t i=0;i<count/2;++i) assert(release((uint64_t)block[i],piece)==0);
+    int64_t free_start=-1; uint64_t free_size=0;
+    assert(available(0,(int64_t)pool,piece,&free_start,&free_size)==0);
+    assert(free_size>=(count/2)*piece);
+    int64_t again=-1;
+    assert(alloc(0,(int64_t)pool,piece,piece,0,&again)==0 && again==block[0]);
+    assert(release((uint64_t)again,piece)==0);
+    for (uint64_t i=count/2;i<count;++i) assert(release((uint64_t)block[i],piece)==0);
+    /* Everything is free: a fresh batch must still cross the old 4096-block ceiling. */
+    for (uint64_t i=0;i<count;++i) {
+        block[i]=-1;
+        assert(alloc(0,(int64_t)pool,piece,piece,0,&block[i])==0);
+    }
+    for (uint64_t i=0;i<count;++i) assert(release((uint64_t)block[i],piece)==0);
+    free(block);
+}
 int main(int argc,char **argv) {
     runtime_start(0); assert(runtime_resolve("bzQExy189ZI#libc",0)==0);
     runtime_start(1);
@@ -398,6 +432,8 @@ int main(int argc,char **argv) {
     libc_support(); posix_mutexes(); wall_time(); exit_handlers(); guards(); mutexes(); direct_memory(); memory_primitives();
     rw_lifecycle(); rw_concurrency(); rw_timeouts();
     many_regions_unmapped_at_once();
+    direct_memory_many_blocks();
     puts("PASS: callback lifecycle, guard ABI, mutex errors, shared direct memory, memory primitives, resolver scope");
+    puts("PASS: direct memory above the old 4096-block table");
     return 0;
 }

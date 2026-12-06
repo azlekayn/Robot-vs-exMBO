@@ -40,9 +40,9 @@ pub enum Filter {
 }
 
 impl Filter {
-    const ALL: [Filter; 3] = [Filter::All, Filter::Unlocked, Filter::Locked];
+    pub const ALL: [Filter; 3] = [Filter::All, Filter::Unlocked, Filter::Locked];
 
-    fn english(self) -> &'static str {
+    pub fn english(self) -> &'static str {
         match self {
             Filter::All => "All trophies",
             Filter::Unlocked => "Unlocked",
@@ -241,17 +241,20 @@ fn filter_box<'a>(state: &State) -> Element<'a, Message> {
     let labels: Vec<String> = Filter::ALL.into_iter().map(label).collect();
     let selected = label(state.trophies.filter);
     let lang = state.lang.clone();
-    pick_list(labels, Some(selected), move |chosen: String| {
-        Filter::ALL
-            .into_iter()
-            .find(|filter| tr(&lang, filter.english()) == chosen)
-            .map_or(Message::Noop, |filter| {
-                Message::Trophies(TrophiesMessage::Filter(filter))
-            })
-    })
-    .text_size(SELECT_TEXT)
-    .style(theme::pick_list_dark)
-    .into()
+    crate::ui::nav::tag(
+        &crate::ui::nav::action_id("trophies-filter"),
+        pick_list(labels, Some(selected), move |chosen: String| {
+            Filter::ALL
+                .into_iter()
+                .find(|filter| tr(&lang, filter.english()) == chosen)
+                .map_or(Message::Noop, |filter| {
+                    Message::Trophies(TrophiesMessage::Filter(filter))
+                })
+        })
+        .text_size(SELECT_TEXT)
+        .style(theme::pick_list_dark)
+        .into(),
+    )
 }
 
 fn header<'a>(state: &State) -> Element<'a, Message> {
@@ -269,17 +272,29 @@ fn header<'a>(state: &State) -> Element<'a, Message> {
         let total = view.icons.len().to_string();
         tr_fmt(lang, "{} of {} unlocked", &[&got, &total])
     };
-    let flat = |label: String, message: TrophiesMessage| {
-        button(text(label))
-            .style(theme::button_flat)
-            .on_press(Message::Trophies(message))
+    let flat = |id: &str, label: String, message: TrophiesMessage| {
+        crate::ui::nav::tag(
+            &crate::ui::nav::action_id(id),
+            button(text(label))
+                .style(theme::button_flat)
+                .on_press(Message::Trophies(message))
+                .into(),
+        )
     };
     row![
         text(summary).size(18).font(theme::HEADING_SMALL),
         space::horizontal(),
         filter_box(state),
-        flat(tr(lang, "Reset trophies"), TrophiesMessage::Reset),
-        flat(tr(lang, "Refresh"), TrophiesMessage::Refresh),
+        flat(
+            "trophies-reset",
+            tr(lang, "Reset trophies"),
+            TrophiesMessage::Reset
+        ),
+        flat(
+            "trophies-refresh",
+            tr(lang, "Refresh"),
+            TrophiesMessage::Refresh
+        ),
     ]
     .spacing(8)
     .align_y(Center)

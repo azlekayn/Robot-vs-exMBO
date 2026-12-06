@@ -82,6 +82,7 @@ inline void SecureAcceptedSocket(net_socket) {}
 #include <mutex>
 #include <vector>
 #include "net.h"
+#include "p2p_relay_policy.h"
 #include "p2p_queue.h"
 
 namespace Libraries::Kernel {
@@ -293,5 +294,34 @@ int P2PMatching2RecvFrom(void* buf, u32 len, u32* from_addr, u16* from_port);
 // Optional diagnostics: the matching2 handshake's ping_us for this UDP endpoint. Ignored
 // unless EXMBO_NET_DIAGNOSTICS=1. Never sent to the game.
 void P2PSetPeerRtt(u32 addr, u16 port, s32 rtt_us);
+
+// ---- one-hop peer relay --------------------------------------------------------------
+// The matching2 signaling layer owns membership, links and grants; it pushes a snapshot here
+// whenever a room changes or a link is added. The transport only wraps, forwards and unwraps game
+// datagrams; signaling frames are never relayed. `rules` are outbound (send this member's traffic
+// through that relay); `grants` authorise an inbound/forwarded pair. Endpoints are the current
+// transport endpoints; an active entry has an established direct link.
+using P2PRelayMember = P2PRelayPolicy::MemberEntry;
+using P2PRelayRule = P2PRelayPolicy::RuleEntry;
+using P2PRelayGrant = P2PRelayPolicy::GrantEntry;
+
+// `epoch` is captured under the matching2 context lock. A snapshot that is not exactly the
+// current transport epoch (a pass that raced a leave/re-join, a teardown or a new context) is
+// refused by the transport.
+void P2PRelayConfigure(u16 self_member, u64 room_id, u64 epoch,
+                       const P2PRelayMember* members, u32 member_count,
+                       const P2PRelayRule* rules, u32 rule_count,
+                       const P2PRelayGrant* grants, u32 grant_count);
+void P2PRelayClear();
+// Transport-scoped epoch: monotonic, bumped by Clear/Start/Stop. A snapshot must carry the
+// current value; anything else is refused.
+u64 P2PRelayEpoch();
+// Invalidate any snapshot captured before a roster/room change.
+void P2PRelayBumpEpoch();
+// True when a relayed datagram from `member` was delivered to the game since the last call, and
+// clears the flag. Used for one diag line per active relayed pair instead of one per packet.
+bool P2PRelayTakeDeliveryEvent(u16* member, u16* relay_member);
+// True when an outbound game datagram was wrapped for this member since the last call.
+bool P2PRelayTakeSendEvent(u16* dst_member, u16* relay_member);
 
 } // namespace Libraries::Net

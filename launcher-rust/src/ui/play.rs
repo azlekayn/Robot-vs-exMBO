@@ -14,6 +14,7 @@ use std::time::Duration;
 use iced::{window, Task};
 use indexmap::IndexMap;
 
+use crate::core::build_info::BuildInfo;
 use crate::core::env::{environment_of, game_environment_with_auto_join_code};
 use crate::core::game::{adopt_system_files, system_files_beside, FileState, GameFolder};
 use crate::core::i18n::{tr, tr_fmt};
@@ -721,7 +722,12 @@ fn start(state: &mut State) -> Task<Message> {
 fn spawn(state: &mut State) -> Task<Message> {
     let lang = state.lang.clone();
     state.log.clear();
-    let run_log = RunLog::open(&state.paths.run_log_path(&state.store.text("user_dir")));
+    let identity = BuildInfo::current(Some(&state.paths.port_dir));
+    let mut run_log = RunLog::open_with_identity(
+        &state.paths.run_log_path(&state.store.text("user_dir")),
+        identity.clone(),
+    );
+    run_log.write_header(&identity);
     let env = launch_environment(state);
     // The game starts from the port's runner (missing_port_files says so before).
     let command = state.launch_command.clone().ok_or_else(|| {
@@ -793,6 +799,7 @@ pub fn drain_events(state: &State) -> Vec<GameMessage> {
                 exited = Some(Exit {
                     code: -1,
                     hint: None,
+                    status: None,
                 });
             }
         }
@@ -907,7 +914,7 @@ fn output(state: &mut State, lines: Vec<String>) -> Task<Message> {
 /// The game ended: the exit line and its advice, PLAY back, and the views of the saves folder read
 /// again (the Home facts, the backups, the trophies); a launcher hidden for the game closes
 /// instead.
-fn exited(state: &mut State, Exit { code, hint }: Exit) -> Task<Message> {
+fn exited(state: &mut State, Exit { code, hint, status }: Exit) -> Task<Message> {
     state.preparing = None;
     let exit = exit_after_game(state);
     let mut handle = match std::mem::take(&mut state.game) {
@@ -917,8 +924,11 @@ fn exited(state: &mut State, Exit { code, hint }: Exit) -> Task<Message> {
             return Task::none();
         }
     };
-    // An exit with advice (a restart for new settings, a missing file...) is explained, not a crash.
-    let crashed = code != 0 && !handle.stop_requested && hint.is_none();
+    // An exit with advice (a restart for new settings, a missing file...) is explained, not a
+    // crash — but it is still a failed start, so its log is kept like a crash's (a device lost is
+    // reported with an advice and exit code 24, see vk_device_lost.cpp, and must still be bundled).
+    let failed = code != 0 && !handle.stop_requested;
+    let crashed = failed && hint.is_none();
     handle.close();
     if state.server.process.started_by_us
         && state.store.flag("server_stop_on_exit")
@@ -927,10 +937,16 @@ fn exited(state: &mut State, Exit { code, hint }: Exit) -> Task<Message> {
         let _ = state.server.process.stop(&state.store, &state.paths);
     }
     let lang = state.lang.clone();
+    // Windows reports a crashed process as -1 after run.py's sys.exit; run.py logs the real code
+    // and it is shown here, in the crash question and in the journal's exit record.
+    let code_label = status
+        .as_ref()
+        .map(|status| status.label())
+        .unwrap_or_else(|| code.to_string());
     state.log.push_text(&tr_fmt(
         &lang,
         "\nThe game exited (code {}).\n",
-        &[&code.to_string()],
+        &[&code_label],
     ));
     if let Some(hint) = hint {
         state.log.push_text(&(tr(&lang, hint.text_en()) + "\n"));
@@ -938,10 +954,15 @@ fn exited(state: &mut State, Exit { code, hint }: Exit) -> Task<Message> {
     state.status.clear();
     // SanctuaryPort: a start that ended in an error keeps its log (the next start overwrites
     // last_run.log) and offers a pre-filled bug report.
-    if crashed {
+    if failed {
         let run_log = state.paths.run_log_path(&state.store.text("user_dir"));
-        if crate::core::crash_report::keep_crash_log(&run_log).is_ok() {
+        let home = std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .ok();
+        let kept = crate::core::crash_report::keep_crash_log(&run_log, home.as_deref()).is_ok();
+        if kept && crashed {
             state.crash_code = Some(code);
+            state.crash_status = status.clone();
             if state.modal.is_none() {
                 let question = if crate::core::crash_report::new_issue_url().is_some() {
                     CRASH_QUESTION
@@ -949,7 +970,7 @@ fn exited(state: &mut State, Exit { code, hint }: Exit) -> Task<Message> {
                     CRASH_COPY_QUESTION
                 };
                 state.modal = Some(Modal::confirm(
-                    tr_fmt(&lang, question, &[&code.to_string()]),
+                    tr_fmt(&lang, question, &[&code_label]),
                     Message::ReportCrash,
                 ));
             }

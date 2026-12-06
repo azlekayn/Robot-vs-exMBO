@@ -88,6 +88,8 @@ std::vector<std::string> choice_items;
 int choice_index = 0;
 std::atomic<int> choice_result{-1}; // -1 open, -2 cancelled, else the chosen index
 std::atomic<u32> choice_owner{0};    // a joining player's gamepad: only it answers (0: any)
+std::atomic<bool> choice_wait_release{false}; // ignore the cancel that opened the list until its release
+std::atomic<u64> choice_release_deadline{0};  // ...or until this many SDL ticks have passed
 // Save pictures: decoded by BeginChoice, made textures on the present thread (null = none).
 // Closed lists' textures wait in choice_retired until the backend has destroyed them.
 std::vector<SanctuaryPng::Image> choice_pictures;
@@ -582,6 +584,9 @@ void ControlsTab() {
         if (!Frontend::MouseFree()) // the game has no mouse control: the window never takes it
             CheckRow("Keep mouse in window", s.mouse_lock,
                      "While you play, the mouse stays in the game window; this menu and other windows get it back.");
+        CheckRow("Mouse clicks confirm", s.mouse_click,
+                 "With this menu closed, the left mouse button is Cross (confirm) and the right one Circle (back), "
+                 "wherever the pointer is. A click that gives the game window focus presses nothing.");
         static const char* const aim_labels[] = {"Follow the mouse", "Absolute position"};
         ChoiceRow("Mouse aim (L2)", s.mouse_aim_style, aim_labels, nullptr, 2,
                   "How the mouse moves the aim stick: by movement, or by where the pointer is.");
@@ -1316,6 +1321,25 @@ void UpdateChoiceTextures() {
 // The save list takes the keys and buttons that move and confirm; the rest stays with the game
 // (held neutral by CapturesInput).
 bool HandleChoiceEvent(const SDL_Event& event) {
+    // A list opened by Circle/B (or Esc/Backspace) can have that press still queued. It is the
+    // press that opened the list, not a new cancel: swallow it until the same source is released.
+    if (choice_wait_release.load()) {
+        if (choice_release_deadline.load() && SDL_GetTicks() > choice_release_deadline.load()) {
+            choice_wait_release = false; // the release event was already seen or missed
+        } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_UP &&
+            event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) {
+            choice_wait_release = false;
+        } else if (event.type == SDL_EVENT_KEY_UP &&
+                   (event.key.key == SDLK_ESCAPE || event.key.key == SDLK_BACKSPACE)) {
+            choice_wait_release = false;
+        } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+                   event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) {
+            return true;
+        } else if (event.type == SDL_EVENT_KEY_DOWN &&
+                   (event.key.key == SDLK_ESCAPE || event.key.key == SDLK_BACKSPACE)) {
+            return true;
+        }
+    }
     int move = 0, finish = 0; // finish: 1 accept, 2 cancel
     if (event.type == SDL_EVENT_KEY_DOWN) {
         const SDL_Keycode key = event.key.key;
@@ -1558,7 +1582,7 @@ bool CapturesInput() {
 }
 
 void BeginChoice(const std::string& title, const std::vector<std::string>& items,
-                 std::vector<SanctuaryPng::Image> pictures, int focus) {
+                 std::vector<SanctuaryPng::Image> pictures, int focus, bool wait_release) {
     std::scoped_lock lock{imgui_mutex};
     RetireChoiceTextures();
     choice_pictures = std::move(pictures);
@@ -1568,6 +1592,8 @@ void BeginChoice(const std::string& title, const std::vector<std::string>& items
     choice_index = focus >= 0 && focus < int(items.size()) ? focus : 0;
     choice_result = -1;
     choice_owner = 0;
+    choice_wait_release = wait_release;
+    choice_release_deadline = wait_release ? SDL_GetTicks() + 750 : 0;
     choice_active = true;
 }
 

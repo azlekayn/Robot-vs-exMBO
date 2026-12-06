@@ -578,9 +578,35 @@ s32 PS4_SYSV_ABI sceNpMatching2SignalingGetConnectionStatus(OrbisNpMatching2Cont
     constexpr s32 kInactive = 0;
     constexpr s32 kPending = 1;
     constexpr s32 kActive = 2;
-    const auto room_it = ctx->room_cache.find(roomId);
-    const bool in_room = room_it != ctx->room_cache.end() &&
-                         room_it->second.members.find(memberId) != room_it->second.members.end();
+    bool in_room = false;
+    s32 status = kInactive;
+    u32 peer_addr = 0;
+    u16 peer_port = 0;
+    {
+        // The handshake worker inserts/erases peers on its own thread; summarize under the lock.
+        std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
+        const auto room_it = ctx->room_cache.find(roomId);
+        in_room = room_it != ctx->room_cache.end() &&
+                  room_it->second.members.find(memberId) != room_it->second.members.end();
+        if (in_room) {
+            auto peer_it = ctx->peers.find(memberId);
+            if (peer_it == ctx->peers.end()) {
+                PeerInfo pi{};
+                pi.member_id = memberId;
+                pi.status = kPending;
+                const auto member_it = room_it->second.members.find(memberId);
+                if (member_it != room_it->second.members.end()) {
+                    pi.addr = member_it->second.addr;
+                    pi.port = member_it->second.port;
+                    pi.online_id = member_it->second.np_id.handle;
+                }
+                peer_it = ctx->peers.emplace(memberId, pi).first;
+            }
+            status = peer_it->second.status == kActive ? kActive : kPending;
+            peer_addr = peer_it->second.addr;
+            peer_port = peer_it->second.port;
+        }
+    }
 
     if (!in_room) {
         if (connStatus) {
@@ -590,33 +616,18 @@ s32 PS4_SYSV_ABI sceNpMatching2SignalingGetConnectionStatus(OrbisNpMatching2Cont
         return ORBIS_OK;
     }
 
-    auto peer_it = ctx->peers.find(memberId);
-    if (peer_it == ctx->peers.end()) {
-        PeerInfo pi{};
-        pi.member_id = memberId;
-        pi.status = kPending;
-        const auto member_it = room_it->second.members.find(memberId);
-        if (member_it != room_it->second.members.end()) {
-            pi.addr = member_it->second.addr;
-            pi.port = member_it->second.port;
-            pi.online_id = member_it->second.np_id.handle;
-        }
-        peer_it = ctx->peers.emplace(memberId, pi).first;
-    }
-
-    const s32 status = peer_it->second.status == kActive ? kActive : kPending;
     if (connStatus) {
         *connStatus = status;
     }
     if (peerAddr) {
-        *reinterpret_cast<u32*>(peerAddr) = peer_it->second.addr;
+        *reinterpret_cast<u32*>(peerAddr) = peer_addr;
     }
     if (peerPort) {
-        *peerPort = peer_it->second.port;
+        *peerPort = peer_port;
     }
 
     LOG_INFO(Lib_NpMatching2, "member={} is in room={}, status={} addr={:#x}:{}", memberId, roomId,
-             status, peer_it->second.addr, Libraries::Net::sceNetNtohs(peer_it->second.port));
+             status, peer_addr, Libraries::Net::sceNetNtohs(peer_port));
     return ORBIS_OK;
 }
 

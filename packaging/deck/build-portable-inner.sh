@@ -87,13 +87,16 @@ for s in src/ngs2/*.cpp; do
         -c "$s" -o "$o/ngs2/$(basename "${s%.cpp}").o"
 done
 
+"$CXX" -std=c++20 -O2 -g -Wall -Wextra -Werror \
+    -c src/crash_handler_cpp.cpp -o "$o/ngs2/crash_handler_cpp.o"
+
 "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -mgeneral-regs-only \
     -c src/isa_emulate.c -o "$o/isa_emulate.o"
 
 libs="vulkan sdl3 libavcodec libavutil libswscale"
 "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -no-pie \
     $(pkg-config --cflags $libs) -I. -Isrc \
-    src/probe.c src/runtime*.c src/cpu_check.c src/env_compat.c src/vulkan_smoke.c \
+    src/probe.c src/crash_handler.c src/runtime*.c src/cpu_check.c src/env_compat.c src/vulkan_smoke.c \
     "$o/isa_emulate.o" src/isa_rewrite.c "$o"/ngs2/*.o "$o/libatrac9.a" \
     -lstdc++ -lm -L"$o/gpu" -lexmbogpu \
     -Wl,-rpath,'$ORIGIN/gpu' -rdynamic \

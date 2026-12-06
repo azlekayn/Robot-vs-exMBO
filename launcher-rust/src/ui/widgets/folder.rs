@@ -39,12 +39,20 @@ pub fn folder<'a>(
         .padding([6, 10])
         .width(Fill)
         .style(theme::text_input_dark);
-    let browse = button(text(tr(lang, "Browse…")))
-        .style(theme::button_flat)
-        .on_press(Message::Browse(key.to_string()));
-    let open = button(text(tr(lang, "Open")))
-        .style(theme::button_flat)
-        .on_press_maybe(open.map(Message::OpenFolder));
+    let browse = crate::ui::nav::tag(
+        &crate::ui::nav::action_id(&format!("folder-browse:{key}")),
+        button(text(tr(lang, "Browse…")))
+            .style(theme::button_flat)
+            .on_press(Message::Browse(key.to_string()))
+            .into(),
+    );
+    let open = crate::ui::nav::tag(
+        &crate::ui::nav::action_id(&format!("folder-open:{key}")),
+        button(text(tr(lang, "Open")))
+            .style(theme::button_flat)
+            .on_press_maybe(open.map(Message::OpenFolder))
+            .into(),
+    );
     // Right to left the line is mirrored: the buttons first, the name against the right edge.
     let line = if rtl {
         // The text keeps its own alignment: an explicit one hides Arabic text in iced 0.14.

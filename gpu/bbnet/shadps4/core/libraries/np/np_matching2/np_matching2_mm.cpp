@@ -169,6 +169,20 @@ void DispatchRequestComplete(const PendingRequest& pr, ShadNet::ErrorType error,
 
     const s32 error_code = (error == ShadNet::ErrorType::NoError) ? 0 : static_cast<s32>(error);
 
+    // The matching server answers Unauthorized (23) for a request that arrives on a connection
+    // which is not signed in. The usual cause is the same player name/ID signing in again: the
+    // server closes the earlier session. A bare "23" reaches the game's error dialog, so say what
+    // happened in words and record it for net-diag.
+    if (error == ShadNet::ErrorType::Unauthorized) {
+        LOG_WARNING(Lib_NpMatching2,
+                    "matching2 request rejected: this session is not signed in (is the same player "
+                    "name connected twice?). Sign in again or use a different player name");
+        if (sanctuary_net_diag_enabled()) {
+            sanctuary_net_diag_event("matching", "unauthorized",
+                                     "\"reason\":\"session_not_signed_in\"");
+        }
+    }
+
     if (pr.req_event == ORBIS_NP_MATCHING2_CONTEXT_EVENT_STARTED ||
         pr.req_event == ORBIS_NP_MATCHING2_CONTEXT_EVENT_STOPPED) {
         PendingEvent ev{};
@@ -196,8 +210,11 @@ void DispatchRequestComplete(const PendingRequest& pr, ShadNet::ErrorType error,
     std::shared_ptr<CallbackPayload> request_payload_owner;
 
     if (error_code == 0) {
-        const OrbisNpMatching2RoomId diag_room_before =
-            static_cast<OrbisNpMatching2RoomId>(ctx->room_id);
+        OrbisNpMatching2RoomId diag_room_before = 0;
+        {
+            std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
+            diag_room_before = static_cast<OrbisNpMatching2RoomId>(ctx->room_id);
+        }
         request_payload_owner = std::make_shared<CallbackPayload>();
         ctx->request_payload_override = request_payload_owner.get();
         const std::string proto = ExtractProtoBytes(body);
@@ -267,15 +284,25 @@ void DispatchRequestComplete(const PendingRequest& pr, ShadNet::ErrorType error,
                 const bool creating =
                     pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_CREATE_JOIN_ROOM ||
                     pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_CREATE_JOIN_ROOM_A;
-                const std::string room_alias =
-                    sanctuary_net_diag_alias("room", ctx->room_id);
-                const auto room_it = ctx->room_cache.find(ctx->room_id);
-                const bool owner = room_it != ctx->room_cache.end() && room_it->second.owner;
+                u32 diag_room_id = 0;
+                OrbisNpMatching2WorldId diag_world_id = 0;
+                OrbisNpMatching2LobbyId diag_lobby_id = 0;
+                bool owner = false;
+                {
+                    std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
+                    diag_room_id = ctx->room_id;
+                    const auto room_it = ctx->room_cache.find(diag_room_id);
+                    if (room_it != ctx->room_cache.end()) {
+                        owner = room_it->second.owner;
+                        diag_world_id = room_it->second.world_id;
+                        diag_lobby_id = room_it->second.lobby_id;
+                    }
+                }
+                const std::string room_alias = sanctuary_net_diag_alias("room", diag_room_id);
                 const std::string fields =
-                    "\"room\":\"" + room_alias + "\",\"world\":" +
-                    std::to_string(room_it != ctx->room_cache.end() ? room_it->second.world_id : 0) +
-                    ",\"lobby\":" +
-                    std::to_string(room_it != ctx->room_cache.end() ? room_it->second.lobby_id : 0) +
+                    "\"room\":\"" + room_alias +
+                    "\",\"world\":" + std::to_string(diag_world_id) +
+                    ",\"lobby\":" + std::to_string(diag_lobby_id) +
                     ",\"owner\":" + (owner ? "true" : "false");
                 sanctuary_net_diag_event("matching", creating ? "room_create" : "room_join",
                                          fields.c_str());
@@ -303,12 +330,16 @@ void DispatchRequestComplete(const PendingRequest& pr, ShadNet::ErrorType error,
     ScheduleEvent(std::move(ev));
 
     if (error_code == 0 && (pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_JOIN_ROOM ||
-                            pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_JOIN_ROOM_A)) {
-        StartMatching2SignalingForRoomPeers(*ctx, ctx->room_id);
-    } else if (error_code == 0 &&
-               (pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_CREATE_JOIN_ROOM ||
-                pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_CREATE_JOIN_ROOM_A)) {
-        StartMatching2SignalingForRoomPeers(*ctx, ctx->room_id);
+                            pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_JOIN_ROOM_A ||
+                            pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_CREATE_JOIN_ROOM ||
+                            pr.req_event ==
+                                ORBIS_NP_MATCHING2_REQUEST_EVENT_CREATE_JOIN_ROOM_A)) {
+        u32 room_id = 0;
+        {
+            std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
+            room_id = ctx->room_id;
+        }
+        StartMatching2SignalingForRoomPeers(*ctx, room_id);
     }
 }
 
@@ -328,14 +359,11 @@ void AppendEventMemberBinAttrs(CallbackPayload& p, const MemberCache& mc) {
     }
 }
 
-void BuildMemberUpdate(CallbackPayload& p, const RoomCache& rc, const MemberCache& mc,
-                       OrbisNpMatching2EventCause cause, bool a_variant) {
-    if (mc.group_id != 0) {
-        auto grp_it = rc.groups.find(mc.group_id);
-        if (grp_it != rc.groups.end()) {
-            p.room_groups.resize(1);
-            p.room_groups[0] = grp_it->second;
-        }
+void BuildMemberUpdate(CallbackPayload& p, const OrbisNpMatching2RoomGroup* group,
+                       const MemberCache& mc, OrbisNpMatching2EventCause cause, bool a_variant) {
+    if (group) {
+        p.room_groups.resize(1);
+        p.room_groups[0] = *group;
     }
 
     AppendEventMemberBinAttrs(p, mc);
@@ -403,40 +431,79 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
 
     switch (event) {
     case ORBIS_NP_MATCHING2_ROOM_EVENT_MEMBER_JOINED: {
-        auto room_it = ctx->room_cache.find(room_id);
-        if (room_it == ctx->room_cache.end()) {
-            return;
-        }
-        MemberCache& mc = room_it->second.members[member_id];
-        mc = MemberCache{};
-        mc.member_id = member_id;
-        mc.team_id = static_cast<OrbisNpMatching2TeamId>(n.member_team_id);
-        mc.nat_type = static_cast<OrbisNpMatching2NatType>(n.member_nat_type);
-        mc.flag_attr = n.member_flag_attr;
-        mc.group_id = static_cast<OrbisNpMatching2RoomGroupId>(n.member_group_id);
-        mc.join_date = n.member_join_date;
-        mc.addr = IpStringToAddr(n.member_addr);
-        mc.port = Libraries::Net::sceNetHtons(static_cast<u16>(n.member_port));
-        SetNpId(mc.np_id, n.member_npid);
-        mc.account_id = static_cast<Libraries::Np::OrbisNpAccountId>(n.member_account_id);
-        mc.platform = static_cast<Libraries::Np::OrbisNpPlatformType>(n.member_platform);
-        if (member_id == ctx->my_member_id) {
-            Libraries::Net::SetP2PSelfEndpoint(mc.addr, mc.port);
-        }
-        for (const auto& a : n.member_bin_attrs) {
-            MemberBinCache& b = mc.bins[a.attr_id];
-            b.id = static_cast<OrbisNpMatching2AttributeId>(a.attr_id);
-            b.data = a.data;
-        }
+        MemberCache mc{};
+        OrbisNpMatching2RoomGroup group{};
+        bool have_group = false;
+        bool is_self = false;
+        u32 self_addr = 0;
+        u16 self_port = 0;
+        bool add_known = false;
+        u32 known_addr = 0;
+        u16 known_port = 0;
+        {
+            // The handshake worker iterates room_cache.members and peers: publish the new member
+            // under the context lock, keep a copy for the payload, and touch the transport after.
+            std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
+            auto room_it = ctx->room_cache.find(room_id);
+            if (room_it == ctx->room_cache.end()) {
+                return;
+            }
+            mc = MemberCache{};
+            mc.member_id = member_id;
+            mc.team_id = static_cast<OrbisNpMatching2TeamId>(n.member_team_id);
+            mc.nat_type = static_cast<OrbisNpMatching2NatType>(n.member_nat_type);
+            mc.flag_attr = n.member_flag_attr;
+            mc.group_id = static_cast<OrbisNpMatching2RoomGroupId>(n.member_group_id);
+            mc.join_date = n.member_join_date;
+            mc.addr = IpStringToAddr(n.member_addr);
+            mc.port = Libraries::Net::sceNetHtons(static_cast<u16>(n.member_port));
+            SetNpId(mc.np_id, n.member_npid);
+            mc.account_id = static_cast<Libraries::Np::OrbisNpAccountId>(n.member_account_id);
+            mc.platform = static_cast<Libraries::Np::OrbisNpPlatformType>(n.member_platform);
+            if (member_id == ctx->my_member_id) {
+                // Only remember our own endpoint when the server actually published one: (0,0)
+                // would make the self-check redirect and the "is this destination me" test
+                // addressless.
+                is_self = mc.addr != 0 && mc.port != 0;
+                self_addr = mc.addr;
+                self_port = mc.port;
+            }
+            for (const auto& a : n.member_bin_attrs) {
+                MemberBinCache& b = mc.bins[a.attr_id];
+                b.id = static_cast<OrbisNpMatching2AttributeId>(a.attr_id);
+                b.data = a.data;
+            }
+            room_it->second.members[member_id] = mc;
 
-        PeerInfo pi{};
-        pi.member_id = member_id;
-        pi.addr = mc.addr;
-        pi.port = mc.port;
-        SetNpOnlineId(pi.online_id, n.member_npid);
-        ctx->peers[member_id] = pi;
-        if (member_id != ctx->my_member_id) {
-            Libraries::Net::P2PAddKnownPeerEndpoint(mc.addr, mc.port);
+            // A member notification repeats for every join and re-join. An endpoint learned from
+            // that member's own Offer/Accept (a symmetric-NAT source port) must survive the
+            // server's older copy; only an unlearned peer takes the server's endpoint. Writing a
+            // server endpoint with port 0 is never useful.
+            PeerInfo& peer = ctx->peers[member_id];
+            if (!peer.endpoint_learned && mc.addr != 0 && mc.port != 0) {
+                peer.addr = mc.addr;
+                peer.port = mc.port;
+            }
+            peer.member_id = member_id;
+            SetNpOnlineId(peer.online_id, n.member_npid);
+            if (member_id != ctx->my_member_id) {
+                add_known = mc.addr != 0 && mc.port != 0;
+                known_addr = mc.addr;
+                known_port = mc.port;
+            }
+            if (mc.group_id != 0) {
+                const auto grp_it = room_it->second.groups.find(mc.group_id);
+                if (grp_it != room_it->second.groups.end()) {
+                    group = grp_it->second;
+                    have_group = true;
+                }
+            }
+        }
+        if (is_self) {
+            Libraries::Net::SetP2PSelfEndpoint(self_addr, self_port);
+        }
+        if (add_known) {
+            Libraries::Net::P2PAddKnownPeerEndpoint(known_addr, known_port);
         }
 
         if (sanctuary_net_diag_enabled()) {
@@ -447,17 +514,56 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
             sanctuary_net_diag_event("matching", "room_member_join", fields.c_str());
         }
 
-        BuildMemberUpdate(p, room_it->second, mc, cause, ctx->a_variant);
+        BuildMemberUpdate(p, have_group ? &group : nullptr, mc, cause, ctx->a_variant);
         break;
     }
     case ORBIS_NP_MATCHING2_ROOM_EVENT_MEMBER_LEFT: {
-        auto room_it = ctx->room_cache.find(room_id);
-        if (room_it == ctx->room_cache.end()) {
-            return;
-        }
-        auto mem_it = room_it->second.members.find(member_id);
-        if (mem_it == room_it->second.members.end()) {
-            return;
+        MemberCache mc{};
+        OrbisNpMatching2RoomGroup group{};
+        bool have_group = false;
+        u32 dead_addr = 0;
+        u16 dead_port = 0;
+        {
+            std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
+            auto room_it = ctx->room_cache.find(room_id);
+            if (room_it == ctx->room_cache.end()) {
+                return;
+            }
+            auto mem_it = room_it->second.members.find(member_id);
+            if (mem_it == room_it->second.members.end()) {
+                return;
+            }
+            mc = mem_it->second;
+            dead_addr = mc.addr;
+            dead_port = mc.port;
+            if (mc.group_id != 0) {
+                const auto grp_it = room_it->second.groups.find(mc.group_id);
+                if (grp_it != room_it->second.groups.end()) {
+                    group = grp_it->second;
+                    have_group = true;
+                }
+            }
+            room_it->second.members.erase(mem_it);
+            ctx->peers.erase(member_id);
+            // Drop relay rules/grants that named the departed member.
+            for (auto it = ctx->relay_rules.begin(); it != ctx->relay_rules.end();) {
+                it = it->first == member_id ? ctx->relay_rules.erase(it) : std::next(it);
+            }
+            for (auto it = ctx->relay_grants.begin(); it != ctx->relay_grants.end();) {
+                it = (it->second.src_member == member_id || it->second.dst_member == member_id ||
+                      it->second.relay_member == member_id)
+                         ? ctx->relay_grants.erase(it)
+                         : std::next(it);
+            }
+            if (room_it->second.signaling_main_member == member_id) {
+                // The server promotes the lowest remaining member id; mirror it so relay
+                // assignments keep a valid authority after the host leaves.
+                room_it->second.signaling_main_member =
+                    room_it->second.members.empty()
+                        ? 0
+                        : static_cast<OrbisNpMatching2RoomMemberId>(
+                              room_it->second.members.begin()->first);
+            }
         }
         if (sanctuary_net_diag_enabled()) {
             const std::string room_alias = sanctuary_net_diag_alias("room", room_id);
@@ -466,13 +572,11 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
                 "\"room\":\"" + room_alias + "\",\"member\":\"" + member_alias + "\"";
             sanctuary_net_diag_event("matching", "room_member_leave", fields.c_str());
         }
-        BuildMemberUpdate(p, room_it->second, mem_it->second, cause, ctx->a_variant);
+        BuildMemberUpdate(p, have_group ? &group : nullptr, mc, cause, ctx->a_variant);
         QueueMatching2SignalingEvent(*ctx, room_id, member_id,
                                      ORBIS_NP_MATCHING2_SIGNALING_EVENT_DEAD,
                                      ORBIS_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_PEER);
-        Libraries::Net::P2PClearPeerEndpoint(mem_it->second.addr, mem_it->second.port);
-        room_it->second.members.erase(mem_it);
-        ctx->peers.erase(member_id);
+        Libraries::Net::P2PClearPeerEndpoint(dead_addr, dead_port);
         break;
     }
     case ORBIS_NP_MATCHING2_ROOM_EVENT_KICKEDOUT: {
@@ -485,6 +589,7 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
         break;
     }
     case ORBIS_NP_MATCHING2_ROOM_EVENT_UPDATED_ROOM_DATA_INTERNAL: {
+        std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
         auto room_it = ctx->room_cache.find(room_id);
         if (room_it == ctx->room_cache.end()) {
             return;
@@ -652,11 +757,16 @@ void HandleRoomMessage(const ShadNet::NotifyRoomMessage& n) {
     const auto room_id = static_cast<OrbisNpMatching2RoomId>(n.room_id);
     const auto src_member_id = static_cast<OrbisNpMatching2RoomMemberId>(n.src_member_id);
     const MemberCache* src_member = nullptr;
-    const auto room_it = ctx->room_cache.find(room_id);
-    if (room_it != ctx->room_cache.end()) {
-        const auto member_it = room_it->second.members.find(src_member_id);
-        if (member_it != room_it->second.members.end()) {
-            src_member = &member_it->second;
+    MemberCache src_snapshot{};
+    {
+        std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
+        const auto room_it = ctx->room_cache.find(room_id);
+        if (room_it != ctx->room_cache.end()) {
+            const auto member_it = room_it->second.members.find(src_member_id);
+            if (member_it != room_it->second.members.end()) {
+                src_snapshot = member_it->second;
+                src_member = &src_snapshot;
+            }
         }
     }
 

@@ -41,6 +41,66 @@ import port_api
 # The only title-id shape the cache may use; the same rule as trophies::cache_path.
 TITLE_ID_RE = re.compile(r'^[A-Z]{4}[0-9]{5}$')
 
+# Windows NTSTATUS exit codes are crashes, not exit statuses: Python reports them signed (an
+# access violation is -1073741819 for 0xC0000005) and `sys.exit()` ends up as a bare 1/-1 under
+# Wine. Naming them here gives a tester a code that can be searched for, and the launcher reads
+# the same line back for its crash message. Only the common ones: an unknown code keeps its hex.
+NTSTATUS_NAMES = {
+    # The port's own runtime exit codes (src/probe.c, vk_device_lost.cpp), which are ordinary
+    # process statuses rather than NTSTATUS values but are just as opaque in a tester's log.
+    23: 'GPU library assertion',
+    24: 'GPU device lost',
+    0x80000003: 'breakpoint',
+    0xC0000005: 'access violation',
+    0xC0000006: 'in-page error',
+    0xC0000017: 'out of memory',
+    0xC000001D: 'illegal instruction',
+    0xC0000025: 'noncontinuable exception',
+    0xC000008C: 'array bounds exceeded',
+    0xC0000094: 'integer division by zero',
+    0xC00000FD: 'stack overflow',
+    0xC0000135: 'DLL not found',
+    0xC0000139: 'entry point not found',
+    0xC0000142: 'DLL initialization failed',
+    0xC0000374: 'heap corruption',
+    0xC0000409: 'stack buffer overrun (fast fail)',
+    0xC000041D: 'unhandled exception in callback',
+    0xC0000602: 'fail-fast exception',
+    0xE06D7363: 'C++ exception',
+}
+
+
+def exit_code_label(code, windows=WINDOWS):
+    """The line for a process return code: `exit code 0xC0000005 (access violation)`."""
+    value = code & 0xFFFFFFFF
+    if not windows:
+        return f'exit code {code}'
+    label = f'exit code 0x{value:08X}'
+    name = NTSTATUS_NAMES.get(value)
+    if name:
+        return f'{label} ({name})'
+    if value > 0xFF:  # a status-looking value with no name: keep both readings
+        return f'{label} ({code})'
+    return label
+
+
+def reported_exit_status(code, windows=WINDOWS):
+    """The script's own exit status: the real crash code is logged, not passed on as a status.
+
+    Windows truncates a negative or 32-bit status in the process exit path, so returning it would
+    lose it again. A deliberate small exit code (1, 2, 20, ...) is kept as it is.
+    """
+    value = code & 0xFFFFFFFF
+    if windows and (code < 0 or value > 0xFF):
+        return 1
+    return code
+
+
+def report_exit_code(code, windows=WINDOWS):
+    """Writes the real code to the log (stderr is merged into last_run.log by the launcher)."""
+    if windows and code:
+        print(exit_code_label(code), file=sys.stderr, flush=True)
+
 
 def fail(message):
     print(message, file=sys.stderr)
@@ -104,13 +164,15 @@ def run_script(name, *args, capture=False, check=True):
         if not check:
             return result.returncode, result.stdout
         if result.returncode:
-            sys.exit(result.returncode)
+            report_exit_code(result.returncode)
+            sys.exit(reported_exit_status(result.returncode))
         return result.stdout
     # stdin given: the output handles are passed explicitly (a windowed launcher child would
     # get none otherwise).
     result = subprocess.run(command, stdin=subprocess.DEVNULL, env=env, creationflags=no_console())
     if result.returncode:
-        sys.exit(result.returncode)
+        report_exit_code(result.returncode)
+        sys.exit(reported_exit_status(result.returncode))
     return None
 
 
@@ -678,7 +740,11 @@ def main():
                 presence = discord_presence.Presence(pid=process.pid) if discord_presence else None
             except (OSError, RuntimeError):
                 print('Discord presence unavailable; the game will continue', flush=True)
-            return process.wait()
+            code = process.wait()
+            # Windows reports a crash as a signed NTSTATUS (0xC0000005 is -1073741819). Log the
+            # real code for last_run.log/last_run.jsonl and return a status the OS keeps.
+            report_exit_code(code)
+            return reported_exit_status(code)
         finally:
             if presence:
                 presence.close()

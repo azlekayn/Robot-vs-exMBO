@@ -19,10 +19,12 @@ pub const CRASH_LOG: &str = "last_crash.log";
 const TAIL_LINES: usize = 40;
 const LINE_CHARS: usize = 220;
 
-/// Copies `last_run.log` to `last_crash.log` in the same folder.
-pub fn keep_crash_log(run_log: &Path) -> std::io::Result<()> {
+/// Copies `last_run.log` to `last_crash.log` in the same folder, redacting home paths on the way:
+/// the kept log may be attached to a public bug report.
+pub fn keep_crash_log(run_log: &Path, home: Option<&str>) -> std::io::Result<()> {
     let target = run_log.with_file_name(CRASH_LOG);
-    std::fs::copy(run_log, target).map(|_| ())
+    let text = std::fs::read_to_string(run_log)?;
+    std::fs::write(target, redact(&text, home))
 }
 
 /// `text` with the user's home folder and any `/home/<name>`, `/Users/<name>` or
@@ -71,6 +73,21 @@ fn redact_prefix(text: &str, prefix: &str, separators: &[char], drive: bool) -> 
             from = name_start;
             continue;
         }
+        // Another pass already replaced the account name (`<redacted>` or `player-3`); leave
+        // it alone so the readable tail of the path is not collapsed to `~`.
+        let name = &text[name_start..name_end];
+        if name.starts_with('<')
+            || name
+                .chars()
+                .next()
+                .is_some_and(|ch| ('\u{E000}'..='\u{F8FF}').contains(&ch))
+            || name.strip_prefix("player-").is_some_and(|rest| {
+                !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        {
+            from = name_end;
+            continue;
+        }
         out.push_str(&text[rest..start]);
         out.push('~');
         rest = name_end;
@@ -115,13 +132,24 @@ pub fn gpu_name(log: &str) -> String {
 /// The pre-filled bug form for a start that ended with `code`, or `None` when this build has no
 /// configured issue page.
 pub fn issue_url(version: &str, code: i32, log: &str, home: Option<&str>) -> Option<String> {
+    issue_url_text(version, &code.to_string(), log, home)
+}
+
+/// `issue_url` with the code already formatted (`0xC0000005 (access violation)`), so a Windows
+/// crash report names the real status and not the -1 the process exit carried.
+pub fn issue_url_text(
+    version: &str,
+    code: &str,
+    log: &str,
+    home: Option<&str>,
+) -> Option<String> {
     let base = new_issue_url()?;
     Some(issue_url_for(&base, version, code, log, home))
 }
 
 /// The form for an explicit issue URL (kept separate so the encoding is testable without a
 /// build-time page).
-fn issue_url_for(issue: &str, version: &str, code: i32, log: &str, home: Option<&str>) -> String {
+fn issue_url_for(issue: &str, version: &str, code: &str, log: &str, home: Option<&str>) -> String {
     let log = redact(log, home);
     let description = format!(
         "The game closed with an error (exit code {code}).\n\n\
@@ -198,7 +226,7 @@ mod tests {
     fn the_issue_url_fills_the_bug_form() {
         let log = "GPU: using NVIDIA GeForce RTX 4070\nSettings: /home/user/x.ini\nHost fault (signal 11)\n";
         let issue = "https://bugs.example/owner/repo/issues/new";
-        let url = issue_url_for(issue, "0.6.5", 139, log, None);
+        let url = issue_url_for(issue, "0.6.5", "139", log, None);
         assert!(url.starts_with(&format!("{issue}?template=bug_report.yml&title=Crash")));
         assert!(url.contains("&version=v0.6.5&"));
         assert!(url.contains("&gpu=NVIDIA%20GeForce%20RTX%204070&"));
@@ -218,10 +246,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let run = dir.path().join("last_run.log");
         std::fs::write(&run, "boom").unwrap();
-        keep_crash_log(&run).unwrap();
+        keep_crash_log(&run, None).unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.path().join(CRASH_LOG)).unwrap(),
             "boom"
         );
+    }
+
+    #[test]
+    fn the_kept_crash_log_has_home_paths_redacted() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("last_run.log");
+        std::fs::write(
+            &run,
+            "Crash: std::terminate (uncaught exception: open /home/deck/Games/x.ini)\n\
+             Settings: C:\\Users\\Ana\\port.ini\n",
+        )
+        .unwrap();
+        keep_crash_log(&run, Some("/home/deck")).unwrap();
+        let kept = std::fs::read_to_string(dir.path().join(CRASH_LOG)).unwrap();
+        assert!(kept.contains("open ~/Games/x.ini"), "{kept}");
+        assert!(kept.contains("Settings: ~\\port.ini"), "{kept}");
+        assert!(!kept.contains("/home/deck"), "{kept}");
+        assert!(!kept.contains("Ana"), "{kept}");
     }
 }

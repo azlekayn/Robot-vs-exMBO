@@ -28,11 +28,15 @@ int main() {
           "internet member shown to internet peer");
     check(ForRecipient(false, false, "198.51.100.20", "203.0.113.10") == "198.51.100.20",
           "internet member shown to LAN peer");
-    // No known public address: leave the observed one (the caller warns once).
-    check(ForRecipient(true, true, "192.0.2.10", "") == "192.0.2.10",
-          "unknown public IP leaves member alone");
-    check(ForRecipient(true, true, "192.0.2.10", "not-an-ip") == "192.0.2.10",
-          "invalid public IP leaves member alone");
+    // No known public address: redact. The LAN address is current but only usable inside the
+    // LAN, and publishing it to an INTERNET recipient discloses it (the caller warns once).
+    check(ForRecipient(true, true, "192.0.2.10", "").empty(),
+          "unknown public IP redacts the LAN address");
+    check(ForRecipient(true, true, "192.0.2.10", "not-an-ip").empty(),
+          "invalid public IP redacts the LAN address");
+    // A non-IPv4 LOCAL member cannot be substituted either; it is redacted for the same reason.
+    check(ForRecipient(true, true, "2001:db8::1", "").empty(),
+          "LAN IPv6 member redacted without a public address");
     // IPv6 members are not represented by an IPv4 public address.
     check(ForRecipient(true, true, "2001:db8::1", "203.0.113.10") == "2001:db8::1",
           "IPv6 member unchanged");

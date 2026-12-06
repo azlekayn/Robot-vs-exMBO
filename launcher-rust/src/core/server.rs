@@ -22,6 +22,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::core::i18n::{tr, tr_fmt};
+use crate::core::invite::is_public_ipv4;
 use crate::core::paths::Paths;
 use crate::core::store::Store;
 
@@ -99,12 +101,139 @@ pub struct ServerStatus {
     pub udp_bound: bool,
     /// "off", "searching", "mapped", "no_router" or "refused"; empty for an older server.
     pub upnp: String,
+    /// Seconds until the mapper retries after a failure (0 when it is mapping or idle).
+    pub upnp_retry_in: u64,
+    /// "public", "private", "cgnat" or "unknown": the class of the router's WAN address.
+    pub wan: String,
+    /// "argument" for --public-ip, "upnp" for the IGD, empty when unknown.
+    pub public_ip_source: String,
     pub totals: Totals,
     pub players: Vec<Player>,
     pub rooms: Vec<Room>,
     /// This host's advertised public IPv4, when `/status` detail is available (empty if the
     /// server has no public address yet).
     pub public_ip: String,
+}
+
+/// Why hosting may not work, as the Network page and the invite-code toast explain it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostState {
+    /// The bundled server is not running, so there is nothing to map yet.
+    ServerNotRunning,
+    /// The Open ports automatically (UPnP) switch is off.
+    UpnpOff,
+    /// The mapper is looking for the router.
+    Searching,
+    /// The ports are open and the public address is known.
+    PortsOpen,
+    /// The ports are open, but the router did not report a public address.
+    NoPublicAddress,
+    /// The WAN address is private or 100.64/10: internet hosting cannot work.
+    Cgnat,
+    /// No UPnP router answered; the user has to forward the ports.
+    UpnpUnavailable,
+    /// The router answered but refused the mapping.
+    UpnpRefused,
+    /// /status has no UPnP field yet (an older server, or it is still starting).
+    Unknown,
+}
+
+/// 100.64.0.0/10, the shared address space of carrier-grade NAT.
+pub fn is_cgnat_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    a == 100 && (64..=127).contains(&b)
+}
+
+/// The hosting state from what `/status` reports. `configured` is the public IP the player typed
+/// (empty when they rely on the server's detection) and is checked first: a private or CGNAT
+/// address there cannot be used for an invite code, whatever the router says.
+pub fn classify_host(
+    running: bool,
+    upnp_enabled: bool,
+    status: Option<&ServerStatus>,
+    configured: Option<Ipv4Addr>,
+) -> HostState {
+    if !running {
+        return HostState::ServerNotRunning;
+    }
+    if let Some(ip) = configured {
+        if is_cgnat_ipv4(ip) || !is_public_ipv4(ip) {
+            return HostState::Cgnat;
+        }
+    }
+    let configured_public = configured.is_some();
+    if !upnp_enabled {
+        return HostState::UpnpOff;
+    }
+    let Some(status) = status else {
+        return HostState::Unknown;
+    };
+    let detected = status.public_ip.trim().parse::<Ipv4Addr>().ok();
+    if detected.is_some_and(|ip| is_cgnat_ipv4(ip) || !is_public_ipv4(ip)) {
+        return HostState::Cgnat;
+    }
+    match status.upnp.as_str() {
+        "mapped" => match status.wan.as_str() {
+            "cgnat" | "private" => HostState::Cgnat,
+            "public" => HostState::PortsOpen,
+            _ if configured_public || !status.public_ip.trim().is_empty() => HostState::PortsOpen,
+            _ => HostState::NoPublicAddress,
+        },
+        "searching" => HostState::Searching,
+        "no_router" => HostState::UpnpUnavailable,
+        "refused" => HostState::UpnpRefused,
+        _ => HostState::Unknown,
+    }
+}
+
+/// The user-facing text for a hosting state, in `lang`, naming the actual ports in use.
+pub fn host_status_message(lang: &str, state: HostState, tcp: u16, udp: u16, p2p: u16) -> String {
+    let ports = [
+        tcp.to_string(),
+        udp.to_string(),
+        p2p.to_string(),
+    ];
+    match state {
+        HostState::ServerNotRunning => {
+            tr(lang, "The server is not running. Start hosting first.").to_string()
+        }
+        HostState::UpnpOff => tr_fmt(
+            lang,
+            "Automatic port opening is off. Forward TCP {} and UDP {} (plus the P2P port {}) to this PC, or turn on UPnP.",
+            &[&ports[0], &ports[1], &ports[2]],
+        ),
+        HostState::Searching => {
+            tr(lang, "Asking your router to open the ports…").to_string()
+        }
+        HostState::PortsOpen => tr(
+            lang,
+            "Ports opened on your router. Your invite code works for internet friends.",
+        )
+        .to_string(),
+        HostState::NoPublicAddress => tr(
+            lang,
+            "The router opened the ports but did not report a public IPv4 address. Set your public IP above or check the router's WAN status.",
+        )
+        .to_string(),
+        HostState::Cgnat => tr(
+            lang,
+            "Your connection is behind carrier-grade NAT: the router's WAN address is private, so hosting over the internet won't work. Let someone else host, or use a VPN such as Tailscale.",
+        )
+        .to_string(),
+        HostState::UpnpUnavailable => tr_fmt(
+            lang,
+            "Your router didn't open the port: UPnP is unavailable. Enable UPnP on the router or forward TCP {} and UDP {} (plus the P2P port {}) to this PC.",
+            &[&ports[0], &ports[1], &ports[2]],
+        ),
+        HostState::UpnpRefused => tr_fmt(
+            lang,
+            "Your router refused to open the port. Enable UPnP on the router or forward TCP {} and UDP {} (plus the P2P port {}) to this PC.",
+            &[&ports[0], &ports[1], &ports[2]],
+        ),
+        HostState::Unknown => {
+            tr(lang, "Port status appears while the server is running.").to_string()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -3636,5 +3765,99 @@ mod tests {
         config.status_port = 1; // nothing there
         assert!(!probe_once(&config).ready);
         drop(listener);
+    }
+}
+
+#[cfg(test)]
+mod hosting_tests {
+    use super::*;
+
+    fn status(upnp: &str, public_ip: &str, wan: &str) -> ServerStatus {
+        ServerStatus {
+            upnp: upnp.to_string(),
+            public_ip: public_ip.to_string(),
+            wan: wan.to_string(),
+            ..ServerStatus::default()
+        }
+    }
+
+    #[test]
+    fn hosting_states_name_the_failure() {
+        assert_eq!(
+            classify_host(false, true, None, None),
+            HostState::ServerNotRunning
+        );
+        assert_eq!(
+            classify_host(true, false, None, None),
+            HostState::UpnpOff
+        );
+        assert_eq!(
+            classify_host(true, true, Some(&status("searching", "", "")), None),
+            HostState::Searching
+        );
+        assert_eq!(
+            classify_host(true, true, Some(&status("no_router", "", "")), None),
+            HostState::UpnpUnavailable
+        );
+        assert_eq!(
+            classify_host(true, true, Some(&status("refused", "", "")), None),
+            HostState::UpnpRefused
+        );
+        assert_eq!(
+            classify_host(
+                true,
+                true,
+                Some(&status("mapped", "93.184.216.34", "public")),
+                None
+            ),
+            HostState::PortsOpen
+        );
+        assert_eq!(
+            classify_host(true, true, Some(&status("mapped", "", "cgnat")), None),
+            HostState::Cgnat
+        );
+        assert_eq!(
+            classify_host(true, true, Some(&status("mapped", "", "private")), None),
+            HostState::Cgnat
+        );
+        assert_eq!(
+            classify_host(true, true, Some(&status("mapped", "", "unknown")), None),
+            HostState::NoPublicAddress
+        );
+        // A public IP typed by the player is enough even before the router reports one.
+        assert_eq!(
+            classify_host(
+                true,
+                true,
+                Some(&status("mapped", "", "unknown")),
+                Some("93.184.216.34".parse().unwrap())
+            ),
+            HostState::PortsOpen
+        );
+        // A private or 100.64/10 address typed by the player is the CGNAT case.
+        for ip in ["192.168.1.10", "100.64.1.2", "10.0.0.1"] {
+            assert_eq!(
+                classify_host(true, true, None, Some(ip.parse().unwrap())),
+                HostState::Cgnat,
+                "{ip}"
+            );
+        }
+        assert!(is_cgnat_ipv4("100.127.255.255".parse().unwrap()));
+        assert!(!is_cgnat_ipv4("100.128.0.0".parse().unwrap()));
+    }
+
+    #[test]
+    fn the_messages_name_the_ports_and_the_router() {
+        let msg = host_status_message("en", HostState::UpnpUnavailable, 31333, 31334, 3658);
+        assert!(msg.contains("Enable UPnP"), "{msg}");
+        assert!(msg.contains("31333"), "{msg}");
+        assert!(msg.contains("31334"), "{msg}");
+        assert!(msg.contains("3658"), "{msg}");
+        let msg = host_status_message("en", HostState::Cgnat, 31333, 31334, 3658);
+        assert!(msg.contains("carrier-grade NAT"), "{msg}");
+        assert!(msg.contains("Tailscale"), "{msg}");
+        assert!(!msg.contains("31333"), "{msg}");
+        let msg = host_status_message("en", HostState::PortsOpen, 31333, 31334, 3658);
+        assert!(msg.contains("Ports opened"), "{msg}");
     }
 }

@@ -1211,7 +1211,34 @@ const char* AllPeersInternetWarning() {
 // GetExternalIPAddress result; there is no second discovery or second mapper here.
 std::string PublicIpForMembers() {
     if (!g_public_ip.empty()) return g_public_ip;
-    return UpnpMap::ExternalIp();
+    // Belt and braces: the mapper clears the value on a failed/private refresh, and this gate
+    // refuses anything that is not a currently usable public unicast address, so a stale or
+    // bogus IGD answer is never published or turned into an invite code.
+    const std::string external = UpnpMap::ExternalIp();
+    if (!external.empty() &&
+        UpnpMap::ExternalAddressUsable(1, external, kAllowDocumentationAddresses)) {
+        return external;
+    }
+    return {};
+}
+
+// Where /status's public_ip came from: the operator's --public-ip or the IGD. An empty string is
+// "not known yet"; the launcher uses this to avoid blaming the router for a missing address.
+const char* PublicIpSourceName() {
+    if (!g_public_ip.empty()) return "argument";
+    if (!UpnpMap::ExternalIp().empty() &&
+        UpnpMap::ExternalAddressUsable(1, UpnpMap::ExternalIp(),
+                                       kAllowDocumentationAddresses)) {
+        return "upnp";
+    }
+    return "";
+}
+
+// The WAN address class: "public", "private", "cgnat" or "unknown". This is a classification,
+// never the address, so /status can explain carrier-grade NAT without publishing it.
+const char* WanClassName() {
+    if (!g_public_ip.empty()) return UpnpMap::AddressClass(g_public_ip);
+    return UpnpMap::ExternalAddressClass();
 }
 
 // Do not warn while UPnP is still searching: the address may arrive a moment later.
@@ -1228,15 +1255,28 @@ shadnet::MatchingRoomMemberData MemberData(const Member& m, const Client& recipi
     pb.set_is_owner((m.flag_attr & kMemberFlagOwner) != 0);
     pb.set_join_date(m.join_date);
     pb.set_flag_attr(m.flag_attr);
+    // The endpoint is fixed when a member joins, but the STUN ping that registers it can arrive
+    // after the join (the member is then published with port 0 and peers cannot reach it) or be
+    // replaced by a NAT rebinding. Publish the live binding whenever the server has one, so a
+    // client is never handed a stale port or a port of 0.
+    std::string ip = m.addr;
+    uint16_t port = m.port;
+    if (const auto it = g_udp.find({GameKey(recipient.title), recipient.lobby, m.npid});
+        it != g_udp.end() && !it->second.ip.empty() && it->second.port != 0) {
+        ip = it->second.ip;
+        port = it->second.port;
+    }
     const std::string public_ip = PublicIpForMembers();
     if (m.source == SourceClass::Local && recipient.source == SourceClass::Internet &&
-        PublicAddr::ValidIPv4(m.addr) && public_ip.empty() && PublicIpWarningAllowed()) {
+        PublicAddr::ValidIPv4(ip) && public_ip.empty() && PublicIpWarningAllowed()) {
         WarnMissingPublicIpOnce();
     }
-    pb.set_addr(PublicAddr::ForRecipient(m.source == SourceClass::Local,
-                                         recipient.source == SourceClass::Internet, m.addr,
-                                         public_ip));
-    pb.set_port(m.port);
+    const std::string advertised = PublicAddr::ForRecipient(
+        m.source == SourceClass::Local, recipient.source == SourceClass::Internet, ip, public_ip);
+    pb.set_addr(advertised);
+    // A redacted (empty) address must not keep a usable port: the member is not reachable from
+    // this recipient until the operator configures --public-ip or UPnP.
+    pb.set_port(advertised.empty() ? 0 : port);
     pb.set_group_id(m.group_id);
     pb.set_account_id(m.user_id);
     pb.set_platform(3);
@@ -1650,6 +1690,14 @@ Error CmdJoinRoom(Client& c, const std::string& in, std::string& out) {
         m.user_id = c.user_id;
         m.source = c.source;
         SelfAddr(c, m.addr, m.port);
+        if (m.port == 0) {
+            // The server has no UDP mapping for this client yet, so peers get (addr, 0) and cannot
+            // dial it. The first STUN ping fills the room entry in (HandleUdpOnce); say it once
+            // here so an operator can see why a pair had to wait.
+            LOG("%s joined room %llu with no UDP endpoint yet; peers resolve it after its first "
+                "STUN ping",
+                c.npid.c_str(), static_cast<unsigned long long>(r.room_id));
+        }
         m.join_date = NowUsec();
         m.team_id = static_cast<uint8_t>(req.team_id());
         if (req.member_bin_attrs_size() && req.member_bin_attrs(0).data().size() <= kMaxAttrData &&
@@ -1970,7 +2018,14 @@ Error CmdSignalingInfos(Client& c, const std::string& in, std::string& out) {
         ip = it->second.ip;
         port = it->second.port;
     }
-    if (ip.empty() || !port) return NotFound;
+    if (ip.empty() || !port) {
+        // The member is in the room but the server has no UDP mapping for it yet: its STUN ping
+        // has not arrived (or was rejected as ambiguous / from another source address). Do not
+        // publish a guess; the client retries and gets the live endpoint once it exists.
+        VLOG("%s has no UDP endpoint yet; cannot answer %s's signaling request", target->npid.c_str(),
+             c.npid.c_str());
+        return NotFound;
+    }
     // Signaling info is another member-address egress. Use the same per-recipient rule as the
     // room member data; the port is unchanged.
     const std::string public_ip = PublicIpForMembers();
@@ -1980,6 +2035,10 @@ Error CmdSignalingInfos(Client& c, const std::string& in, std::string& out) {
     }
     ip = PublicAddr::ForRecipient(target->source == SourceClass::Local,
                                   c.source == SourceClass::Internet, ip, public_ip);
+    if (ip.empty()) {
+        // Same redaction as MemberData: no public address, so no endpoint to hand out.
+        port = 0;
+    }
     shadnet::RequestSignalingInfosReply rep;
     rep.set_target_npid(req.target_npid());
     rep.set_target_ip(ip);
@@ -2314,6 +2373,34 @@ bool HandleUdpOnce(platform::Socket sock) {
     known.port = port;
     known.client_ip = ip;
     known.seen = now;
+
+    // The room's copy of this member's endpoint was captured when it joined. If its first STUN
+    // ping arrived afterwards (or a NAT rebinding changed it), update the room now so every later
+    // egress (a join reply, a member event, a signaling answer) carries the real endpoint instead
+    // of port 0 or a stale one. This is what lets a pair that joined "too early" still connect.
+    if (owner->room_id) {
+        if (Room* owner_room = FindRoom(*owner, owner->room_id)) {
+            if (Member* member = owner_room->ByNpid(owner->npid)) {
+                if (member->addr != ip || member->port != port) {
+                    member->addr = ip;
+                    member->port = port;
+                    LOG("%s's room endpoint is now %s:%u", owner->npid.c_str(), ip.c_str(), port);
+                }
+                // The LAN/INTERNET class was captured at join. A NAT rebinding (or a first ping
+                // from a different interface) can change it; the rewrite decision must use the
+                // class of the endpoint actually being advertised, not the join-time one.
+                const SourceClass live_source =
+                    (g_all_peers_internet || g_container_source_guard)
+                        ? SourceClass::Internet
+                        : g_source_classifier.Classify(ip, now);
+                if (member->source != live_source) {
+                    member->source = live_source;
+                    LOG("%s's source class is now %s", owner->npid.c_str(),
+                        live_source == SourceClass::Local ? "LAN" : "INTERNET");
+                }
+            }
+        }
+    }
     // The game's matching thread pings UDP every 5 s and sends no TCP keepalive: a valid ping
     // keeps the signed-in session alive, so a player in a lobby is not dropped by --idle-timeout.
     owner->last_rx = now;
@@ -2350,6 +2437,7 @@ std::string SnapshotJson(bool detail) {
     j += ",\"udp_port\":" + std::to_string(static_cast<uint32_t>(g_port) + 1);
     j += ",\"udp_bound\":true";
     j += ",\"upnp\":" + JsonQuote(UpnpMap::StateName());
+    j += ",\"upnp_retry_in\":" + std::to_string(UpnpMap::RetryInSeconds());
     j += ",\"lobbies\":" + std::to_string(lobbies.size());
     j += ",\"totals\":{\"players\":" + std::to_string(players) +
          ",\"rooms\":" + std::to_string(rooms) + "}";
@@ -2359,6 +2447,8 @@ std::string SnapshotJson(bool detail) {
         // --public-ip is authoritative; otherwise the UPnP mapper's IGD result is the address
         // internet peers and the launcher's invite auto-detect must see.
         j += ",\"public_ip\":" + JsonQuote(PublicIpForMembers());
+        j += ",\"public_ip_source\":" + JsonQuote(PublicIpSourceName());
+        j += ",\"wan\":" + JsonQuote(WanClassName());
         j += ",\"players\":[";
         bool first = true;
         size_t shown = 0;
@@ -3748,10 +3838,111 @@ int main() {
             ++failures;
         }
         g_public_ip.clear();
-        if (MemberData(lan, net_client).addr() != "192.0.2.10") {
-            std::printf("FAIL unknown public IP should leave the member address alone\n");
+        const auto redacted = MemberData(lan, net_client);
+        if (!redacted.addr().empty() || redacted.port() != 0) {
+            std::printf("FAIL unknown public IP must redact the LAN member for internet peers\n");
             ++failures;
         }
+    }
+
+    // A member's endpoint is captured when it joins, but the STUN ping that registers it can
+    // arrive afterwards. The server must publish the live binding then (the 2026-12-06 playtest
+    // handed every peer `member=<id>` with port 0 and they all stalled), and must never invent a
+    // port when it has none.
+    {
+        Member member;
+        member.npid = "late-ping";
+        member.member_id = 3;
+        member.addr = "198.51.100.30";
+        member.port = 0; // joined before its first STUN ping
+        member.source = SourceClass::Internet;
+        Client reader;
+        reader.source = SourceClass::Internet;
+        reader.title = "CUSA18758";
+        reader.lobby = "";
+        const auto key = std::make_tuple(GameKey(reader.title), reader.lobby, member.npid);
+        g_udp.erase(key);
+
+        if (MemberData(member, reader).port() != 0) {
+            std::printf("FAIL member with no UDP binding must publish port 0, not a guess\n");
+            ++failures;
+        }
+        if (MemberData(member, reader).addr() != "198.51.100.30") {
+            std::printf("FAIL member without a binding must keep its join-time address\n");
+            ++failures;
+        }
+
+        UdpEntry binding;
+        binding.ip = "203.0.113.77";
+        binding.port = 43210;
+        g_udp[key] = binding;
+        const auto live = MemberData(member, reader);
+        if (live.addr() != "203.0.113.77" || live.port() != 43210) {
+            std::printf("FAIL member endpoint must come from the live UDP binding\n");
+            ++failures;
+        }
+        // The stale join-time port must not win over the live binding, and the live binding must
+        // not win once it is gone (a member that left the UDP table keeps its last room copy).
+        member.addr = "198.51.100.31";
+        member.port = 3658;
+        const auto live_still = MemberData(member, reader);
+        if (live_still.addr() != "203.0.113.77" || live_still.port() != 43210) {
+            std::printf("FAIL live UDP binding must win over a stale room endpoint\n");
+            ++failures;
+        }
+        g_udp.erase(key);
+        const auto fallback = MemberData(member, reader);
+        if (fallback.addr() != "198.51.100.31" || fallback.port() != 3658) {
+            std::printf("FAIL join-time endpoint used when no live binding exists\n");
+            ++failures;
+        }
+    }
+
+    // A LOCAL member's live address must never be published to an INTERNET recipient when the
+    // host has no public address (--no-upnp and no --public-ip): redact the address and the port
+    // instead of leaking a current LAN-IP:port.
+    {
+        Member member;
+        member.npid = "lan-live";
+        member.member_id = 6;
+        member.addr = "192.0.2.60";
+        member.port = 3658;
+        member.source = SourceClass::Local;
+        Client reader;
+        reader.source = SourceClass::Internet;
+        reader.title = "CUSA18758";
+        reader.lobby = "";
+        const auto key = std::make_tuple(GameKey(reader.title), reader.lobby, member.npid);
+
+        UdpEntry binding;
+        binding.ip = "192.0.2.61";
+        binding.port = 41111;
+        g_udp[key] = binding;
+        g_public_ip.clear();
+        const auto redacted = MemberData(member, reader);
+        if (!redacted.addr().empty() || redacted.port() != 0) {
+            std::printf("FAIL LAN member live endpoint leaked to internet without public IP\n");
+            ++failures;
+        }
+        // A LAN recipient still sees the live LAN endpoint.
+        Client lan_reader;
+        lan_reader.source = SourceClass::Local;
+        lan_reader.title = reader.title;
+        lan_reader.lobby = reader.lobby;
+        const auto visible = MemberData(member, lan_reader);
+        if (visible.addr() != "192.0.2.61" || visible.port() != 41111) {
+            std::printf("FAIL LAN recipient must keep the live LAN endpoint\n");
+            ++failures;
+        }
+        // With a public address the internet recipient gets it, same port.
+        g_public_ip = "203.0.113.10";
+        const auto mapped = MemberData(member, reader);
+        if (mapped.addr() != "203.0.113.10" || mapped.port() != 41111) {
+            std::printf("FAIL public address must replace the LAN endpoint\n");
+            ++failures;
+        }
+        g_public_ip.clear();
+        g_udp.erase(key);
     }
 
     // UPnP external-address classification: a private-IP IGD (double NAT) and every non-public
@@ -3783,6 +3974,46 @@ int main() {
             if (UpnpMap::ExternalAddressUsable(c.valid, c.text, c.allow_docs) != c.want) {
                 std::printf("FAIL UPnP external address valid=%d text=%s allow_docs=%d\n", c.valid,
                             c.text, c.allow_docs ? 1 : 0);
+                ++failures;
+            }
+        }
+    }
+
+    // UPnP retry policy and WAN classification. The mapper retries 5/15/60 s then every 5 min,
+    // and renews before half the lease; the launcher reads both /status values.
+    {
+        const unsigned want[] = {5, 15, 60, 300, 300, 300};
+        for (unsigned attempt = 0; attempt < sizeof(want) / sizeof(want[0]); ++attempt) {
+            if (UpnpMap::RetryDelaySeconds(attempt) != want[attempt]) {
+                std::printf("FAIL UPnP retry attempt %u = %u\n", attempt,
+                            UpnpMap::RetryDelaySeconds(attempt));
+                ++failures;
+            }
+        }
+        if (UpnpMap::RenewIntervalSeconds(3600, 1800) != 1800 ||
+            UpnpMap::RenewIntervalSeconds(60, 55) != 30 ||
+            UpnpMap::RenewIntervalSeconds(1, 1) != 1) {
+            std::printf("FAIL UPnP renewal interval %u/%u\n",
+                        UpnpMap::RenewIntervalSeconds(60, 55),
+                        UpnpMap::RenewIntervalSeconds(3600, 1800));
+            ++failures;
+        }
+        struct WanCase {
+            const char* text;
+            const char* want;
+        };
+        const WanCase wan_cases[] = {
+            {"203.0.113.10", "unknown"}, {"1.1.1.1", "public"},
+            {"192.168.1.1", "private"},  {"10.0.0.1", "private"},
+            {"100.64.0.1", "cgnat"},     {"100.127.255.254", "cgnat"},
+            {"100.128.0.1", "public"},   {"224.0.0.1", "unknown"},
+            {"198.18.0.1", "unknown"},   {"192.0.2.1", "unknown"},
+            {"255.255.255.255", "unknown"}, {"not-an-ip", "unknown"},
+        };
+        for (const auto& c : wan_cases) {
+            if (std::strcmp(UpnpMap::AddressClass(c.text), c.want) != 0) {
+                std::printf("FAIL WAN class %s = %s (want %s)\n", c.text,
+                            UpnpMap::AddressClass(c.text), c.want);
                 ++failures;
             }
         }
@@ -4333,6 +4564,19 @@ int main() {
             ++failures;
         }
         g_public_ip.clear();
+        // A bogus/private IGD result is never published, even if it was stored before the
+        // mapper's own clearing (belt and braces around ExternalAddressUsable).
+        UpnpMap::SetExternalIpForTest("224.0.0.1");
+        if (SnapshotJson(true).find("\"public_ip\":\"\"") == std::string::npos ||
+            SnapshotJson(true).find("\"public_ip_source\":\"\"") == std::string::npos) {
+            std::printf("FAIL multicast IGD address was published\n");
+            ++failures;
+        }
+        UpnpMap::SetExternalIpForTest("10.1.2.3");
+        if (SnapshotJson(true).find("\"public_ip\":\"\"") == std::string::npos) {
+            std::printf("FAIL private IGD address was published\n");
+            ++failures;
+        }
         UpnpMap::SetExternalIpForTest({});
     }
 

@@ -115,92 +115,128 @@ void BuildCreateJoinRoomPayloadCommon(ContextObject& ctx,
     room.internalBinAttr = p.room_bin_attrs.empty() ? nullptr : p.room_bin_attrs.data();
     room.internalBinAttrs = p.room_bin_attrs.size();
 
-    if (ctx.room_id != 0 && ctx.room_id != room.roomId) {
-        ctx.room_cache.erase(ctx.room_id);
-    }
-    Libraries::Net::P2PClearPeerEndpoints();
-    ctx.peers.clear();
+    std::vector<std::pair<u32, u16>> known_endpoints;
+    bool have_self = false;
+    u32 self_addr = 0;
+    u16 self_port = 0;
+    bool same_room = false;
+    {
+        // The handshake worker walks peers/room_cache on its own thread; publish the new room as
+        // one consistent snapshot and do the transport calls after the lock is dropped.
+        std::lock_guard<std::recursive_mutex> lock(ctx.mutex);
+        same_room = ctx.room_id != 0 && ctx.room_id == room.roomId;
+        if (ctx.room_id != 0 && ctx.room_id != room.roomId) {
+            ctx.room_cache.erase(ctx.room_id);
+        }
+        // Re-joining the same room (a re-sync) must not discard endpoints learned from members'
+        // own handshakes: member ids are stable, so keeping them is correct and avoids a full
+        // re-handshake in the middle of a room. A different room clears everything.
+        if (!same_room) {
+            ctx.peers.clear();
+        }
 
-    RoomCache& rc = ctx.room_cache[room.roomId];
-    rc = RoomCache{};
-    rc.num_slots = room.maxSlot;
-    rc.mask_password = room.passwdSlotMask;
-    rc.server_id = room.serverId;
-    rc.world_id = room.worldId;
-    rc.lobby_id = room.lobbyId;
-    rc.room_id = room.roomId;
-    rc.max_slot = room.maxSlot;
-    rc.public_slots = room.publicSlots;
-    rc.private_slots = room.privateSlots;
-    rc.open_public_slots = room.openPublicSlots;
-    rc.open_private_slots = room.openPrivateSlots;
-    rc.passwd_slot_mask = room.passwdSlotMask;
-    rc.joined_slot_mask = room.joinedSlotMask;
-    rc.flags = room.flags;
-    rc.owner = resp.me_member_id() == resp.owner_member_id();
-    rc.signaling_type = ORBIS_NP_MATCHING2_SIGNALING_TYPE_MESH;
-    rc.signaling_main_member = static_cast<OrbisNpMatching2RoomMemberId>(resp.owner_member_id());
-    rc.bin_attrs_internal.resize(p.room_bin_attrs.size());
-    rc.bin_buffers.clear();
-    rc.bin_buffers.reserve(p.room_bin_attrs.size());
-    for (size_t i = 0; i < p.room_bin_attrs.size(); ++i) {
-        const auto& a = p.room_bin_attrs[i].binAttr;
-        if (a.data && a.dataSize > 0) {
-            rc.bin_buffers.emplace_back(a.data, a.data + a.dataSize);
-        } else {
-            rc.bin_buffers.emplace_back();
+        RoomCache& rc = ctx.room_cache[room.roomId];
+        rc = RoomCache{};
+        rc.num_slots = room.maxSlot;
+        rc.mask_password = room.passwdSlotMask;
+        rc.server_id = room.serverId;
+        rc.world_id = room.worldId;
+        rc.lobby_id = room.lobbyId;
+        rc.room_id = room.roomId;
+        rc.max_slot = room.maxSlot;
+        rc.public_slots = room.publicSlots;
+        rc.private_slots = room.privateSlots;
+        rc.open_public_slots = room.openPublicSlots;
+        rc.open_private_slots = room.openPrivateSlots;
+        rc.passwd_slot_mask = room.passwdSlotMask;
+        rc.joined_slot_mask = room.joinedSlotMask;
+        rc.flags = room.flags;
+        rc.owner = resp.me_member_id() == resp.owner_member_id();
+        rc.signaling_type = ORBIS_NP_MATCHING2_SIGNALING_TYPE_MESH;
+        rc.signaling_main_member =
+            static_cast<OrbisNpMatching2RoomMemberId>(resp.owner_member_id());
+        rc.bin_attrs_internal.resize(p.room_bin_attrs.size());
+        rc.bin_buffers.clear();
+        rc.bin_buffers.reserve(p.room_bin_attrs.size());
+        for (size_t i = 0; i < p.room_bin_attrs.size(); ++i) {
+            const auto& a = p.room_bin_attrs[i].binAttr;
+            if (a.data && a.dataSize > 0) {
+                rc.bin_buffers.emplace_back(a.data, a.data + a.dataSize);
+            } else {
+                rc.bin_buffers.emplace_back();
+            }
+            auto& buf = rc.bin_buffers.back();
+            auto& dst = rc.bin_attrs_internal[i];
+            dst = OrbisNpMatching2RoomBinAttrInternal{};
+            dst.lastUpdate = p.room_bin_attrs[i].lastUpdate;
+            dst.memberId = p.room_bin_attrs[i].memberId;
+            dst.binAttr.id = a.id;
+            dst.binAttr.data = buf.empty() ? nullptr : buf.data();
+            dst.binAttr.dataSize = buf.size();
         }
-        auto& buf = rc.bin_buffers.back();
-        auto& dst = rc.bin_attrs_internal[i];
-        dst = OrbisNpMatching2RoomBinAttrInternal{};
-        dst.lastUpdate = p.room_bin_attrs[i].lastUpdate;
-        dst.memberId = p.room_bin_attrs[i].memberId;
-        dst.binAttr.id = a.id;
-        dst.binAttr.data = buf.empty() ? nullptr : buf.data();
-        dst.binAttr.dataSize = buf.size();
+        ctx.room_id = room.roomId;
+        ctx.my_member_id = static_cast<OrbisNpMatching2RoomMemberId>(resp.me_member_id());
+        ctx.is_room_owner = rc.owner;
+        for (const auto& g : p.room_groups) {
+            rc.groups[g.id] = g;
+        }
+        const int member_count = resp.members_size();
+        for (int i = 0; i < member_count; ++i) {
+            const auto& m = resp.members(i);
+            MemberCache& mc = rc.members[static_cast<OrbisNpMatching2RoomMemberId>(m.member_id())];
+            mc = MemberCache{};
+            mc.member_id = static_cast<OrbisNpMatching2RoomMemberId>(m.member_id());
+            mc.team_id = static_cast<OrbisNpMatching2TeamId>(m.team_id());
+            mc.nat_type = static_cast<OrbisNpMatching2NatType>(m.nat_type());
+            mc.flag_attr = m.flag_attr();
+            mc.group_id = static_cast<OrbisNpMatching2RoomGroupId>(m.group_id());
+            mc.join_date = m.join_date();
+            mc.addr = IpStringToAddr(m.addr());
+            mc.port = Libraries::Net::sceNetHtons(static_cast<u16>(m.port()));
+            SetNpId(mc.np_id, m.npid());
+            mc.account_id = static_cast<Libraries::Np::OrbisNpAccountId>(m.account_id());
+            mc.platform = static_cast<Libraries::Np::OrbisNpPlatformType>(m.platform());
+            if (mc.member_id == ctx.my_member_id) {
+                // The server's view of our own endpoint. A game that checks this address must
+                // reach the local transport, not a NAT mapping that may not hairpin.
+                have_self = true;
+                self_addr = mc.addr;
+                self_port = mc.port;
+            }
+            for (const auto& a : m.bin_attrs_internal()) {
+                MemberBinCache& b = mc.bins[a.attr_id()];
+                b.id = static_cast<OrbisNpMatching2AttributeId>(a.attr_id());
+                b.update_date = a.update_date();
+                b.data.assign(a.data().begin(), a.data().end());
+            }
+            if (mc.member_id != ctx.my_member_id) {
+                // A same-room re-sync keeps a peer's learned/active transport state (endpoint,
+                // status, ping, handshake timers); only a new or unlearned peer takes the
+                // server's endpoint. A different room replaced everything above.
+                PeerInfo& peer = ctx.peers[mc.member_id];
+                if (!P2PHandshakePolicy::KeepLearnedPeer(same_room, peer.endpoint_learned)) {
+                    if (mc.addr != 0 && mc.port != 0) {
+                        peer.addr = mc.addr;
+                        peer.port = mc.port;
+                    }
+                    if (mc.addr != 0 && mc.port != 0) {
+                        known_endpoints.emplace_back(mc.addr, mc.port);
+                    }
+                }
+                peer.member_id = mc.member_id;
+                SetNpOnlineId(peer.online_id, m.npid());
+            }
+        }
     }
-    ctx.room_id = room.roomId;
-    ctx.my_member_id = static_cast<OrbisNpMatching2RoomMemberId>(resp.me_member_id());
-    ctx.is_room_owner = rc.owner;
-    for (const auto& g : p.room_groups) {
-        rc.groups[g.id] = g;
+
+    if (!same_room) {
+        Libraries::Net::P2PClearPeerEndpoints();
     }
-    const int member_count = resp.members_size();
-    for (int i = 0; i < member_count; ++i) {
-        const auto& m = resp.members(i);
-        MemberCache& mc = rc.members[static_cast<OrbisNpMatching2RoomMemberId>(m.member_id())];
-        mc = MemberCache{};
-        mc.member_id = static_cast<OrbisNpMatching2RoomMemberId>(m.member_id());
-        mc.team_id = static_cast<OrbisNpMatching2TeamId>(m.team_id());
-        mc.nat_type = static_cast<OrbisNpMatching2NatType>(m.nat_type());
-        mc.flag_attr = m.flag_attr();
-        mc.group_id = static_cast<OrbisNpMatching2RoomGroupId>(m.group_id());
-        mc.join_date = m.join_date();
-        mc.addr = IpStringToAddr(m.addr());
-        mc.port = Libraries::Net::sceNetHtons(static_cast<u16>(m.port()));
-        SetNpId(mc.np_id, m.npid());
-        mc.account_id = static_cast<Libraries::Np::OrbisNpAccountId>(m.account_id());
-        mc.platform = static_cast<Libraries::Np::OrbisNpPlatformType>(m.platform());
-        if (mc.member_id == ctx.my_member_id) {
-            // The server's view of our own endpoint. A game that checks this address must
-            // reach the local transport, not a NAT mapping that may not hairpin.
-            Libraries::Net::SetP2PSelfEndpoint(mc.addr, mc.port);
-        }
-        for (const auto& a : m.bin_attrs_internal()) {
-            MemberBinCache& b = mc.bins[a.attr_id()];
-            b.id = static_cast<OrbisNpMatching2AttributeId>(a.attr_id());
-            b.update_date = a.update_date();
-            b.data.assign(a.data().begin(), a.data().end());
-        }
-        if (mc.member_id != ctx.my_member_id) {
-            PeerInfo peer{};
-            peer.member_id = mc.member_id;
-            peer.addr = mc.addr;
-            peer.port = mc.port;
-            SetNpOnlineId(peer.online_id, m.npid());
-            ctx.peers[mc.member_id] = peer;
-            Libraries::Net::P2PAddKnownPeerEndpoint(mc.addr, mc.port);
-        }
+    if (have_self) {
+        Libraries::Net::SetP2PSelfEndpoint(self_addr, self_port);
+    }
+    for (const auto& [addr, port] : known_endpoints) {
+        Libraries::Net::P2PAddKnownPeerEndpoint(addr, port);
     }
 }
 
@@ -340,13 +376,20 @@ void* BuildLeaveRoomPayload(ContextObject& ctx, const shadnet::LeaveRoomReply& r
     p.leave_room_response = std::make_unique<OrbisNpMatching2LeaveRoomResponse>();
     p.leave_room_response->roomId = static_cast<OrbisNpMatching2RoomId>(resp.room_id());
 
-    if (ctx.room_id == p.leave_room_response->roomId) {
-        ctx.room_cache.erase(ctx.room_id);
+    bool left = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(ctx.mutex);
+        if (ctx.room_id == p.leave_room_response->roomId) {
+            ctx.room_cache.erase(ctx.room_id);
+            ctx.peers.clear();
+            ctx.room_id = 0;
+            ctx.my_member_id = 0;
+            ctx.is_room_owner = false;
+            left = true;
+        }
+    }
+    if (left) {
         Libraries::Net::P2PClearPeerEndpoints();
-        ctx.peers.clear();
-        ctx.room_id = 0;
-        ctx.my_member_id = 0;
-        ctx.is_room_owner = false;
         Libraries::Net::SetP2PSelfEndpoint(0, 0);
     }
 
@@ -967,6 +1010,7 @@ void* BuildGetUserInfoListPayloadA(ContextObject& ctx, const shadnet::GetUserInf
 }
 
 void* BuildGetRoomDataInternalPayload(ContextObject& ctx, OrbisNpMatching2RoomId room_id) {
+    std::lock_guard<std::recursive_mutex> lock(ctx.mutex);
     const auto rc_it = ctx.room_cache.find(room_id);
     if (rc_it == ctx.room_cache.end()) {
         return nullptr;
@@ -1155,6 +1199,8 @@ s32 ContextManager::CreateContext(const OrbisNpId* owner_np_id, OrbisNpServiceLa
 
     ContextObject& ctx = m_contexts[id];
     ctx.Reset();
+    // A new context is a new session: nothing from a previous snapshot may survive.
+    Libraries::Net::P2PRelayClear();
     ctx.ctx_id = id;
     ctx.a_variant = a_variant;
     ctx.service_label = service_label;
@@ -1195,6 +1241,9 @@ bool ContextManager::Destroy(OrbisNpMatching2ContextId ctx_id) {
     }
     m_contexts[ctx_id].Reset();
     m_used[ctx_id] = false;
+    // The transport snapshot came from this session; bump its epoch so nothing built here can
+    // be installed after the context is reused.
+    Libraries::Net::P2PRelayClear();
     LOG_DEBUG(Lib_NpMatching2, "context destroyed: id={}", ctx_id);
     return true;
 }
@@ -1211,6 +1260,7 @@ void ContextManager::CompleteStop(OrbisNpMatching2ContextId ctx_id) {
     }
     m_contexts[ctx_id].Reset();
     m_used[ctx_id] = false;
+    Libraries::Net::P2PRelayClear();
     LOG_DEBUG(Lib_NpMatching2, "context destroyed after stop callback: id={}", ctx_id);
 }
 
@@ -1223,7 +1273,11 @@ s32 ContextManager::Start(OrbisNpMatching2ContextId ctx_id) {
     if (ctx->started) {
         return ORBIS_NP_MATCHING2_ERROR_CONTEXT_ALREADY_STARTED;
     }
-    ctx->started = true;
+    {
+        // The handshake worker reads started/online_id while it sends STUN pings.
+        std::lock_guard<std::recursive_mutex> ctx_lock(ctx->mutex);
+        ctx->started = true;
+    }
     ctx->stop_pending = false;
     ctx->destroy_pending = false;
     LOG_DEBUG(Lib_NpMatching2, "context started: id={}", ctx_id);
@@ -1239,7 +1293,10 @@ s32 ContextManager::Stop(OrbisNpMatching2ContextId ctx_id) {
     if (!ctx->started) {
         return ORBIS_NP_MATCHING2_ERROR_CONTEXT_NOT_STARTED;
     }
-    ctx->started = false;
+    {
+        std::lock_guard<std::recursive_mutex> ctx_lock(ctx->mutex);
+        ctx->started = false;
+    }
     ctx->stop_pending = true;
     LOG_DEBUG(Lib_NpMatching2, "context stopped: id={}", ctx_id);
     return ORBIS_OK;
@@ -1262,6 +1319,7 @@ void ContextManager::Reset() {
     for (auto& ctx : m_contexts) {
         ctx.Reset();
     }
+    Libraries::Net::P2PRelayClear();
     m_used = {};
     m_next_id = 1;
     m_pending_context_callback = nullptr;

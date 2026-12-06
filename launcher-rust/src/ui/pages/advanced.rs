@@ -273,10 +273,14 @@ fn check_view<'a>(rtl: bool, check: &CheckRow) -> Element<'a, Message> {
 }
 
 fn flat<'a>(label: String, message: Message) -> Element<'a, Message> {
-    button(text(label))
-        .style(theme::button_flat)
-        .on_press(message)
-        .into()
+    let id = crate::ui::nav::action_id(&label);
+    crate::ui::nav::tag(
+        &id,
+        button(text(label))
+            .style(theme::button_flat)
+            .on_press(message)
+            .into(),
+    )
 }
 
 pub fn view(state: &State) -> Element<'_, Message> {
@@ -350,6 +354,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
             state.rtl,
             &tr(lang, "Trophy key"),
             text_input("32 hex characters", &trophy_key)
+                .id("text:trophy_key")
                 .on_input(|text| Message::Set("trophy_key".into(), text.into()))
                 .secure(true)
                 .padding([6, 10])
@@ -646,8 +651,16 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             let paths = state.paths.clone();
             let user = state.paths.user_dir(&state.store.text("user_dir"));
             let known = log_bundle::KnownValues::from_runtime(&paths, &state.store, &user);
-            return blocking(move || log_bundle::collect(&paths, &user, &known))
-                .map(Message::CollectLogsDone);
+            let game_running = state.game.is_live();
+            let lobby_code = log_bundle::applied_lobby_code(&paths, &state.store);
+            return blocking(move || {
+                let options = log_bundle::CollectOptions {
+                    game_running,
+                    lobby_code: lobby_code.as_deref(),
+                };
+                log_bundle::collect(&paths, &user, &known, &options)
+            })
+            .map(Message::CollectLogsDone);
         }
         Message::CollectLogsDone(Ok(path)) => {
             let folder = path

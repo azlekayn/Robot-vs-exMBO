@@ -394,6 +394,11 @@ extern "C" int exmbogpu_mouse_aim_sensitivity(void) {
     return SanctuarySettings::Get().mouse_aim_sensitivity.load(std::memory_order_relaxed);
 }
 
+extern "C" int exmbogpu_mouse_click(void) {
+    if (!SanctuarySettings::Get().mouse_click.load(std::memory_order_relaxed)) return 0;
+    return Frontend::MouseClickReady() ? 1 : -1;
+}
+
 extern "C" void exmbogpu_mouse_pause_key(void) {
     Frontend::ToggleMousePause();
 }
@@ -413,7 +418,7 @@ extern "C" int exmbogpu_text_input_begin(const char* initial, const char* prompt
 }
 
 extern "C" int exmbogpu_choice_begin(const char* title, const char* const* items, const char* const* images,
-                                    int count, int focus) {
+                                    int count, int focus, int wait_release) {
     if (!g_window || count <= 0) return 0;
     // Pictures are decoded here, on the game's thread, before the list is shown.
     std::vector<SanctuaryPng::Image> pictures(count);
@@ -423,7 +428,7 @@ extern "C" int exmbogpu_choice_begin(const char* title, const char* const* items
         }
     }
     SanctuaryOverlay::BeginChoice(title ? title : "", std::vector<std::string>(items, items + count),
-                             std::move(pictures), focus);
+                             std::move(pictures), focus, wait_release != 0);
     return 1;
 }
 

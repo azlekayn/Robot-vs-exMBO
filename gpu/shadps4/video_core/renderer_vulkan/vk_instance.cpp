@@ -208,7 +208,7 @@ Instance::~Instance() {
     vmaDestroyAllocator(allocator);
 }
 
-std::string Instance::GetDriverVersionName() {
+std::string Instance::GetDriverVersionName() const {
     // Extracted from
     // https://github.com/SaschaWillems/vulkan.gpuinfo.org/blob/5dddea46ea1120b0df14eef8f15ff8e318e35462/functions.php#L308-L314
     const u32 version = properties.driverVersion;
@@ -225,6 +225,20 @@ std::string Instance::GetDriverVersionName() {
         return fmt::format("{}.{}", major, minor);
     }
     return GetReadableVersion(version);
+}
+
+std::string Instance::DescribeDevice() const {
+    constexpr u64 mib = 1024 * 1024;
+    // VK_EXT_memory_budget only: without it the heap sizes are the budget and "in use" is unknown.
+    const std::string memory =
+        supports_memory_budget
+            ? fmt::format("{} MiB usable, {} MiB in use", total_memory_budget / mib,
+                          GetDeviceMemoryUsage() / mib)
+            : fmt::format("{} MiB usable (no VK_EXT_memory_budget)", total_memory_budget / mib);
+    return fmt::format("{} | {} {} | Vulkan {} | {} | {}", properties.deviceName.data(),
+                       vendor_name, GetDriverVersionName(),
+                       GetReadableVersion(properties.apiVersion), memory,
+                       IsIntegrated() ? "integrated" : "discrete");
 }
 
 namespace {
@@ -936,12 +950,16 @@ void Instance::CollectPhysicalMemoryInfo() {
         // We reserve some memory for the system.
         const u64 system_memory = std::min<u64>(total_memory_budget / 8, 1_GB);
         total_memory_budget -= system_memory;
-        return;
+    } else {
+        // Leave at least 8 GB for the system on integrated GPUs.
+        const s64 available_memory = static_cast<s64>(total_memory_budget - device_initial_usage);
+        total_memory_budget = static_cast<u64>(
+            std::max<s64>(available_memory - 8_GB, static_cast<s64>(local_memory)));
     }
-    // Leave at least 8 GB for the system on integrated GPUs.
-    const s64 available_memory = static_cast<s64>(total_memory_budget - device_initial_usage);
-    total_memory_budget =
-        static_cast<u64>(std::max<s64>(available_memory - 8_GB, static_cast<s64>(local_memory)));
+    // sanctuary: the card, its driver and its memory in one line, written with printf and not the
+    // log: a tester's log filter (default warnings) hid the INFO lines, so a device-lost bundle
+    // could not name the driver or the video memory at all.
+    std::printf("GPU: %s\n", DescribeDevice().c_str());
 }
 
 void Instance::CollectImageFormatInfo() {

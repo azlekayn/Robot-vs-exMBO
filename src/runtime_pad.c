@@ -10,6 +10,7 @@
  * Mouse Forward, Wheel Up and Wheel Down (see mouse_names). */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "input_policy.h"
 #include "gpu/exmbogpu.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,8 +78,27 @@ static uint32_t ignored_mask[MAX_CANDIDATES]; /* held when it left its seat: not
  * until one presses a button; the first press, on a gamepad or the keyboard, takes seat 1 and
  * shows its list. The game hears nothing from player 1 meanwhile, so it reads no save before. */
 static int player1_pressed, player1_release; /* release: the cancelling press must end first */
-static int seat_one_waits(void) { return !runtime_profile_seat_ready(1); }
+/* EXMBO_PAD_INDEX=n picks the nth pad SDL reports (0-based) for player 1, instead of taking the
+ * first one and offering the others to local co-op. Several games on one PC each need their own
+ * controller; without this every process took the first pad. Unset (-1) keeps the old behaviour,
+ * including the launcher's "press a button" profile seat and further-gamepad co-op seats. */
+static int pad_index_env(void) {
+    static int value=-2;
+    if (value==-2) {
+        const char *e=getenv("EXMBO_PAD_INDEX");
+        value=-1;
+        if (e && *e) {
+            char *end=NULL;
+            const long parsed=strtol(e,&end,10);
+            if (end && *end==0 && parsed>=0 && parsed<64) value=(int)parsed;
+            else printf("Runtime: EXMBO_PAD_INDEX='%s' is not a pad index (0..63); using the first gamepad\n",e);
+        }
+    }
+    return value;
+}
+static int seat_one_waits(void) { return pad_index_env()<0 && !runtime_profile_seat_ready(1); }
 static uint32_t pressed_buttons(SDL_Gamepad *g);
+static void log_pad_inventory(void);
 /* A gamepad took seat `user`: the profile module looks up the profile the launcher gave it, by
  * serial, device path or model (guid). Called under lock. */
 static void seat_taken(int user, SDL_Gamepad *g) {
@@ -93,6 +113,28 @@ static uint8_t connected_count;
 static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (uint64_t)t.tv_sec*1000000u+(uint64_t)t.tv_nsec/1000u; }
 static uint8_t axis(int16_t v) { int x=(v+32768)>>8; return (uint8_t)(x<0 ? 0 : x>255 ? 255 : x); }
 static uint8_t trigger(int16_t v) { int x=v>>7; return (uint8_t)(x<0 ? 0 : x>255 ? 255 : x); }
+
+/* The launcher sends EXMBO_DEADZONE_LEFT/RIGHT (percent, 0 = the game's own stick). The pad
+ * applies it before the game reads the axes and reports the same value in ControllerInformation;
+ * until now it was sent but never read, so a drifting stick (the Flydigi Hall sticks in
+ * particular) reached the game's menus raw and could repeat left/right on a SpinEdit. */
+static int deadzone_percent(int right) {
+    static int values[2]={-1,-1};
+    if (values[right]<0) {
+        const char *name=right ? "EXMBO_DEADZONE_RIGHT" : "EXMBO_DEADZONE_LEFT";
+        const int value=exmbo_parse_deadzone(getenv(name));
+        values[right]=value<0 ? 0 : value;
+        if (value<0)
+            printf("Runtime: %s is not a dead zone (0..%d); the game's own stick is used\n",
+                   name,EXMBO_STICK_MAX_DEADZONE);
+        else if (value)
+            printf("Runtime: %s stick dead zone %d%%\n",right ? "right" : "left",value);
+    }
+    return values[right];
+}
+/* State of the two dead zones and the two digital triggers, per player (a co-op pad must not
+ * reset player 1's hysteresis), kept across samples. */
+static bool stick_deadzone_state[MAX_PLAYERS+1][2], trigger_digital_state[MAX_PLAYERS+1][2];
 static uint16_t touch_axis(float v, int max) {
     return (uint16_t)(v<=0.0f ? 0 : v>=1.0f ? max : (int)(v*max+0.5f));
 }
@@ -133,6 +175,7 @@ static void play_click(PadData *d) {
 static SDL_Gamepad *current_gamepad(void) {
     if (!sdl_ready) sdl_ready = SDL_WasInit(SDL_INIT_GAMEPAD) ? 1 : SDL_InitSubSystem(SDL_INIT_GAMEPAD) ? 1 : -1;
     if (sdl_ready<0) return NULL;
+    log_pad_inventory();
     /* EXMBO_VIRTUAL_PAD=1 (development): an SDL virtual gamepad, so scripted runs take the
      * game's path for a connected controller (GitHub #14 was on a Steam Deck's own controller). */
     static int virtual_pad;
@@ -153,6 +196,26 @@ static SDL_Gamepad *current_gamepad(void) {
     if (gamepad && !SDL_GamepadConnected(gamepad)) {
         printf("Runtime: gamepad of player 1 disconnected\n");
         SDL_CloseGamepad(gamepad); gamepad=NULL;
+    }
+    if (!gamepad) {
+        const int want=pad_index_env();
+        if (want>=0) {
+            /* Multi-instance: this process owns exactly the pad at index `want`. It does not take
+             * another pad and does not offer the rest to local co-op. */
+            int count=0;
+            SDL_JoystickID *ids=SDL_GetGamepads(&count);
+            if (ids && want<count) gamepad=SDL_OpenGamepad(ids[want]);
+            if (gamepad) {
+                ++connected_count; player1_pressed=1;
+                printf("Runtime: gamepad index %d (EXMBO_PAD_INDEX), player 1: %s\n",
+                       want,SDL_GetGamepadName(gamepad));
+            } else {
+                printf("Runtime: EXMBO_PAD_INDEX=%d, but %d gamepad(s) are present; player 1 uses the keyboard\n",
+                       want,count);
+            }
+            SDL_free(ids);
+            return gamepad;
+        }
     }
     if (!gamepad && seat_one_waits()) {
         /* The first gamepad no other player holds to press a button is player 1's. */
@@ -233,6 +296,9 @@ static void refresh_extra_pads(void) {
             if (!SDL_GamepadConnected(candidate[c])) SDL_CloseGamepad(candidate[c]);
             candidate[c]=NULL; pending_mask[c]=0;
         }
+    /* A multi-instance process owns one pad only (EXMBO_PAD_INDEX): the others belong to the
+     * other games, so they are never candidates for local co-op here. */
+    if (pad_index_env()>=0) return;
     if (!first) return;
     int count=0;
     SDL_JoystickID *ids=SDL_GetGamepads(&count);
@@ -396,6 +462,152 @@ static bool source_down(int source, const bool *keys, SDL_MouseButtonFlags mouse
     }
 }
 
+/* ---------------------------------------------------------------- edge log ---
+ * EXMBO_INPUT_EDGE_LOG=1 is an opt-in reproduction aid: it prints to stdout, once, when a
+ * non-player source changes (the mouse, the wheel, the menu pointer) or a stick direction turns
+ * out to be drift, so a selector that moves on its own can be traced to one source. It is off by
+ * default and the per-edge lines never record a player's pad buttons or keyboard presses: those
+ * are only counted in the exit summary. */
+static int edge_log_on(void) {
+    static int on=-1;
+    if (on<0) { const char *e=getenv("EXMBO_INPUT_EDGE_LOG"); on=e && e[0]=='1'; }
+    return on;
+}
+enum { EDGE_PAD, EDGE_STICK, EDGE_KEY, EDGE_MOUSE, EDGE_WHEEL, EDGE_MENU, EDGE_INJECT, EDGE_SOURCES };
+static const char *const edge_source_names[EDGE_SOURCES]={"pad","stick","key","mouse","wheel","menu","inject"};
+static uint32_t edge_prev[EDGE_SOURCES];
+static unsigned edge_counts[EDGE_SOURCES][32];
+static uint64_t edge_start_us;
+static unsigned edge_device; /* SDL instance id of player 1's pad, 0 when the keyboard is player 1 */
+static const char *edge_bit_name(uint32_t bit) {
+    switch (bit) {
+    case BTN_L3: return "l3";
+    case BTN_R3: return "r3";
+    case BTN_OPTIONS: return "options";
+    case BTN_UP: return "up";
+    case BTN_RIGHT: return "right";
+    case BTN_DOWN: return "down";
+    case BTN_LEFT: return "left";
+    case BTN_L2: return "l2";
+    case BTN_R2: return "r2";
+    case BTN_L1: return "l1";
+    case BTN_R1: return "r1";
+    case BTN_TRIANGLE: return "triangle";
+    case BTN_CIRCLE: return "circle";
+    case BTN_CROSS: return "cross";
+    case BTN_SQUARE: return "square";
+    case BTN_TOUCHPAD: return "touchpad";
+    case CLICK_LEFT: return "touchpad_left";
+    case CLICK_RIGHT: return "touchpad_right";
+    default: return NULL;
+    }
+}
+static uint64_t edge_ms(uint64_t now) {
+    if (!edge_start_us) edge_start_us=now;
+    return now>=edge_start_us ? (now-edge_start_us)/1000 : 0;
+}
+/* Per-edge lines are only for the non-player sources: the mouse, the wheel and the menu
+ * pointer's synthesised presses. Physical pad buttons and keyboard keys are counted for the
+ * exit summary but never printed one by one; the log must not become a record of a player's
+ * presses (last_run.log goes into Collect-logs bundles). */
+static int edge_per_edge(int source) {
+    return source==EDGE_MOUSE || source==EDGE_WHEEL || source==EDGE_MENU;
+}
+static void edge_log_mask(int source, uint32_t mask, uint64_t now) {
+    if (!edge_log_on()) return;
+    const uint32_t changed=mask ^ edge_prev[source];
+    if (!changed) return;
+    const uint64_t ms=edge_ms(now);
+    for (int b=0;b<32;++b) {
+        const uint32_t bit=1u<<b;
+        if (!(changed & bit)) continue;
+        const char *name=edge_bit_name(bit);
+        if (!name) continue;
+        const int down=(mask & bit)!=0;
+        if (down) ++edge_counts[source][b];
+        if (!edge_per_edge(source)) continue;
+        const unsigned dev=(source==EDGE_PAD || source==EDGE_STICK) ? edge_device : 0;
+        printf("Runtime: input edge %s %s src=%s dev=%u t=%llums n=%u\n",
+               name,down ? "down" : "up",edge_source_names[source],dev,
+               (unsigned long long)ms,edge_counts[source][b]);
+    }
+    edge_prev[source]=mask;
+    fflush(stdout);
+}
+/* Directions are derived from the final left-stick bytes, so stick drift that reaches the game's
+ * menus is visible even though the port itself sends the analog value unchanged. A direction is
+ * counted whenever it changes, but only a direction whose whole travel stayed inside the drift
+ * band is printed: a deliberate menu push is a player press and belongs in the exit summary, not
+ * in the per-edge log. (The line is written when the drift event ends and the stick is back near
+ * the centre.) */
+static bool edge_direction_state[4];
+static unsigned edge_direction_prev, edge_direction_counts[4], edge_drift_counts[4];
+static int64_t edge_direction_peak_sq[4];
+static void edge_log_stick(const PadData *d, uint64_t now) {
+    if (!edge_log_on()) return;
+    int percent=deadzone_percent(0);
+    if (percent<=0) percent=2; /* the value reported to the game when no port zone is set */
+    const int16_t x=(int16_t)(((int)d->left_x-128)*256);
+    const int16_t y=(int16_t)(((int)d->left_y-128)*256);
+    const int64_t magnitude=exmbo_stick_magnitude_sq(x,y);
+    const unsigned directions=exmbo_stick_directions(x,y,percent,edge_direction_state);
+    const unsigned changed=directions ^ edge_direction_prev;
+    if (!changed) {
+        for (int i=0;i<4;++i)
+            if ((directions & (1u<<i)) && magnitude>edge_direction_peak_sq[i]) edge_direction_peak_sq[i]=magnitude;
+        return;
+    }
+    static const char *const names[4]={"up","right","down","left"};
+    const uint64_t ms=edge_ms(now);
+    for (int i=0;i<4;++i) {
+        const unsigned bit=1u<<i;
+        if ((directions & bit) && magnitude>edge_direction_peak_sq[i]) edge_direction_peak_sq[i]=magnitude;
+        if (!(changed & bit)) continue;
+        const int down=(directions & bit)!=0;
+        if (down) { ++edge_direction_counts[i]; edge_direction_peak_sq[i]=magnitude; }
+        else {
+            if (exmbo_stick_is_drift(edge_direction_peak_sq[i],EXMBO_STICK_DRIFT_LIMIT)) {
+                ++edge_drift_counts[i];
+                printf("Runtime: input edge stick %s drift src=stick dev=%u t=%llums n=%u\n",
+                       names[i],edge_device,(unsigned long long)ms,edge_drift_counts[i]);
+            }
+            edge_direction_peak_sq[i]=0;
+        }
+    }
+    edge_direction_prev=directions;
+    fflush(stdout);
+}
+/* One line per SDL gamepad, including a warning when two indexes look like the same physical
+ * controller (a Flydigi's vendor HID + XInput interfaces, or Steam Input's copy). */
+static void log_pad_inventory(void) {
+    static int logged;
+    if (logged || !edge_log_on()) return;
+    logged=1;
+    int count=0;
+    SDL_JoystickID *ids=SDL_GetGamepads(&count);
+    printf("Runtime: input edge log on; %d gamepad(s)\n",count);
+    for (int i=0;ids && i<count;++i) {
+        char guid[33]="";
+        SDL_GUIDToString(SDL_GetGamepadGUIDForID(ids[i]),guid,(int)sizeof(guid));
+        const char *name=SDL_GetGamepadNameForID(ids[i]);
+        const char *path=SDL_GetGamepadPathForID(ids[i]);
+        printf("Runtime: gamepad %d (id=%u): %s, %04x:%04x, path='%s', guid=%s\n",i,
+               (unsigned)ids[i],name ? name : "(unknown)",(unsigned)SDL_GetGamepadVendorForID(ids[i]),
+               (unsigned)SDL_GetGamepadProductForID(ids[i]),path ? path : "",guid);
+    }
+    for (int i=0;ids && i<count;++i)
+        for (int j=i+1;j<count;++j)
+            if (exmbo_same_pad(NULL,SDL_GetGamepadPathForID(ids[i]),SDL_GetGamepadNameForID(ids[i]),
+                               NULL,SDL_GetGamepadPathForID(ids[j]),SDL_GetGamepadNameForID(ids[j])))
+                printf("Runtime: gamepads %d and %d look like one physical controller; "
+                       "EXMBO_PAD_INDEX picks player 1's\n",i,j);
+    SDL_free(ids);
+    fflush(stdout);
+}
+/* The masks sample_host/sample_play hand to the edge log: one per source, not the merged pad. */
+static uint32_t edge_pad_mask, edge_key_mask, edge_mouse_mask, edge_wheel_mask;
+static uint32_t edge_menu_mask, edge_inject_mask;
+
 /* Scancode of a key name: SDL's names, plus Comma and Equals for the two keys whose own names
  * (',' and '=') are separators of EXMBO_KEY_MAP. */
 static int key_source(const char *name) {
@@ -462,27 +674,58 @@ static void key_axis(uint8_t *axis, bool negative, bool positive) {
     if (negative || positive) *axis=(uint8_t)(128-(negative ? 128 : 0)+(positive ? 127 : 0));
 }
 static void neutral(PadData *d);
-static void read_gamepad(SDL_Gamepad *g, PadData *d);
+static void read_gamepad(SDL_Gamepad *g, PadData *d, int user);
+/* Left/right click as Cross/Circle while the port menu is closed: the game's confirm and back.
+ * A click that gave the window focus (click -1), or one in an unfocused window, presses nothing.
+ * The two mouse sources are taken out of the mask the key map reads, so a button they were also
+ * bound to (Square and Triangle by the launcher's defaults) does not fire as well. */
+static bool mouse_circle_pressed; /* the right click was mapped to Circle this sample */
+static SDL_MouseButtonFlags mouse_click_buttons(PadData *d, SDL_MouseButtonFlags mouse, int click, bool pointer) {
+    if (click<0) return 0;
+    if (click==0 || pointer) return mouse;
+    if (mouse & SDL_BUTTON_LMASK) d->buttons|=BTN_CROSS;
+    if (mouse & SDL_BUTTON_RMASK) { d->buttons|=BTN_CIRCLE; mouse_circle_pressed=true; }
+    return mouse & ~(SDL_BUTTON_LMASK|SDL_BUTTON_RMASK);
+}
+
 /* The buttons of the last sample_host that only the keyboard or the mouse pressed. */
 static uint32_t host_keyboard_buttons;
 static void sample_host(PadData *d) {
     host_keyboard_buttons=0;
+    edge_pad_mask=edge_key_mask=edge_mouse_mask=edge_wheel_mask=0;
     neutral(d);
     SDL_Gamepad *g=current_gamepad();
     watch_wheel();
     if (exmbogpu_overlay_captures_input()) { drop_wheel(); return; } /* settings menu open: neutral input */
     const bool *k=SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;
     load_button_maps();
-    read_gamepad(g,d);
+    read_gamepad(g,d,1);
+    edge_device=g ? (unsigned)SDL_GetGamepadID(g) : 0;
+    edge_pad_mask=d->buttons;
     /* The keyboard works with or without a gamepad: its buttons add to the pad's, and a stick
      * follows the keys only while one of them is held. */
     if (!k) return;
     /* While the mouse points at a game menu, its clicks are the menu's (runtime_menu_pointer.c). */
-    const SDL_MouseButtonFlags mouse=runtime_menu_pointer_active() ? 0 : SDL_GetMouseState(NULL,NULL);
+    const bool pointer=runtime_menu_pointer_active();
+    mouse_circle_pressed=false;
+    const uint32_t before_click=d->buttons;
+    const SDL_MouseButtonFlags mouse=mouse_click_buttons(d,pointer ? 0 : SDL_GetMouseState(NULL,NULL),
+                                                          exmbogpu_mouse_click(),pointer);
+    edge_mouse_mask|=d->buttons & ~before_click;
     const bool wheel[2]={wheel_held(0,d->timestamp),wheel_held(1,d->timestamp)};
     const uint32_t pad_buttons=d->buttons;
     for (size_t i=0;i<key_map.count;++i)
-        if (source_down(key_map.entries[i].source,k,mouse,wheel)) d->buttons|=key_map.entries[i].ps;
+        if (source_down(key_map.entries[i].source,k,mouse,wheel)) {
+            d->buttons|=key_map.entries[i].ps;
+            switch (key_map.entries[i].source) {
+            case MOUSE_LEFT: case MOUSE_RIGHT: case MOUSE_MIDDLE: case MOUSE_BACK: case MOUSE_FORWARD:
+                edge_mouse_mask|=key_map.entries[i].ps; break;
+            case WHEEL_UP: case WHEEL_DOWN:
+                edge_wheel_mask|=key_map.entries[i].ps; break;
+            default:
+                edge_key_mask|=key_map.entries[i].ps; break;
+            }
+        }
     /* A keyboard key mapped to L2/R2 is a binary press; the gamepad trigger stays analog. */
     const uint32_t from_keyboard=d->buttons & ~pad_buttons;
     host_keyboard_buttons=from_keyboard;
@@ -501,19 +744,31 @@ static void neutral(PadData *d) {
     d->connected=1; d->connected_count=connected_count ? connected_count : 1;
     d->timestamp=now_us();
 }
-/* A gamepad's buttons (pad_map), sticks, triggers and touchpad; nothing without one. */
-static void read_gamepad(SDL_Gamepad *g, PadData *d) {
+/* A gamepad's buttons (pad_map), sticks, triggers and touchpad; nothing without one. `user` is
+ * 1..MAX_PLAYERS so each pad keeps its own dead-zone/trigger hysteresis. */
+static void read_gamepad(SDL_Gamepad *g, PadData *d, int user) {
     if (g) {
         for (size_t i=0;i<pad_map.count;++i)
             if (SDL_GetGamepadButton(g,(SDL_GamepadButton)pad_map.entries[i].source)) d->buttons|=pad_map.entries[i].ps;
         const uint32_t mapped=d->buttons;
-        d->left_x=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTX)); d->left_y=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTY));
-        d->right_x=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTX)); d->right_y=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTY));
-        d->l2=trigger(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFT_TRIGGER)); d->r2=trigger(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
-        if (d->l2>30) d->buttons|=BTN_L2;
-        if (d->r2>30) d->buttons|=BTN_R2;
-        if (mapped & BTN_L2) d->l2=255;
-        if (mapped & BTN_R2) d->r2=255;
+        int16_t lx=SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTX), ly=SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTY);
+        int16_t rx=SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTX), ry=SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTY);
+        /* A stick inside its zone is centred; once it leaves, it keeps reporting until it comes
+         * back to 80 % of the zone, so a worn stick cannot repeat a direction. 0 leaves the
+         * game's own stick in charge (the launcher's "0 %"). */
+        const int dz_left=deadzone_percent(0), dz_right=deadzone_percent(1);
+        if (dz_left>0 && !exmbo_stick_engaged(lx,ly,dz_left,&stick_deadzone_state[user][0])) lx=ly=0;
+        if (dz_right>0 && !exmbo_stick_engaged(rx,ry,dz_right,&stick_deadzone_state[user][1])) rx=ry=0;
+        d->left_x=axis(lx); d->left_y=axis(ly);
+        d->right_x=axis(rx); d->right_y=axis(ry);
+        d->l2=trigger(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
+        d->r2=trigger(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+        if (mapped & BTN_L2) { d->l2=255; trigger_digital_state[user][0]=true; }
+        else if (exmbo_trigger_button(d->l2,&trigger_digital_state[user][0])) d->buttons|=BTN_L2;
+        if (mapped & BTN_R2) { d->r2=255; trigger_digital_state[user][1]=true; }
+        else if (exmbo_trigger_button(d->r2,&trigger_digital_state[user][1])) d->buttons|=BTN_R2;
+        if (mapped & BTN_L2) d->buttons|=BTN_L2;
+        if (mapped & BTN_R2) d->buttons|=BTN_R2;
         if (SDL_GetNumGamepadTouchpads(g)>0) {
             const int fingers=SDL_GetNumGamepadTouchpadFingers(g,0);
             for (int finger=0;finger<fingers && d->touch_count<2;++finger) {
@@ -717,6 +972,68 @@ static void note_pause_key(const PadData *d, uint32_t keyboard) {
 /* After the menu or the text dialog closes, buttons still held (the Cross that accepted a
  * name) stay hidden until released: the game would take them as a new press. */
 static int hold_after_capture;
+
+/* On the title screen, Circle/B asks before quitting. The prompt is the overlay's save-list
+ * choice box, so D-pad/keys, Cross/A, Circle/B and the mouse-free focus all behave as there.
+ * Yes uses the same SDL_EVENT_QUIT as the overlay's "Quit game" button, so saves, logs and the
+ * net-diag writer flush through the identical clean-shutdown path. */
+enum { TITLE_STEP_NONE, TITLE_STEP_HANDLED, TITLE_STEP_QUIT };
+static int title_prompt, title_circle_down;
+static bool portuguese_ui(void) {
+    /* The overlay's PluginLanguage() rule: PS4 languages 7 (pt-PT) and 17 (pt-BR). */
+    const char *lang=getenv("EXMBO_LANGUAGE");
+    return lang && (!strcmp(lang,"7") || !strcmp(lang,"17"));
+}
+static int title_prompt_step(PadData *d, int on_title, int wait_release) {
+    const bool circle=(d->buttons & BTN_CIRCLE)!=0;
+    if (title_prompt) {
+        const int result=exmbogpu_choice_poll();
+        if (result<0) { /* still open */
+            title_circle_down=circle;
+            neutral(d); hold_after_capture=1; click.side=-1;
+            return TITLE_STEP_HANDLED;
+        }
+        title_prompt=0;
+        title_circle_down=circle;
+        neutral(d); hold_after_capture=1; click.side=-1;
+        return result==0 ? TITLE_STEP_QUIT : TITLE_STEP_HANDLED;
+    }
+    const bool edge=circle && !title_circle_down;
+    title_circle_down=circle;
+    /* The B that closed the port menu or a dialog is still held: it is not a new title press. */
+    if (hold_after_capture || !on_title || !edge) return TITLE_STEP_NONE;
+    static const char *en[]={"Yes","No"};
+    static const char *pt[]={"Sim","Não"};
+    const bool pt_br=portuguese_ui();
+    if (!exmbogpu_choice_begin(pt_br ? "Sair do Robot vs exMBO?" : "Quit Robot vs exMBO?",
+                               pt_br ? pt : en, NULL, 2, 0, wait_release))
+        return TITLE_STEP_NONE; /* no window: the press stays the game's */
+    title_prompt=1;
+    neutral(d); hold_after_capture=1; click.side=-1;
+    return TITLE_STEP_HANDLED;
+}
+/* The opening Circle needs its queued release swallowed only when it is Circle/B on a gamepad,
+ * or a key mapped to Circle that is Esc/Backspace (the list's cancel keys). A right-click has no
+ * queued Circle at all; Circle mapped to another key is not a cancel. */
+static bool circle_key_is_cancel(void) {
+    for (size_t i=0;i<key_map.count;++i)
+        if (key_map.entries[i].ps==BTN_CIRCLE &&
+            (key_map.entries[i].source==SDL_SCANCODE_ESCAPE ||
+             key_map.entries[i].source==SDL_SCANCODE_BACKSPACE))
+            return true;
+    return false;
+}
+static int circle_needs_release(const PadData *d, uint32_t host_buttons) {
+    if (mouse_circle_pressed || !(d->buttons & BTN_CIRCLE)) return 0;
+    if (!(host_buttons & BTN_CIRCLE)) return 1; /* gamepad (or a scripted press) */
+    return circle_key_is_cancel();
+}
+static void request_quit(void) {
+    SDL_Event quit;
+    memset(&quit,0,sizeof(quit));
+    quit.type=SDL_EVENT_QUIT;
+    SDL_PushEvent(&quit);
+}
 static void sample(PadData *d) {
     sample_host(d);
     /* Select+Start opens the port's in-game menu (sanctuary_overlay.cpp). The pair never reaches the
@@ -724,6 +1041,12 @@ static void sample(PadData *d) {
     if ((d->buttons & CLICK_RIGHT) && (d->buttons & BTN_OPTIONS)) {
         d->buttons&=~(CLICK_RIGHT|BTN_OPTIONS);
         click.side=-1;
+    }
+    /* The title prompt is polled even though the overlay holds the game's input while it is up. */
+    if (title_prompt) {
+        const int action=title_prompt_step(d,1,0);
+        if (action==TITLE_STEP_QUIT) request_quit();
+        return;
     }
     if (exmbogpu_overlay_captures_input()) { hold_after_capture=1; click.side=-1; return; }
     if (seat_one_waits()) { /* player 1 is choosing a profile, or has not pressed a button yet */
@@ -741,9 +1064,11 @@ static void sample(PadData *d) {
     }
     record_sample(d); /* the click sources as they are: a replay plays them again */
     const uint32_t gamepad_buttons=d->buttons & ~host_keyboard_buttons;
-    d->buttons|=runtime_menu_pointer(d->timestamp,gamepad_buttons,SDL_SetAtomicInt(&menu_motion,0)/16.0f,
-                                     SDL_SetAtomicInt(&menu_wheel,0));
+    edge_menu_mask=runtime_menu_pointer(d->timestamp,gamepad_buttons,SDL_SetAtomicInt(&menu_motion,0)/16.0f,
+                                        SDL_SetAtomicInt(&menu_wheel,0));
+    d->buttons|=edge_menu_mask;
     read_inject();
+    edge_inject_mask=injected.buttons;
     replay_sample(d);
     d->buttons|=injected.buttons;
     if (injected.buttons & BTN_L2) d->l2=255;
@@ -751,6 +1076,20 @@ static void sample(PadData *d) {
     uint8_t *axes[4]={&d->left_x,&d->left_y,&d->right_x,&d->right_y};
     for (int i=0;i<4;++i) if (injected.stick[i]>=0) *axes[i]=(uint8_t)injected.stick[i];
     apply_mouse_aim(d);
+    if (edge_log_on()) {
+        const uint64_t now=d->timestamp;
+        edge_log_mask(EDGE_PAD,edge_pad_mask,now);
+        edge_log_mask(EDGE_KEY,edge_key_mask,now);
+        edge_log_mask(EDGE_MOUSE,edge_mouse_mask,now);
+        edge_log_mask(EDGE_WHEEL,edge_wheel_mask,now);
+        edge_log_mask(EDGE_MENU,edge_menu_mask,now);
+        edge_log_mask(EDGE_INJECT,edge_inject_mask,now);
+        edge_log_stick(d,now);
+    }
+    const int title_action=title_prompt_step(d,runtime_menu_pointer_title(),
+                                              circle_needs_release(d,host_keyboard_buttons));
+    if (title_action==TITLE_STEP_QUIT) { request_quit(); return; }
+    if (title_action!=TITLE_STEP_NONE) return;
     note_pause_key(d,host_keyboard_buttons);
     play_click(d);
     if (hold_after_capture) {
@@ -767,7 +1106,7 @@ static void sample_extra(int user, PadData *d) {
     d->connected=g || injected_seen[user];
     if (exmbogpu_overlay_captures_input()) return;
     load_button_maps();
-    read_gamepad(g,d);
+    read_gamepad(g,d,user);
     d->buttons|=in->buttons;
     if (d->buttons & (CLICK_LEFT|CLICK_RIGHT)) d->buttons|=BTN_TOUCHPAD; /* no touch surface to aim */
     d->buttons&=~(CLICK_LEFT|CLICK_RIGHT);
@@ -874,7 +1213,10 @@ static ABI int32_t pad_info(int32_t handle, ControllerInfo *info) {
     if (!info) return ERR_INVALID_ARG;
     memset(info,0,sizeof(*info));
     info->pixel_density=44.86f; info->resolution_x=1920; info->resolution_y=943;
-    info->dead_zone_left=info->dead_zone_right=2;
+    /* The game's own stick when the launcher has no dead zone (2 keeps the old report); a
+     * configured zone is what the pad also applies above. */
+    info->dead_zone_left=(uint8_t)(deadzone_percent(0) ? deadzone_percent(0) : 2);
+    info->dead_zone_right=(uint8_t)(deadzone_percent(1) ? deadzone_percent(1) : 2);
     info->connection_type=0; info->connected=1; info->device_class=0;
     pthread_mutex_lock(&lock);
     current_gamepad();
@@ -922,6 +1264,19 @@ uintptr_t runtime_pad_resolve(const char *name) { return RUNTIME_LOOKUP(exports,
 void runtime_pad_report(void) {
     printf("Runtime: pad reads=%zu, gamepad=%s\n",reads,gamepad ? SDL_GetGamepadName(gamepad) : "none");
     runtime_menu_pointer_report();
+    if (edge_log_on()) {
+        printf("Runtime: input edge counts (opt-in, this run only):");
+        for (int source=0;source<EDGE_SOURCES;++source)
+            for (int b=0;b<32;++b)
+                if (edge_counts[source][b]) {
+                    const char *name=edge_bit_name(1u<<b);
+                    if (name) printf(" %s/%s=%u",edge_source_names[source],name,edge_counts[source][b]);
+                }
+        static const char *const directions[4]={"up","right","down","left"};
+        for (int i=0;i<4;++i) if (edge_direction_counts[i]) printf(" stick/%s=%u",directions[i],edge_direction_counts[i]);
+        for (int i=0;i<4;++i) if (edge_drift_counts[i]) printf(" stick_drift/%s=%u",directions[i],edge_drift_counts[i]);
+        printf("\n");
+    }
 }
 
 /* probe --gamepad: runs before any game state exists, so it uses its own SDL gamepad and leaves
@@ -963,6 +1318,18 @@ int runtime_pad_describe(void) {
                label_name(SDL_GetGamepadButtonLabel(g,SDL_GAMEPAD_BUTTON_NORTH)),
                name ? name : "unknown");
         SDL_CloseGamepad(g);
+    }
+    if (ready) {
+        /* Multi-instance (EXMBO_PAD_INDEX): print SDL's order so each game can be given its own
+         * controller without guessing. The index is the position in this list. */
+        int pads=0;
+        SDL_JoystickID *ids=SDL_GetGamepads(&pads);
+        printf("Gamepads: %d\n",pads);
+        for (int i=0;ids && i<pads;++i) {
+            const char *name=SDL_GetGamepadNameForID(ids[i]);
+            printf("  [%d] %s\n",i,name ? name : "unknown");
+        }
+        SDL_free(ids);
     }
     if (ready) SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
     return g!=NULL;

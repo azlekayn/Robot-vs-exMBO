@@ -397,30 +397,40 @@ fn card(state: &State) -> Element<'_, Message> {
     // Left to right: Skip at the start, then Back and Next or Finish; right to left the row is
     // reversed, so Skip is at the right.
     let mut buttons: Vec<Element<'_, Message>> = vec![
-        button(text(tr(lang, "Skip")).style(theme::text_muted))
-            .style(theme::button_flat)
-            .on_press(Message::Setup(SetupMessage::Skip))
-            .into(),
+        crate::ui::nav::tag(
+            &crate::ui::nav::action_id("setup-skip"),
+            button(text(tr(lang, "Skip")).style(theme::text_muted))
+                .style(theme::button_flat)
+                .on_press(Message::Setup(SetupMessage::Skip))
+                .into(),
+        ),
         space().width(Fill).into(),
     ];
     if step.previous().is_some() {
-        buttons.push(
+        buttons.push(crate::ui::nav::tag(
+            &crate::ui::nav::action_id("setup-back"),
             button(text(tr(lang, "Back")))
                 .style(theme::button_flat)
                 .on_press(Message::Setup(SetupMessage::Back))
                 .into(),
-        );
+        ));
     }
     buttons.push(if step.next().is_some() {
-        button(text(tr(lang, "Next")))
-            .style(theme::button_flat)
-            .on_press_maybe(can_advance(state).then_some(Message::Setup(SetupMessage::Next)))
-            .into()
+        crate::ui::nav::tag(
+            &crate::ui::nav::action_id("setup-next"),
+            button(text(tr(lang, "Next")))
+                .style(theme::button_flat)
+                .on_press_maybe(can_advance(state).then_some(Message::Setup(SetupMessage::Next)))
+                .into(),
+        )
     } else {
-        button(text(tr(lang, "Finish")))
-            .style(theme::button_play)
-            .on_press(Message::Setup(SetupMessage::Finish))
-            .into()
+        crate::ui::nav::tag(
+            &crate::ui::nav::action_id("setup-finish"),
+            button(text(tr(lang, "Finish")))
+                .style(theme::button_play)
+                .on_press(Message::Setup(SetupMessage::Finish))
+                .into(),
+        )
     });
     if state.rtl {
         buttons.reverse();

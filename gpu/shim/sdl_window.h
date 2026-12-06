@@ -24,6 +24,9 @@ struct WindowSystemInfo {
 void ToggleMousePause();
 void SetMenuPointer(bool on);
 bool MouseFree();
+/// Whether a click in the window may confirm this frame: it has input focus, and the click is not
+/// the one that just gave it focus (any thread; the window thread keeps the state).
+bool MouseClickReady();
 
 class WindowSDL {
 public:

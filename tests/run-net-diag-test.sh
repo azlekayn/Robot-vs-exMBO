@@ -99,7 +99,7 @@ done
 # last established-peer teardown flushes immediately, and the D baseline/recv-gap/serial
 # triggers fire once per real incident while constant D=4 stays calm. A 4P interleaved gap
 # must stay armed only for the player that is actually in the gap.
-for mode in hook-execute-update hook-serial-stall hook-dedup-tick hook-menu-gate hook-single-local battle-peer-rate battle-established-peer battle-observed-endpoint battle-teardown-end input-two-battles input-trigger-calibration input-recv-gap-4p; do
+for mode in hook-execute-update hook-serial-stall hook-dedup-tick hook-menu-gate hook-single-local battle-peer-rate battle-established-peer battle-observed-endpoint battle-teardown-end battle-teardown-delayed-writer input-two-battles input-trigger-calibration input-recv-gap-4p; do
     mkdir -p "$work/$mode"
     chmod 0755 "$work/$mode"
     EXMBO_NET_DIAGNOSTICS=1 EXMBO_USER_DIR="$work/$mode" TMPDIR="$tmp_root" \

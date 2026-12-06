@@ -80,6 +80,9 @@ struct Values {
     std::atomic<int> mouse_prompt_distance{48};
     /// Keep the mouse in the game window while the game has it (window.cpp). Live.
     std::atomic<bool> mouse_lock{true};
+    /// Left/right mouse clicks press Cross/Circle while the port menu is closed (runtime_pad.c).
+    /// Live; on by default.
+    std::atomic<bool> mouse_click{true};
     /// L2 aim with the mouse (runtime_pad.c): 0 relative (follows movement), 1 absolute. Live.
     std::atomic<int> mouse_aim_style{0};
     /// L2 aim sensitivity in percent, 10 to 200: lower needs more mouse for the same stick. Live.

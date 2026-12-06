@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The relay state machine: snapshot, epoch, rate tables and the receive decision. Kept free of
+// sockets and emulator code so the production logic used by P2PTransport can be exercised by a
+// transport-level test harness. The caller (P2PTransport) owns the mutex, performs the sendto and
+// hands the Delivery to DeliverLocal.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "p2p_relay_policy.h"
+
+namespace P2PRelayTransport {
+
+struct SendPlan {
+    bool ok = false;
+    std::uint16_t dst_member = 0;
+    std::uint16_t relay_member = 0;
+    std::uint32_t addr_nbo = 0;
+    std::uint16_t port_nbo = 0;
+};
+
+struct Result {
+    enum class Kind : std::uint8_t { kDrop = 0, kDeliver = 1, kForward = 2 };
+    Kind kind = Kind::kDrop;
+    P2PRelayPolicy::Delivery delivery{};
+    std::uint32_t addr_nbo = 0; // forward target
+    std::uint16_t port_nbo = 0;
+};
+
+class Core {
+public:
+    Core() = default;
+
+    // The transport-scoped epoch: monotonic, starts at 1, never returns to 0. Clear() (and the
+    // transport's Start/Stop and a context destroy, which call it) invalidates every snapshot.
+    std::uint64_t Epoch() const {
+        return epoch_;
+    }
+
+    bool Configure(std::uint16_t self_member, std::uint64_t room_id, std::uint64_t epoch,
+                   const P2PRelayPolicy::MemberEntry* members, std::size_t member_count,
+                   const P2PRelayPolicy::RuleEntry* rules, std::size_t rule_count,
+                   const P2PRelayPolicy::GrantEntry* grants, std::size_t grant_count) {
+        if (!P2PRelayPolicy::AcceptGeneration(epoch_, epoch)) {
+            return false; // a snapshot built before a clear/reset/restart is not installable
+        }
+        self_member_ = self_member;
+        room_id_ = room_id;
+        members_.assign(members, members + member_count);
+        rules_.assign(rules, rules + rule_count);
+        grants_.assign(grants, grants + grant_count);
+        // A snapshot boundary resets the one-second windows and drops every key from the previous
+        // room/member set, so junk keys cannot poison a later room.
+        forward_rates_.Clear();
+        send_rates_.Clear();
+        global_rate_ = {};
+        return true;
+    }
+
+    // Invalidate every snapshot in flight without dropping the tables (a roster change bumps
+    // this before the freshly-built snapshot is installed with the new epoch).
+    void BumpEpoch() {
+        ++epoch_;
+    }
+
+    void Clear() {
+        ++epoch_; // never 0, and any snapshot built before this is stale
+        self_member_ = 0;
+        room_id_ = 0;
+        members_.clear();
+        rules_.clear();
+        grants_.clear();
+        forward_rates_.Clear();
+        send_rates_.Clear();
+        global_rate_ = {};
+        delivered_from_ = 0;
+        delivered_via_ = 0;
+        sent_dst_ = 0;
+        sent_relay_ = 0;
+    }
+
+    P2PRelayPolicy::Snapshot Snapshot() const {
+        P2PRelayPolicy::Snapshot snapshot{};
+        snapshot.self_member = self_member_;
+        snapshot.members = members_.data();
+        snapshot.member_count = members_.size();
+        snapshot.rules = rules_.data();
+        snapshot.rule_count = rules_.size();
+        snapshot.grants = grants_.data();
+        snapshot.grant_count = grants_.size();
+        return snapshot;
+    }
+
+    // Game traffic for a member: a direct link always wins over an installed rule.
+    bool PrepareSend(std::uint32_t dest_addr_nbo, std::uint16_t dest_port_nbo,
+                     std::int64_t now_ms, SendPlan* out) {
+        out->ok = false;
+        if (self_member_ == 0) {
+            return false;
+        }
+        const auto snapshot = Snapshot();
+        const auto* dst =
+            P2PRelayPolicy::FindMemberByEndpoint(snapshot, dest_addr_nbo, dest_port_nbo);
+        if (dst == nullptr || dst->id == self_member_ || dst->active) {
+            return false;
+        }
+        const std::uint16_t via = P2PRelayPolicy::OutboundRelay(snapshot, dst->id);
+        if (via == 0) {
+            return false;
+        }
+        const auto* relay = P2PRelayPolicy::FindMemberById(snapshot, via);
+        if (relay == nullptr || !relay->active || relay->addr_nbo == 0 ||
+            relay->port_nbo == 0) {
+            return false;
+        }
+        if (!send_rates_.Take(dst->id, now_ms, P2PRelayPolicy::kPairRatePerSecond)) {
+            return false;
+        }
+        out->ok = true;
+        out->dst_member = dst->id;
+        out->relay_member = via;
+        out->addr_nbo = relay->addr_nbo;
+        out->port_nbo = relay->port_nbo;
+        return true;
+    }
+
+    Result Handle(const P2PRelayPolicy::Header& header, std::uint16_t dest_vport,
+                  const std::uint8_t* frame, std::size_t frame_size, std::uint32_t from_addr_nbo,
+                  std::uint16_t from_port_nbo, std::int64_t now_ms) {
+        Result result{};
+        const auto snapshot = Snapshot();
+        // Validate source, grant and destination before taking any rate slot.
+        const auto route = P2PRelayPolicy::DecideRoute(
+            snapshot, header, dest_vport, header.src_vport, from_addr_nbo, from_port_nbo,
+            /*rate_ok=*/true);
+        if (route == P2PRelayPolicy::Route::kDeliver) {
+            if (P2PRelayPolicy::PlanDelivery(snapshot, header, dest_vport, frame, frame_size,
+                                             &result.delivery)) {
+                result.kind = Result::Kind::kDeliver;
+                delivered_from_ = header.src_member;
+                delivered_via_ = header.relay_member;
+            }
+            return result;
+        }
+        if (route != P2PRelayPolicy::Route::kForward) {
+            return result;
+        }
+        const auto* from =
+            P2PRelayPolicy::FindMemberByEndpoint(snapshot, from_addr_nbo, from_port_nbo);
+        const auto* dst = P2PRelayPolicy::FindMemberById(snapshot, header.dst_member);
+        if (from == nullptr || dst == nullptr || dst->addr_nbo == 0 || dst->port_nbo == 0) {
+            return result;
+        }
+        // Only a frame that will actually be forwarded consumes the budget, keyed on the
+        // authenticated sender and the validated destination.
+        const std::uint32_t key = (static_cast<std::uint32_t>(from->id) << 16) | dst->id;
+        if (!P2PRelayPolicy::AllowRate(global_rate_, now_ms,
+                                       P2PRelayPolicy::kGlobalRatePerSecond) ||
+            !forward_rates_.Take(key, now_ms, P2PRelayPolicy::kPairRatePerSecond)) {
+            return result;
+        }
+        result.kind = Result::Kind::kForward;
+        result.addr_nbo = dst->addr_nbo;
+        result.port_nbo = dst->port_nbo;
+        return result;
+    }
+
+    bool TakeDeliveryEvent(std::uint16_t* member, std::uint16_t* relay) {
+        const std::uint16_t from = delivered_from_;
+        if (from == 0) {
+            return false;
+        }
+        *member = from;
+        *relay = delivered_via_;
+        delivered_from_ = 0;
+        delivered_via_ = 0;
+        return true;
+    }
+
+    bool TakeSendEvent(std::uint16_t* dst_member, std::uint16_t* relay) {
+        const std::uint16_t dst = sent_dst_;
+        if (dst == 0) {
+            return false;
+        }
+        *dst_member = dst;
+        *relay = sent_relay_;
+        sent_dst_ = 0;
+        sent_relay_ = 0;
+        return true;
+    }
+
+    void RecordSend(std::uint16_t dst_member, std::uint16_t relay) {
+        sent_dst_ = dst_member;
+        sent_relay_ = relay;
+    }
+
+private:
+    std::uint64_t epoch_ = 1;
+    std::uint16_t self_member_ = 0;
+    std::uint64_t room_id_ = 0;
+    std::vector<P2PRelayPolicy::MemberEntry> members_;
+    std::vector<P2PRelayPolicy::RuleEntry> rules_;
+    std::vector<P2PRelayPolicy::GrantEntry> grants_;
+    P2PRelayPolicy::RateTable<64> forward_rates_;
+    P2PRelayPolicy::RateTable<32> send_rates_;
+    P2PRelayPolicy::RateWindow global_rate_{};
+    std::uint16_t delivered_from_ = 0;
+    std::uint16_t delivered_via_ = 0;
+    std::uint16_t sent_dst_ = 0;
+    std::uint16_t sent_relay_ = 0;
+};
+
+} // namespace P2PRelayTransport

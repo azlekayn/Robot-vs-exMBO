@@ -377,6 +377,7 @@ pub static SETTINGS: &[Setting] = &[
     ini("mouse_aim_style", Pick(AIM_STYLES), Text("0"), true, 24),
     ini("mouse_aim_sensitivity", Kind::Int, Int(100), true, 25),
     ini("mouse_lock", Kind::Int, Int(1), true, 23),
+    ini("mouse_click", Kind::Int, Int(1), true, 27),
     ini("vibration", Kind::Int, Int(100), true, 21),
     ini(
         "menu_confirm_swap",
@@ -555,7 +556,7 @@ mod tests {
 
     #[test]
     fn shown_ini_keys_are_the_controls_of_the_window() {
-        assert_eq!(SHOWN_INI_KEYS.len(), 30); // Includes GTAO, FSR and the effect switches.
+        assert_eq!(SHOWN_INI_KEYS.len(), 31); // Includes GTAO, FSR and the effect switches.
         for seeded in ["monitor", "hdr", "glyph_style"] {
             assert!(SHOWN_INI_KEYS.contains(&seeded), "{seeded}");
         }

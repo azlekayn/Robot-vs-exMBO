@@ -14,11 +14,18 @@
 #include "core/libraries/network/net_util.h"
 #include "core/libraries/np/np_common.h"
 #include "core/libraries/np/np_error.h"
+#include "core/libraries/np/np_matching2/np_matching2_signaling.h"
 #include "core/libraries/np/np_signaling/np_signaling_helpers.h"
+#include "core/libraries/np/np_signaling/np_signaling_receive.h"
 #include "core/libraries/np/np_signaling/np_signaling_state.h"
 #include "core/libraries/np/np_signaling/np_signaling_stubs.h"
 
 namespace Libraries::Np::NpSignaling::Helpers {
+
+static_assert(kStunEchoSize == sizeof(StunEcho));
+static_assert(kEchoPingSize == sizeof(SignalingEchoPing));
+static_assert(kEchoPongSize == sizeof(SignalingEchoPong));
+static_assert(kSignalingHandshakeSize == sizeof(SignalingHandshake));
 
 namespace {
 
@@ -279,7 +286,10 @@ static void ReceiveThreadMain() {
                 nbytes >= 5 ? buf[4] : 0);
         }
 
-        if (nbytes == sizeof(StunEcho)) {
+        switch (ClassifySignalingReceive(buf, nbytes)) {
+        case SignalingReceiveKind::kNone:
+            continue;
+        case SignalingReceiveKind::kStunEcho: {
             s32 ctx_id = 0;
             {
                 SignalingMutexGuard lock;
@@ -298,16 +308,7 @@ static void ReceiveThreadMain() {
             HandleStunEcho(ctx_id, echo);
             continue;
         }
-
-        if (!HasSignalingMagic(buf, nbytes)) {
-            LOG_WARNING(Lib_NpSignaling, "ReceiveThread: dropping non-SHAD packet (size={})",
-                        nbytes);
-            continue;
-        }
-        const u8 type = buf[4];
-
-        if (nbytes == sizeof(SignalingEchoPing) &&
-            type == static_cast<u8>(SignalingPacketType::EchoPing)) {
+        case SignalingReceiveKind::kEchoPing: {
             SignalingEchoPing ping{};
             std::memcpy(&ping, buf, sizeof(ping));
             SignalingEchoPong pong{};
@@ -316,8 +317,7 @@ static void ReceiveThreadMain() {
             Stubs::SignalingSendTo(&pong, sizeof(pong), from_addr, from_port);
             continue;
         }
-        if (nbytes == sizeof(SignalingEchoPong) &&
-            type == static_cast<u8>(SignalingPacketType::EchoPong)) {
+        case SignalingReceiveKind::kEchoPong: {
             SignalingEchoPong pong{};
             std::memcpy(&pong, buf, sizeof(pong));
             const s64 now = NowUs();
@@ -331,16 +331,26 @@ static void ReceiveThreadMain() {
             }
             continue;
         }
-        if (nbytes == sizeof(SignalingHandshake) &&
-            type == static_cast<u8>(SignalingPacketType::Handshake)) {
+        case SignalingReceiveKind::kHandshake: {
             SignalingHandshake hs{};
             std::memcpy(&hs, buf, sizeof(hs));
             HandleHandshakePacket(from_addr, from_port, hs);
             continue;
         }
-
-        LOG_WARNING(Lib_NpSignaling, "ReceiveThread: unexpected SHAD packet type={} size={}", type,
-                    nbytes);
+        case SignalingReceiveKind::kMatching2:
+            // Matching2 handshake/link report/assignment. Hand it to the matching2 worker even
+            // if this thread dequeued it, so the relay handlers see it either way.
+            NpMatching2::DispatchMatching2ControlDatagram(from_addr, from_port, buf, nbytes);
+            continue;
+        case SignalingReceiveKind::kDropNonShad:
+            LOG_WARNING(Lib_NpSignaling, "ReceiveThread: dropping non-SHAD packet (size={})",
+                        nbytes);
+            continue;
+        case SignalingReceiveKind::kUnexpected:
+            LOG_WARNING(Lib_NpSignaling,
+                        "ReceiveThread: unexpected SHAD packet type={} size={}", buf[4], nbytes);
+            continue;
+        }
     }
 }
 

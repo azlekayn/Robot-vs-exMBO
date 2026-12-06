@@ -275,6 +275,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.soap_fault(714, "NoSuchEntryInArray")
                 return
         elif action == "AddPortMapping":
+            if self.server.fail_add_first > 0:
+                # Retry test: the first attempt is refused, a later one succeeds.
+                self.server.fail_add_first -= 1
+                self.soap_fault(501, "ActionFailed")
+                return
             key = (fields.get("externalport", ""), fields.get("protocol", ""))
             if key in self.server.mappings and self.server.conflict_mode:
                 self.soap_fault(718, "ConflictInMappingEntry")
@@ -289,6 +294,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.server.mappings.pop(key, None)
             inner = ""
         elif action == "GetExternalIPAddress":
+            # A refresh test: answer the first N calls, then fail (0 fails immediately, -1 never).
+            if self.server.fail_external_after == 0:
+                self.soap_fault(501, "ActionFailed")
+                return
+            if self.server.fail_external_after > 0:
+                self.server.fail_external_after -= 1
             inner = ("<NewExternalIPAddress>203.0.113.7</NewExternalIPAddress>")
         elif action == "GetStatusInfo":
             inner = ("<NewConnectionStatus>Connected</NewConnectionStatus>"
@@ -326,6 +337,9 @@ class Server(http.server.ThreadingHTTPServer):
     control_url = "/ctl/ip"
     mappings = {}
     conflict_mode = False
+    fail_add_first = 0
+    # -1: always answer the external IP; 0: fail every call; N: answer N, then fail.
+    fail_external_after = -1
 
 
 def ssdp_loop(recorder, stop, http_port, advertise_ip):
@@ -382,6 +396,10 @@ def main():
                         help="pre-create this internal client for every --stale-ports entry")
     parser.add_argument("--stale-ports", default="",
                         help="comma-separated port:PROTO entries to pre-create")
+    parser.add_argument("--fail-add-first", type=int, default=0,
+                        help="refuse this many AddPortMapping calls (UPnP retry test)")
+    parser.add_argument("--fail-external-after", type=int, default=-1,
+                        help="answer N GetExternalIPAddress calls, then fail (-1 always answers)")
     args = parser.parse_args()
 
     if args.add_multicast_route:
@@ -393,6 +411,8 @@ def main():
     server.control_url = args.control_url
     server.mappings = {}
     server.conflict_mode = bool(args.stale_client)
+    server.fail_add_first = args.fail_add_first
+    server.fail_external_after = args.fail_external_after
     if args.stale_client and args.stale_ports:
         for item in args.stale_ports.split(","):
             port, proto = item.split(":", 1)

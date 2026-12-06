@@ -81,7 +81,14 @@ fn lay_out<'a>(
     } else {
         layout![container(name).width(Fill), control]
     };
-    with_note(rtl, line.spacing(GAP).align_y(Center).into(), hint)
+    let line: Element<'a, Message> = line.spacing(GAP).align_y(Center).into();
+    // Every row is a focus stop; a row without a label stays out of the ring.
+    let line = if label.is_empty() {
+        line
+    } else {
+        crate::ui::nav::tag_row(label, line)
+    };
+    with_note(rtl, line, hint)
 }
 
 /// A row whose control sits beside its name, with `action` at the row's end (R94): a check box
@@ -103,7 +110,13 @@ pub fn beside<'a>(
         let named = layout![name, control].spacing(GAP).align_y(Center);
         layout![named, space::horizontal(), action]
     };
-    with_note(rtl, line.spacing(GAP).align_y(Center).into(), hint)
+    let line: Element<'a, Message> = line.spacing(GAP).align_y(Center).into();
+    let line = if label.is_empty() {
+        line
+    } else {
+        crate::ui::nav::tag_row(label, line)
+    };
+    with_note(rtl, line, hint)
 }
 
 /// `line` with the note under it across the row, and the rows' padding.

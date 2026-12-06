@@ -8,6 +8,8 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::Instant;
 
+use super::build_info::BuildInfo;
+
 /// Whole lines the launcher log keeps; older ones are dropped.
 pub const MAX_LOG_LINES: usize = 6000;
 
@@ -92,15 +94,27 @@ pub struct RunLog {
 
 impl RunLog {
     /// Creates the folder and truncates the file, and does the same for `last_run.jsonl` beside
-    /// it; a file that fails is left closed.
+    /// it; a file that fails is left closed. The journal's `start` record names the crate
+    /// version, the release and the commit (the launcher passes those in `open_with_identity`).
     pub fn open(path: &Path) -> RunLog {
+        Self::open_with_identity(path, BuildInfo::current(None))
+    }
+
+    /// `open` with the build identity the launcher resolved from its port folder.
+    pub fn open_with_identity(path: &Path, identity: BuildInfo) -> RunLog {
         let journal = create_truncated(&path.with_extension("jsonl"))
-            .and_then(|file| RunJournal::new(Box::new(file)))
+            .and_then(|file| RunJournal::new(Box::new(file), &identity))
             .ok();
         RunLog {
             file: create_truncated(path).ok(),
             journal,
         }
+    }
+
+    /// Writes the human-readable header at the top of `last_run.log` (`last_crash.log` is a copy
+    /// of it): the real release and commit, not the crate version the launcher was cut from.
+    pub fn write_header(&mut self, identity: &BuildInfo) {
+        self.write_from(&format!("{}\n", identity.header()), Source::Launcher);
     }
 
     pub fn is_open(&self) -> bool {
@@ -114,11 +128,22 @@ impl RunLog {
 
     /// Ends the run: writes the advice for the failed exit (a blank line, then the advice) and the
     /// journal's `exit` record. `code` is `None` when the exit status could not be read.
-    pub fn finish(mut self, code: Option<i32>, advice: Option<&str>) {
+    pub fn finish(self, code: Option<i32>, advice: Option<&str>) {
+        self.finish_with_status(code, advice, None);
+    }
+
+    /// `finish` plus the real code run.py recovered for a Windows crash: the journal keeps both
+    /// the process status and the NTSTATUS the game actually returned.
+    pub fn finish_with_status(
+        mut self,
+        code: Option<i32>,
+        advice: Option<&str>,
+        status: Option<&RealExitCode>,
+    ) {
         if let Some(advice) = advice {
             self.write_from(&format!("\n{advice}\n"), Source::Launcher);
         }
-        self.with_journal(|journal| journal.record_exit(code, advice));
+        self.with_journal(|journal| journal.record_exit(code, advice, status));
     }
 
     fn write_from(&mut self, text: &str, source: Source) {
@@ -214,7 +239,7 @@ fn classify(text: &str) -> (Level, Option<&str>) {
     if let Some(gpu_line) = classify_gpu_logger_line(text) {
         return gpu_line;
     }
-    let level = if text.starts_with("STOP:") || text.starts_with("Fault:") {
+    let level = if text.starts_with("STOP:") || text.starts_with("Fault:") || text.starts_with("Crash:") {
         Level::Critical
     } else {
         Level::Info
@@ -319,7 +344,7 @@ impl std::fmt::Debug for RunJournal {
 
 impl RunJournal {
     /// Writes the `start` record to `out`.
-    fn new(out: Box<dyn Write + Send>) -> io::Result<RunJournal> {
+    fn new(out: Box<dyn Write + Send>, identity: &BuildInfo) -> io::Result<RunJournal> {
         let mut journal = RunJournal {
             out,
             opened: Instant::now(),
@@ -332,6 +357,8 @@ impl RunJournal {
             "schema": 1,
             "time": format_time(Local::now()),
             "launcher": env!("CARGO_PKG_VERSION"),
+            "release": identity.release,
+            "commit": identity.commit,
             "os": std::env::consts::OS,
         }))?;
         Ok(journal)
@@ -360,17 +387,29 @@ impl RunJournal {
     }
 
     /// Ends the journal: a line still open is written, then the `exit` record.
-    fn record_exit(&mut self, code: Option<i32>, advice: Option<&str>) -> io::Result<()> {
+    fn record_exit(
+        &mut self,
+        code: Option<i32>,
+        advice: Option<&str>,
+        status: Option<&RealExitCode>,
+    ) -> io::Result<()> {
         if let Some(line) = self.open_line.take() {
             self.write_line(line)?;
         }
-        self.write_record(&json!({
+        let mut record = json!({
             "type": "exit",
             "t": self.seconds_since_open(Instant::now()),
             "time": format_time(Local::now()),
             "code": code,
             "advice": advice,
-        }))
+        });
+        if let Some(status) = status {
+            record["code_hex"] = json!(format!("0x{:08X}", status.code));
+            if let Some(name) = &status.name {
+                record["code_name"] = json!(name);
+            }
+        }
+        self.write_record(&record)
     }
 
     fn write_line(&mut self, line: OpenLine) -> io::Result<()> {
@@ -429,6 +468,8 @@ pub enum ExitHint {
     /// Linux could not allocate the guest memory: RAM, swap or /dev/shm.
     LinuxMemory,
     DumpIncomplete,
+    /// The graphics driver reset the card (VK_ERROR_DEVICE_LOST): vk_device_lost.cpp, exit code 24.
+    GpuDeviceLost,
 }
 
 impl ExitHint {
@@ -447,8 +488,51 @@ impl ExitHint {
                 "The game stopped while reading its files: the game dump may be incomplete. Extract the pkg \
                  again and check that the game folder is about 40 GB."
             }
+            ExitHint::GpuDeviceLost => {
+                "The graphics driver reset the graphics card while the game was using it (a \"device lost\"), so \
+                 the game had to stop. Update the graphics driver first. If it is already the newest, on the \
+                 Graphics page set Frame rate limit to 60 and turn V-Sync on, set MSAA to Off, and close \
+                 overclocking or hardware-monitoring tools. A display-driver reset in Windows Event Viewer \
+                 (Display, event 4101) or in the kernel log (dmesg, an \"Xid\" line) at that time confirms it."
+            }
         }
     }
+}
+
+/// The real exit code run.py reported for a Windows crash, e.g. `0xC0000005` and
+/// `access violation`. `run.py` prints `exit code 0x... (...)` because a negative NTSTATUS
+/// cannot survive the process exit; this reads that line back for the log and the crash dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RealExitCode {
+    pub code: u32,
+    pub name: Option<String>,
+}
+
+impl RealExitCode {
+    /// `0xC0000005 (access violation)` for the UI and the issue title.
+    pub fn label(&self) -> String {
+        match &self.name {
+            Some(name) => format!("0x{:08X} ({name})", self.code),
+            None => format!("0x{:08X}", self.code),
+        }
+    }
+}
+
+/// Parses `exit code 0xC0000005 (access violation)` from a log line, as run.py writes it.
+pub fn parse_exit_status(line: &str) -> Option<RealExitCode> {
+    let (_, rest) = line.split_once("exit code 0x").or_else(|| line.split_once("exit code 0X"))?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    if digits.len() < 8 {
+        return None;
+    }
+    let code = u32::from_str_radix(&digits[..8], 16).ok()?;
+    let name = rest[8..]
+        .trim_start()
+        .strip_prefix('(')
+        .and_then(|rest| rest.split_once(')'))
+        .map(|(name, _)| name.trim().to_string())
+        .filter(|name| !name.is_empty());
+    Some(RealExitCode { code, name })
 }
 
 /// The advice for an output line, for the system the launcher runs on.
@@ -470,6 +554,9 @@ pub fn exit_hint_on(line: &str, windows: bool) -> Option<ExitHint> {
         })
     } else if line.contains("guest raised debug exception code=0xa0020001") {
         Some(ExitHint::DumpIncomplete)
+    } else if line.contains("GPU: device lost") || line.contains("Device lost during") {
+        // vk_device_lost.cpp (report and exit code 24), and the one-line assert of older builds.
+        Some(ExitHint::GpuDeviceLost)
     } else {
         None
     }
@@ -620,6 +707,26 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_device_is_explained() {
+        // vk_device_lost.cpp's first line, and the assert line of older builds.
+        for line in [
+            "GPU: device lost in vkQueueSubmit: the driver returned VK_ERROR_DEVICE_LOST\n",
+            "GPU [Debug] <Critical> ... SUBMIT: Assertion Failed!\nDevice lost during submit\n",
+        ] {
+            let hint = exit_hint_on(line, true).unwrap();
+            assert_eq!(hint, ExitHint::GpuDeviceLost, "{line}");
+            // Advice that is actually reachable: driver update, the Graphics page rows, the log.
+            assert!(hint.text_en().contains("Update the graphics driver"));
+            assert!(hint.text_en().contains("Frame rate limit to 60"));
+            assert!(hint.text_en().contains("V-Sync"));
+            assert!(hint.text_en().contains("MSAA to Off"));
+            assert!(hint.text_en().contains("4101"));
+        }
+        // The device-lost report must not be mistaken for another failure.
+        assert_eq!(exit_hint_on("GPU: Quadro M5000 | NVIDIA 580.0 | Vulkan 1.3.280", true), None);
+    }
+
+    #[test]
     fn hints_and_statuses_match_the_python_strings() {
         assert_eq!(
             exit_hint_on("mmap failed of guest memory (error 1455)", true),
@@ -756,6 +863,70 @@ mod tests {
             assert_eq!(line["level"], level);
             assert_eq!(line["area"], "Shader");
         }
+    }
+
+    #[test]
+    fn a_windows_crash_line_is_parsed_for_the_launcher() {
+        let status =
+            parse_exit_status("exit code 0xC0000005 (access violation)\n").expect("a status");
+        assert_eq!(status.code, 0xC0000005);
+        assert_eq!(status.name.as_deref(), Some("access violation"));
+        assert_eq!(status.label(), "0xC0000005 (access violation)");
+        let unnamed = parse_exit_status("exit code 0xC0DE0001").unwrap();
+        assert_eq!(unnamed.name, None);
+        assert_eq!(unnamed.label(), "0xC0DE0001");
+        assert_eq!(parse_exit_status("The game exited (code 1)."), None);
+        assert_eq!(parse_exit_status("exit code 0x123"), None);
+    }
+
+    #[test]
+    fn the_start_record_names_the_release_and_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal_path = dir.path().join("last_run.jsonl");
+        let identity = BuildInfo {
+            release: "0.8.0-rc10".to_string(),
+            commit: Some("939b4d895b34bcffd7c6e56e63905176a96b8804".to_string()),
+        };
+        drop(RunLog::open_with_identity(
+            &dir.path().join("last_run.log"),
+            identity,
+        ));
+        let start = &records(&journal_path)[0];
+        assert_eq!(start["release"], "0.8.0-rc10");
+        assert_eq!(start["commit"], "939b4d895b34bcffd7c6e56e63905176a96b8804");
+        // The crate version stays for older readers of the field.
+        assert_eq!(start["launcher"], env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn the_exit_record_keeps_the_real_windows_code() {
+        let (_dir, log, _, journal_path) = open_in_tempdir();
+        let status = RealExitCode {
+            code: 0xC0000005,
+            name: Some("access violation".to_string()),
+        };
+        log.finish_with_status(Some(-1), None, Some(&status));
+        let exit = records(&journal_path).pop().unwrap();
+        assert_eq!(exit["code"], -1);
+        assert_eq!(exit["code_hex"], "0xC0000005");
+        assert_eq!(exit["code_name"], "access violation");
+    }
+
+    #[test]
+    fn the_header_carries_the_release_and_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("last_run.log");
+        let identity = BuildInfo {
+            release: "0.8.0-rc10".to_string(),
+            commit: Some("939b4d8deadbeef".to_string()),
+        };
+        let mut log = RunLog::open_with_identity(&path, identity.clone());
+        log.write_header(&identity);
+        log.finish(Some(0), None);
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "Robot vs exMBO 0.8.0-rc10 (commit 939b4d8)\n"
+        );
     }
 
     #[test]
@@ -1031,7 +1202,11 @@ mod tests {
     fn a_journal_write_error_leaves_the_run_log_intact() {
         let dir = tempfile::tempdir().unwrap();
         let log_path = dir.path().join("last_run.log");
-        let journal = RunJournal::new(Box::new(FailsAfter { allowed: 1 })).unwrap();
+        let journal = RunJournal::new(
+            Box::new(FailsAfter { allowed: 1 }),
+            &BuildInfo::current(None),
+        )
+        .unwrap();
         let mut log = RunLog {
             file: File::create(&log_path).ok(),
             journal: Some(journal),

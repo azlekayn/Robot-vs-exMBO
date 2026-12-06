@@ -98,6 +98,34 @@ add_executable(gvnet-p2p-policy-test
 target_include_directories(gvnet-p2p-policy-test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../gpu/bbnet/shadps4/core/libraries/network)
 
+add_executable(gvnet-p2p-handshake-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/p2p_handshake_policy_test.cpp)
+target_include_directories(gvnet-p2p-handshake-test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../gpu/bbnet/shadps4/core/libraries/network)
+
+add_executable(gvnet-p2p-relay-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/p2p_relay_policy_test.cpp)
+target_include_directories(gvnet-p2p-relay-test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../gpu/bbnet/shadps4/core/libraries/network)
+target_compile_definitions(gvnet-p2p-relay-test PRIVATE EXMBO_TEST_NET)
+
+add_executable(gvnet-p2p-relay-transport-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/p2p_relay_transport_test.cpp)
+target_include_directories(gvnet-p2p-relay-transport-test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../gpu/bbnet/shadps4/core/libraries/network)
+
+# Real loopback UDP sockets, three members, A-B blocked: A -> C -> B with a stable endpoint.
+add_executable(gvnet-p2p-relay-loopback
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/p2p_relay_loopback.cpp)
+target_include_directories(gvnet-p2p-relay-loopback PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../gpu/bbnet/shadps4/core/libraries/network)
+target_compile_definitions(gvnet-p2p-relay-loopback PRIVATE EXMBO_TEST_NET)
+
+add_executable(gvnet-p2p-bind-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/p2p_bind_policy_test.cpp)
+target_include_directories(gvnet-p2p-bind-test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../gpu/bbnet/shadps4/core/libraries/network)
+
 add_executable(gvnet-platform-test
     ${CMAKE_CURRENT_SOURCE_DIR}/../../gpu/bbnet/server/platform_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../gpu/bbnet/server/platform.cpp)

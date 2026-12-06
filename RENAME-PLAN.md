@@ -149,6 +149,7 @@ the C runtime but keep the exclusive rule:
 | `EXMBO_MOTION_SELECT_LOG` | plain | `EXMBO_*` non-empty wins; else a non-empty `SANCTUARY_*`; an empty `EXMBO_*` is unset. |
 | `EXMBO_MOUSE_AIM_SENSITIVITY` | plain | `EXMBO_*` non-empty wins; else a non-empty `SANCTUARY_*`; an empty `EXMBO_*` is unset. |
 | `EXMBO_MOUSE_AIM_STYLE` | plain | `EXMBO_*` non-empty wins; else a non-empty `SANCTUARY_*`; an empty `EXMBO_*` is unset. |
+| `EXMBO_MOUSE_CLICK` | plain | `EXMBO_*` non-empty wins; else a non-empty `SANCTUARY_*`; an empty `EXMBO_*` is unset. |
 | `EXMBO_MOUSE_FREE` | plain | `EXMBO_*` non-empty wins; else a non-empty `SANCTUARY_*`; an empty `EXMBO_*` is unset. |
 | `EXMBO_MOUSE_LOCK` | plain | `EXMBO_*` non-empty wins; else a non-empty `SANCTUARY_*`; an empty `EXMBO_*` is unset. |
 | `EXMBO_MOUSE_PROMPT_DISTANCE` | plain | `EXMBO_*` non-empty wins; else a non-empty `SANCTUARY_*`; an empty `EXMBO_*` is unset. |

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use common::releases::{next_call, Call, FakeReleases};
 use common::sfo;
 use exmbo_launcher::core::launch::Exit;
-use exmbo_launcher::core::log::ExitHint;
+use exmbo_launcher::core::log::{ExitHint, RealExitCode};
 use exmbo_launcher::core::paths::Paths;
 use exmbo_launcher::core::release::{Channel, Release, ReleaseId};
 use exmbo_launcher::core::update::ReleaseHost;
@@ -488,6 +488,7 @@ fn an_exit_hint_opens_the_log_and_unhides_the_launcher() {
         Message::Game(GameMessage::Exited(Exit {
             code: 21,
             hint: Some(ExitHint::GuestMemory),
+            status: None,
         })),
     );
     assert_eq!(state.page, Page::Log);
@@ -512,6 +513,7 @@ fn an_exit_hint_opens_the_log_and_unhides_the_launcher() {
         Message::Game(GameMessage::Exited(Exit {
             code: 21,
             hint: Some(ExitHint::GuestMemory),
+            status: None,
         })),
     );
     assert!(state.visible);
@@ -527,6 +529,7 @@ fn an_exit_hint_opens_the_log_and_unhides_the_launcher() {
         Message::Game(GameMessage::Exited(Exit {
             code: 0,
             hint: None,
+            status: None,
         })),
     );
     assert!(!state.visible);
@@ -620,7 +623,13 @@ fn run_log_is_written() {
         }
         pump(&mut state, BOUND, idle);
         let written = fs::read_to_string(&log).unwrap().replace("\r\n", "\n");
-        assert_eq!(written, "line 1\nline 2\nline 3\nline 4\nline 5\n");
+        assert_eq!(
+            written,
+            format!(
+                "Robot vs exMBO {}\nline 1\nline 2\nline 3\nline 4\nline 5\n",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
     }
     assert!(!dir.path().join("user").join("last_run.log").exists());
 }
@@ -1210,6 +1219,81 @@ fn a_start_that_ends_in_an_error_keeps_its_log_and_offers_a_report() {
     pump(&mut state, BOUND, idle);
     assert!(state.modal.is_none());
     assert!(!kept.exists());
+}
+
+#[test]
+fn a_windows_crash_code_is_shown_in_hex() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = ready(
+        dir.path(),
+        &["--lines", "1", "--delay-ms", "50", "--exit", "1"],
+    );
+    send(&mut state, Message::Play);
+    send(
+        &mut state,
+        Message::Game(GameMessage::Output(vec![
+            "exit code 0xC0000005 (access violation)\n".to_string(),
+        ])),
+    );
+    send(
+        &mut state,
+        Message::Game(GameMessage::Exited(Exit {
+            code: 1,
+            hint: None,
+            status: Some(RealExitCode {
+                code: 0xC0000005,
+                name: Some("access violation".to_string()),
+            }),
+        })),
+    );
+    pump(&mut state, BOUND, idle);
+    // The real code is in the log and in the crash question, not just "code 1".
+    let text = state.log.text();
+    assert!(
+        text.contains("The game exited (code 0xC0000005 (access violation))."),
+        "{text}"
+    );
+    let modal = state.modal.take().expect("the report question");
+    assert!(modal.text.contains("0xC0000005 (access violation)"), "{}", modal.text);
+}
+
+#[test]
+fn a_lost_device_is_explained_and_still_keeps_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = ready(
+        dir.path(),
+        &["--lines", "1", "--delay-ms", "50", "--exit", "0"],
+    );
+    // What vk_device_lost.cpp prints, and the exit code it stops with.
+    let line = "GPU: device lost in vkQueueSubmit: the driver returned VK_ERROR_DEVICE_LOST\n";
+    send(&mut state, Message::Play);
+    send(
+        &mut state,
+        Message::Game(GameMessage::Output(vec![line.to_string()])),
+    );
+    send(
+        &mut state,
+        Message::Game(GameMessage::Exited(Exit {
+            code: 24,
+            hint: Some(ExitHint::GpuDeviceLost),
+            status: None,
+        })),
+    );
+    // Explained, so no crash question, and the log page carries the advice…
+    assert!(state.modal.is_none());
+    assert_eq!(state.page, Page::Log);
+    assert!(state
+        .log
+        .text()
+        .contains("The graphics driver reset the graphics card"));
+    // …and the log is still kept for the bug bundle (the report names the pass).
+    let user = state.paths.user_dir(&state.store.text("user_dir"));
+    let kept = user.join("last_crash.log");
+    assert!(kept.is_file(), "{kept:?}");
+    assert_eq!(
+        fs::read_to_string(&kept).unwrap(),
+        fs::read_to_string(user.join("last_run.log")).unwrap()
+    );
 }
 
 #[test]

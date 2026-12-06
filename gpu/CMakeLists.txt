@@ -230,6 +230,8 @@ endif()
 # sanctuary online module (gpu/bbnet, libexmbonet.so): built when its libraries are there
 # (shell.nix); EXMBO_NET=OFF leaves it out. Without it the port plays offline.
 option(EXMBO_NET "Build the online network/PSN module (libexmbonet.so / exmbonet.dll) and gvnet-server" ON)
+# Test-only network hooks (EXMBO_P2P_RELAY_DROP_PAIRS) are compiled in only when this is ON.
+option(EXMBO_TEST_NET "Compile test-only network hooks into the online module" OFF)
 if (EXMBO_NET)
     # The default-on host mapper parses hostile LAN input. Require the pinned 2.3.5 parser for
     # every build (MINIUPNPC_API_VERSION 21), not only the Windows/Deck package.
@@ -333,11 +335,11 @@ if (WIN32)
     add_library(atrac9 STATIC ${EXMBO_ATRAC9})
     target_compile_options(atrac9 PRIVATE -w)
     set_target_properties(atrac9 PROPERTIES C_STANDARD 99 INTERPROCEDURAL_OPTIMIZATION OFF)
-    add_executable(exmbo ../src/probe.c ${EXMBO_RUNTIME} ../src/compat_win.c ../src/cpu_check.c ../src/env_compat.c ../src/vulkan_smoke.c
+    add_executable(exmbo ../src/probe.c ../src/crash_handler.c ../src/crash_handler_cpp.cpp ${EXMBO_RUNTIME} ../src/compat_win.c ../src/cpu_check.c ../src/env_compat.c ../src/vulkan_smoke.c
         ../src/isa_rewrite.c ../src/isa_emulate.c ../src/redzone.cpp ${EXMBO_NGS2}
         ../packaging/windows/exmbo.rc)
     # redzone.cpp: Zydis decodes the game's functions, xbyak writes the trampolines.
-    set_source_files_properties(../src/redzone.cpp ${EXMBO_NGS2} PROPERTIES COMPILE_OPTIONS "-std=c++20")
+    set_source_files_properties(../src/redzone.cpp ../src/crash_handler_cpp.cpp ${EXMBO_NGS2} PROPERTIES COMPILE_OPTIONS "-std=c++20")
     set_source_files_properties(${EXMBO_NGS2} PROPERTIES INCLUDE_DIRECTORIES
         "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/LibAtrac9/C/src")
     set_target_properties(exmbo PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
@@ -471,6 +473,12 @@ target_include_directories(wave-stats-test PRIVATE shadps4)
 add_executable(pass-census-test EXCLUDE_FROM_ALL ../tests/test_pass_census.cpp)
 target_compile_options(pass-census-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_include_directories(pass-census-test PRIVATE shadps4)
+# The device-lost ring and report lines (vk_device_lost.cpp): order, wrap and wording.
+add_executable(device-lost-test EXCLUDE_FROM_ALL ../tests/test_device_lost.cpp
+    shadps4/video_core/renderer_vulkan/vk_device_lost.cpp)
+target_compile_options(device-lost-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+target_include_directories(device-lost-test PRIVATE shim shadps4)
+target_link_libraries(device-lost-test PRIVATE fmt::fmt)
 add_executable(frame-capture-test EXCLUDE_FROM_ALL ../tests/test_frame_capture.cpp
     shadps4/video_core/renderer_vulkan/vk_frame_capture.cpp)
 target_compile_options(frame-capture-test PRIVATE -UNDEBUG)

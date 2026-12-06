@@ -61,6 +61,15 @@ int main() {
     assert(v.gtao == SanctuarySettings::GtaoHigh);
     unsetenv("EXMBO_GTAO");
 
+    // Mouse clicks as Cross/Circle: on by default, and the environment can turn it off.
+    unsetenv("EXMBO_MOUSE_CLICK");
+    SanctuarySettings::Load();
+    assert(v.mouse_click);
+    setenv("EXMBO_MOUSE_CLICK", "0", 1);
+    SanctuarySettings::Load();
+    assert(!v.mouse_click);
+    unsetenv("EXMBO_MOUSE_CLICK");
+
     std::remove(path);
     std::puts("PASS: settings keep the launcher's keys");
 }

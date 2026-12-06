@@ -1222,11 +1222,25 @@ fn the_host_invite_copies_the_custom_port_with_the_code() {
     assert!(
         sent.iter().any(|message| matches!(
             message,
-            Message::Server(server::ServerMessage::Copy(text))
+            Message::Server(server::ServerMessage::CopyInvite(text))
                 if text == "4SXR-JFD2-S6P2-XQ3C-24KT:31334"
         )),
         "unexpected messages: {sent:?}"
     );
+    // The copy is answered with the hosting state: no server here, so say that first.
+    for message in sent {
+        let _ = app::update(&mut state, message);
+    }
+    assert_eq!(state.status, "The server is not running. Start hosting first.");
+}
+
+#[test]
+fn the_host_card_says_the_server_is_not_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    set_mode(&mut state, "host");
+    open(&mut state, Page::Network);
+    assert!(shows(&state, "The server is not running. Start hosting first."));
 }
 
 #[test]

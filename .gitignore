@@ -21,6 +21,7 @@ __pycache__/
 /plugins/*.so
 .agent-work/
 /.build/
+/.multi/
 /launcher-rust/target/
 # The Rust-port workspace's build tree (crates/port-core + crates/port-run).
 /target/

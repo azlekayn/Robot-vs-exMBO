@@ -33,6 +33,10 @@
 #include "core/libraries/network/net_util.h"
 #include "net.h"
 #include "net_error.h"
+#include "p2p_bind_policy.h"
+#include "p2p_internal_channel.h"
+#include "p2p_relay_core.h"
+#include "p2p_relay_policy.h"
 #include "p2p_rewrite_policy.h"
 #include "sanctuary_net_diag.h"
 
@@ -54,12 +58,6 @@ constexpr net_socket kInvalidSocket = INVALID_SOCKET;
 #else
 constexpr net_socket kInvalidSocket = -1;
 #endif
-
-enum class InternalChannel {
-    Signaling,
-    Control,
-    Matching2,
-};
 
 struct QueuedPacket {
     u32 source_addr{};
@@ -174,6 +172,7 @@ public:
         if (running.load(std::memory_order_acquire)) {
             return true;
         }
+        ClearRelay(); // a restarted transport must not inherit a previous session's grants
 
         host_socket = CreateSocketEx(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (!IsValidSocket(host_socket)) {
@@ -213,6 +212,26 @@ public:
         bind_addr.sin_family = AF_INET;
         bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
         bind_addr.sin_port = htons(requested_port);
+
+        // bbport (multi-instance): one PC running several games needs each P2P transport on its
+        // own address/port. The default stays INADDR_ANY (LAN play, one instance per PC). A value
+        // that is not a dotted-decimal IPv4 literal is refused: falling back to INADDR_ANY would
+        // silently expose an instance meant to be loopback-only.
+        if (const char* bind_env = std::getenv("EXMBO_P2P_BIND");
+            bind_env != nullptr && *bind_env != '\0') {
+            if (!P2PBindPolicy::ValidIPv4(bind_env) ||
+                ::inet_pton(AF_INET, bind_env, &bind_addr.sin_addr) != 1) {
+                LOG_ERROR(Lib_Net, "Invalid EXMBO_P2P_BIND='{}'", bind_env);
+                std::printf("P2P: invalid EXMBO_P2P_BIND='%s' (want a dotted-decimal IPv4 "
+                            "address); not binding\n",
+                            bind_env);
+                std::fflush(stdout);
+                CloseSocket(host_socket);
+                return false;
+            }
+            std::printf("P2P: binding to %s (EXMBO_P2P_BIND)\n", bind_env);
+            std::fflush(stdout);
+        }
 
         if (::bind(host_socket, reinterpret_cast<sockaddr*>(&bind_addr), sizeof(bind_addr)) < 0) {
             LOG_ERROR(Lib_Net, "P2P transport bind(port={}) failed error={}", requested_port,
@@ -285,6 +304,7 @@ public:
         }
         physical_port = 0;
         ClearPeerEndpoints();
+        ClearRelay();
         diag_on.store(false, std::memory_order_release);
         {
             std::lock_guard lock(internal_mutex);
@@ -354,7 +374,9 @@ public:
                 }
                 const u16 candidate_host = next_ephemeral_vport++;
                 const u16 candidate_nbo = htons(candidate_host);
-                if (candidate_nbo == kSignalingVPortNbo || game_sockets.Contains(candidate_nbo)) {
+                if (candidate_nbo == kSignalingVPortNbo ||
+                    candidate_nbo == htons(P2PRelayPolicy::kRelayVPort) ||
+                    game_sockets.Contains(candidate_nbo)) {
                     continue;
                 }
                 vport = candidate_nbo;
@@ -362,7 +384,8 @@ public:
             }
         }
 
-        if (vport == 0 || vport == kSignalingVPortNbo || !game_sockets.Insert(vport, socket)) {
+        if (vport == 0 || vport == kSignalingVPortNbo ||
+            vport == htons(P2PRelayPolicy::kRelayVPort) || !game_sockets.Insert(vport, socket)) {
             return false;
         }
 
@@ -430,8 +453,8 @@ public:
     // traffic, Check or CheckAck.
     bool LearnPeerEndpoint(u32 signaled_addr_nbo, u16 signaled_port_nbo, u32 observed_addr_nbo,
                            u16 observed_port_nbo) {
-        if (signaled_addr_nbo == 0 || signaled_port_nbo == 0 || observed_addr_nbo == 0 ||
-            observed_port_nbo == 0) {
+        if (!P2PRewritePolicy::MayLearnSignaledEndpoint(signaled_addr_nbo, signaled_port_nbo) ||
+            observed_addr_nbo == 0 || observed_port_nbo == 0) {
             return false;
         }
         if (!P2PRewritePolicy::SourceIpMatches(signaled_addr_nbo, observed_addr_nbo)) {
@@ -453,9 +476,13 @@ public:
         return true;
     }
 
-    // Drop one peer's rewrite when the member leaves the room.
+    // Drop one peer's rewrite when the member leaves the room. A port-0 advertisement (the
+    // server had not learned the member's mapping yet) is a valid key too, so its learned
+    // redirect is removed with the same call.
     void ClearPeerEndpoint(u32 signaled_addr_nbo, u16 signaled_port_nbo) {
-        if (signaled_addr_nbo == 0 || signaled_port_nbo == 0) return;
+        if (!P2PRewritePolicy::MayLearnSignaledEndpoint(signaled_addr_nbo, signaled_port_nbo)) {
+            return;
+        }
         u32 observed_addr_nbo = 0;
         u16 observed_port_nbo = 0;
         {
@@ -521,8 +548,28 @@ public:
         return -1;
 #else
         if (!Start() || !IsValidSocket(host_socket) || (data == nullptr && len != 0) ||
-            len > kMaxP2PPayload || dest_addr_nbo == 0 || dest_port_nbo == 0) {
+            len > kMaxP2PPayload || dest_addr_nbo == 0) {
             return -1;
+        }
+
+        // The matching server publishes a member's UDP endpoint as it knew it when the member
+        // joined, so a member whose own STUN ping had not registered yet arrives at port 0. Such
+        // a destination can never be sent to directly; if the member's first Offer/Accept has
+        // since taught us its real source endpoint (keyed by the port-0 advertisement), use that.
+        // Without a learned endpoint the send fails exactly as before, and the game sees
+        // EHOSTUNREACH instead of a packet going to port 0.
+        if (dest_port_nbo == 0) {
+            u32 learned_addr_nbo = 0;
+            u16 learned_port_nbo = 0;
+            if (!ObservedPeerEndpoint(dest_addr_nbo, 0, &learned_addr_nbo, &learned_port_nbo) ||
+                learned_port_nbo == 0) {
+                return -1;
+            }
+            if (!learned_port_logged.exchange(true)) {
+                LOG_INFO(Lib_Net, "P2P: sending to a peer's learned endpoint (advertised port 0)");
+            }
+            dest_addr_nbo = learned_addr_nbo;
+            dest_port_nbo = learned_port_nbo;
         }
 
         const u32 original_dest_addr_nbo = dest_addr_nbo;
@@ -588,6 +635,58 @@ public:
             }
             dest_addr_nbo = observed_addr_nbo;
             dest_port_nbo = observed_port_nbo;
+        }
+
+        // A pair whose direct handshake has not completed is carried through a room member the
+        // destination granted for exactly this pair. Signaling vports are never relayed: the
+        // handshake must measure the real path.
+        u16 relay_dst_member = 0;
+        u16 relay_member = 0;
+        u32 relay_addr_nbo = 0;
+        u16 relay_port_nbo = 0;
+        if (dest_vport_nbo != kSignalingVPortNbo &&
+            RelayPrepare(dest_addr_nbo, dest_port_nbo, &relay_dst_member, &relay_member,
+                         &relay_addr_nbo, &relay_port_nbo)) {
+            P2PRelayPolicy::Header header{};
+            const u16 self_member = RelaySelfMember();
+            RelaySelfEndpoint(&header.src_addr_nbo, &header.src_port_nbo);
+            header.src_member = self_member;
+            header.dst_member = relay_dst_member;
+            header.relay_member = relay_member;
+            header.src_vport = source_vport_nbo;
+            std::vector<u8> out(kVPortHeaderSize + sizeof(header) + len);
+            const u16 relay_vport = P2PRelayPolicy::kRelayVPort;
+            std::memcpy(out.data(), &relay_vport, sizeof(relay_vport));
+            std::memcpy(out.data() + sizeof(relay_vport), &dest_vport_nbo,
+                        sizeof(dest_vport_nbo));
+            std::memcpy(out.data() + kVPortHeaderSize, &header, sizeof(header));
+            if (len != 0) {
+                std::memcpy(out.data() + kVPortHeaderSize + sizeof(header), data, len);
+            }
+            sockaddr_in relay_dest{};
+            relay_dest.sin_family = AF_INET;
+            relay_dest.sin_addr.s_addr = relay_addr_nbo;
+            relay_dest.sin_port = relay_port_nbo;
+            const auto relay_rc =
+                ::sendto(host_socket, reinterpret_cast<const char*>(out.data()),
+                         static_cast<int>(out.size()), 0,
+                         reinterpret_cast<const sockaddr*>(&relay_dest), sizeof(relay_dest));
+            if (relay_rc < 0) {
+                LOG_DEBUG(Lib_Net, "P2P relay sendto failed error={} member={} relay={}",
+                          LastSocketError(), relay_dst_member, relay_member);
+                return -1;
+            }
+            {
+                std::lock_guard lock(relay_mutex);
+                relay_core.RecordSend(relay_dst_member, relay_member);
+            }
+            if (!relay_send_logged.exchange(true)) {
+                LOG_INFO(Lib_Net,
+                         "P2P: relaying game traffic for an unreachable member through a room peer");
+            }
+            DiagOnSend(relay_dest.sin_addr.s_addr, relay_dest.sin_port, out.size());
+            sanctuary_net_diag_input_net_send(static_cast<uint32_t>(out.size()));
+            return static_cast<int>(len);
         }
 
         std::vector<u8> framed(kVPortHeaderSize + len);
@@ -665,8 +764,8 @@ private:
         const u8 empty = 0;
         const auto* payload = data != nullptr ? static_cast<const u8*>(data) : &empty;
         if (dest_vport_nbo == kSignalingVPortNbo) {
-            PushInternal(ClassifyInternal(payload, len), source_addr_nbo, source_port_nbo, payload,
-                         len);
+            PushInternal(ClassifyInternalDatagram(payload, len), source_addr_nbo,
+                         source_port_nbo, payload, len);
             return;
         }
         std::lock_guard lock(registry_mutex);
@@ -844,19 +943,6 @@ private:
         }
     }
 
-    static InternalChannel ClassifyInternal(const u8* payload, size_t size) {
-        if (size >= 5 && std::memcmp(payload, "SHAD", 4) == 0) {
-            if (payload[4] == 0x21) {
-                return InternalChannel::Matching2;
-            }
-            if (payload[4] == 0x10) {
-                return InternalChannel::Control;
-            }
-        }
-        // STUN echo (6 bytes) and generic signaling 0x05/0x06/0x07 land here.
-        return InternalChannel::Signaling;
-    }
-
     void PushInternal(InternalChannel channel, u32 from_addr, u16 from_port, const u8* payload,
                       size_t size) {
         // Every datagram is already bounded by the 64 KiB receive buffer, but check before
@@ -938,6 +1024,12 @@ private:
             std::memcpy(&dest_vport_nbo, buffer.data() + sizeof(source_vport_nbo),
                         sizeof(dest_vport_nbo));
 
+            if (source_vport_nbo == P2PRelayPolicy::kRelayVPort) {
+                HandleRelayFrame(buffer.data(), static_cast<size_t>(rc), from.sin_addr.s_addr,
+                                 from.sin_port);
+                continue;
+            }
+
             if (dest_vport_nbo != kSignalingVPortNbo) {
                 sanctuary_net_diag_input_net_recv(static_cast<uint32_t>(rc));
             }
@@ -946,7 +1038,7 @@ private:
             const size_t payload_size = static_cast<size_t>(rc) - kVPortHeaderSize;
 
             if (dest_vport_nbo == kSignalingVPortNbo) {
-                PushInternal(ClassifyInternal(payload, payload_size), from.sin_addr.s_addr,
+                PushInternal(ClassifyInternalDatagram(payload, payload_size), from.sin_addr.s_addr,
                              from.sin_port, payload, payload_size);
                 continue;
             }
@@ -996,6 +1088,10 @@ private:
     std::atomic<bool> self_redirect_logged{false};
     std::atomic<bool> self_endpoint_logged{false};
     std::atomic<bool> peer_endpoint_logged{false};
+    std::atomic<bool> learned_port_logged{false};
+    std::atomic<bool> relay_send_logged{false};
+    std::atomic<bool> relay_deliver_logged{false};
+    std::atomic<bool> relay_forward_logged{false};
     std::atomic<u32> self_addr{0};
     std::atomic<u16> self_port{0};
 
@@ -1013,6 +1109,137 @@ private:
     std::unordered_map<u64, PeerRewrite> peer_rewrites;
     std::mutex known_peer_mutex;
     std::unordered_set<u64> known_peers;
+
+    // One-hop relay state machine (p2p_relay_core.h): snapshot, transport-scoped epoch and the
+    // receive decision. The mutex is owned here; the core performs no I/O.
+    std::mutex relay_mutex;
+    P2PRelayTransport::Core relay_core;
+
+public:
+    void ConfigureRelay(u16 self_member, u64 room_id, u64 epoch,
+                        const P2PRelayMember* members, u32 member_count,
+                        const P2PRelayRule* rules, u32 rule_count, const P2PRelayGrant* grants,
+                        u32 grant_count) {
+        std::lock_guard lock(relay_mutex);
+        if (member_count > 32 || rule_count > 32 || grant_count > 64) {
+            return;
+        }
+        relay_core.Configure(self_member, room_id, epoch, members, member_count, rules,
+                             rule_count, grants, grant_count);
+    }
+
+    void ClearRelay() {
+        std::lock_guard lock(relay_mutex);
+        relay_core.Clear();
+    }
+
+    void BumpRelayEpoch() {
+        std::lock_guard lock(relay_mutex);
+        relay_core.BumpEpoch();
+    }
+
+    u64 RelayEpoch() {
+        std::lock_guard lock(relay_mutex);
+        return relay_core.Epoch();
+    }
+
+    bool TakeRelayDeliveryEvent(u16* member, u16* relay_member) {
+        std::lock_guard lock(relay_mutex);
+        if (relay_core.TakeDeliveryEvent(member, relay_member)) {
+            return true;
+        }
+        return false;
+    }
+
+    bool TakeRelaySendEvent(u16* dst_member, u16* relay_member) {
+        std::lock_guard lock(relay_mutex);
+        return relay_core.TakeSendEvent(dst_member, relay_member);
+    }
+
+private:
+    bool RelayPrepare(u32 dest_addr_nbo, u16 dest_port_nbo, u16* dst_member, u16* relay_member,
+                      u32* relay_addr_nbo, u16* relay_port_nbo) {
+        std::lock_guard lock(relay_mutex);
+        P2PRelayTransport::SendPlan plan{};
+        if (!relay_core.PrepareSend(dest_addr_nbo, dest_port_nbo, RelayNowMs(), &plan)) {
+            return false;
+        }
+        *dst_member = plan.dst_member;
+        *relay_member = plan.relay_member;
+        *relay_addr_nbo = plan.addr_nbo;
+        *relay_port_nbo = plan.port_nbo;
+        return true;
+    }
+
+    static std::int64_t RelayNowMs() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    }
+
+    void HandleRelayFrame(const u8* frame, size_t size, u32 from_addr_nbo, u16 from_port_nbo) {
+        if (size < kVPortHeaderSize + sizeof(P2PRelayPolicy::Header)) {
+            return;
+        }
+        u16 dest_vport_nbo = 0;
+        std::memcpy(&dest_vport_nbo, frame + sizeof(u16), sizeof(dest_vport_nbo));
+        P2PRelayPolicy::Header header{};
+        std::memcpy(&header, frame + kVPortHeaderSize, sizeof(header));
+
+        P2PRelayTransport::Result result{};
+        {
+            std::lock_guard lock(relay_mutex);
+            result = relay_core.Handle(header, dest_vport_nbo, frame, size, from_addr_nbo,
+                                        from_port_nbo, RelayNowMs());
+        }
+
+        if (result.kind == P2PRelayTransport::Result::Kind::kDeliver) {
+            if (!relay_deliver_logged.exchange(true)) {
+                LOG_INFO(Lib_Net, "P2P: relayed game traffic delivered locally");
+            }
+            DeliverLocal(result.delivery.src_vport, result.delivery.dest_vport,
+                         result.delivery.src_addr_nbo, result.delivery.src_port_nbo,
+                         result.delivery.payload,
+                         static_cast<u32>(result.delivery.payload_size));
+            sanctuary_net_diag_input_net_recv(static_cast<uint32_t>(size));
+            return;
+        }
+        if (result.kind != P2PRelayTransport::Result::Kind::kForward) {
+            return;
+        }
+        sockaddr_in dest{};
+        dest.sin_family = AF_INET;
+        dest.sin_addr.s_addr = result.addr_nbo;
+        dest.sin_port = result.port_nbo;
+        const auto rc = ::sendto(host_socket, reinterpret_cast<const char*>(frame),
+                                 static_cast<int>(size), 0,
+                                 reinterpret_cast<const sockaddr*>(&dest), sizeof(dest));
+        if (rc < 0) {
+            LOG_DEBUG(Lib_Net, "P2P relay forward failed error={}", LastSocketError());
+            return;
+        }
+        if (!relay_forward_logged.exchange(true)) {
+            LOG_INFO(Lib_Net, "P2P: forwarding relayed traffic between two room peers");
+        }
+        DiagOnSend(dest.sin_addr.s_addr, dest.sin_port, size);
+    }
+
+    void RelaySelfEndpoint(u32* addr_nbo, u16* port_nbo) const {
+        const u32 addr = self_addr.load(std::memory_order_relaxed);
+        const u16 port = self_port.load(std::memory_order_relaxed);
+        if (addr != 0 && port != 0) {
+            *addr_nbo = addr;
+            *port_nbo = port;
+            return;
+        }
+        *addr_nbo = GetP2PAdvertisedAddr();
+        *port_nbo = Libraries::Net::sceNetHtons(physical_port);
+    }
+
+    u16 RelaySelfMember() {
+        std::lock_guard lock(relay_mutex);
+        return relay_core.Snapshot().self_member;
+    }
 
     std::mutex registry_mutex;
     P2PVirtualSocketTable<P2PSocket> game_sockets;
@@ -1652,6 +1879,34 @@ int P2PMatching2RecvFrom(void* buf, u32 len, u32* from_addr, u16* from_port) {
 
 void P2PSetPeerRtt(u32 addr, u16 port, s32 rtt_us) {
     P2PTransport::Instance().DiagSetPeerRtt(addr, port, rtt_us);
+}
+
+void P2PRelayConfigure(u16 self_member, u64 room_id, u64 epoch,
+                       const P2PRelayMember* members, u32 member_count,
+                       const P2PRelayRule* rules, u32 rule_count, const P2PRelayGrant* grants,
+                       u32 grant_count) {
+    P2PTransport::Instance().ConfigureRelay(self_member, room_id, epoch, members, member_count,
+                                            rules, rule_count, grants, grant_count);
+}
+
+void P2PRelayClear() {
+    P2PTransport::Instance().ClearRelay();
+}
+
+u64 P2PRelayEpoch() {
+    return P2PTransport::Instance().RelayEpoch();
+}
+
+void P2PRelayBumpEpoch() {
+    P2PTransport::Instance().BumpRelayEpoch();
+}
+
+bool P2PRelayTakeDeliveryEvent(u16* member, u16* relay_member) {
+    return P2PTransport::Instance().TakeRelayDeliveryEvent(member, relay_member);
+}
+
+bool P2PRelayTakeSendEvent(u16* dst_member, u16* relay_member) {
+    return P2PTransport::Instance().TakeRelaySendEvent(dst_member, relay_member);
 }
 
 } // namespace Libraries::Net

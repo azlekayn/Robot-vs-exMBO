@@ -17,6 +17,18 @@ constexpr bool SourceIpMatches(std::uint32_t signaled_addr_nbo,
     return signaled_addr_nbo != 0 && observed_addr_nbo == signaled_addr_nbo;
 }
 
+// A member's advertisement can arrive with a port of 0: the matching server publishes the UDP
+// endpoint it learned from that client's own STUN ping, and the ping may not have registered when
+// the member joined (the playtest of 2026-12-06 shipped `member=<id>` at port 0 for one player and
+// every other client stalled on it). Port 0 is never a real peer port, so it can only mean
+// "not known yet": the first Offer/Accept from the advertised IP then defines the endpoint. The
+// address is still required, so this never widens beyond a member the server already named.
+constexpr bool MayLearnSignaledEndpoint(std::uint32_t signaled_addr_nbo,
+                                        std::uint16_t signaled_port_nbo) {
+    (void)signaled_port_nbo;
+    return signaled_addr_nbo != 0;
+}
+
 // Matching2HandshakeKind: Offer = 1, Accept = 2, Check = 3, CheckAck = 4. Only the first
 // Offer/Accept for a member in a room may move the endpoint; Check and CheckAck keep an
 // established connection alive and must not redirect it.

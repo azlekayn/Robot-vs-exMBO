@@ -115,12 +115,16 @@ pub fn button_view(state: &State) -> Element<'_, Message> {
     let downloading = state.updater.downloading().is_some();
     let enabled = home_interactive_enabled(state);
     let opacity = home_interactive_opacity(state);
-    let pressed = button(text(button_text(state)).size(12))
-        .padding([3, 10])
-        .style(move |theme, status| faded_button(button_flat(theme, status), opacity))
-        .on_press_maybe(
-            (enabled && !downloading).then_some(Message::VersionMenu(VersionMessage::Toggle)),
-        );
+    let pressed = crate::ui::nav::tag(
+        &crate::ui::nav::action_id("version"),
+        button(text(button_text(state)).size(12))
+            .padding([3, 10])
+            .style(move |theme, status| faded_button(button_flat(theme, status), opacity))
+            .on_press_maybe(
+                (enabled && !downloading).then_some(Message::VersionMenu(VersionMessage::Toggle)),
+            )
+            .into(),
+    );
     // The id sits on a container: iced's button has none.
     let pressed = container(pressed).id(BUTTON_ID);
     if !enabled || downloading {
@@ -161,12 +165,16 @@ fn release_row<'a>(
     } else {
         text(label).size(12.5).into()
     };
-    button(content)
-        .width(Fill)
-        .padding([5, 12])
-        .style(button_flat)
-        .on_press(Message::VersionMenu(VersionMessage::Pick(release.clone())))
-        .into()
+    let id = crate::ui::nav::action_id(&format!("version:{}", release.id.short()));
+    crate::ui::nav::tag_line(
+        &id,
+        button(content)
+            .width(Fill)
+            .padding([5, 12])
+            .style(button_flat)
+            .on_press(Message::VersionMenu(VersionMessage::Pick(release.clone())))
+            .into(),
+    )
 }
 
 fn header<'a>(lang: &str, key: &str) -> Element<'a, Message> {

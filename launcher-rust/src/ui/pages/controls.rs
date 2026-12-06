@@ -80,6 +80,7 @@ pub const ACTION_NAMES: &[(&str, &str)] = &[
 
 const KEY_NOTE: &str = "Click a box, then press a key, click a mouse button or turn the wheel (it gives up after {} seconds). An input already used by another button swaps with it; the arrow puts one button back on its default. Touchpad right opens the game's pause menu. F1 always opens the port's menu and cannot be bound. Applied when the game starts.";
 const MOUSE_LOCK_HINT: &str = "While you play, the mouse stays in the game window, so a click cannot land on another monitor or app. The in-game menu and switching windows get it back. Also in the in-game menu.";
+const MOUSE_CLICK_HINT: &str = "With the port's menu closed, the left mouse button presses Cross (confirm) and the right one Circle (back), wherever the pointer is. They are not also mapped to other buttons. A click that gives the game window focus presses nothing. Also in the in-game menu.";
 const VIBRATION_HINT: &str = "Strength of the gamepad's vibration; 0% turns it off.";
 const CONFIRM_HINT: &str = "Which button confirms choices in save/load dialogs and menu lists. Default: Cross confirms, Circle cancels. Swapped: Circle confirms, Cross cancels. Does not change gameplay or combat controls.";
 const PAD_NOTE: &str = "Touchpad right opens the game's pause menu. Touchpad left (photo mode) is L1 + Touchpad right, or a button of its own if you choose one. Select + Start always opens the port's menu. Applied when the game starts.";
@@ -906,11 +907,17 @@ fn reset_button<'a>(state: &State, label: String, kind: Kind) -> Element<'a, Mes
     };
     let reset = (has_alternatives || !at_defaults(values, kind))
         .then_some(Message::Controls(ControlsMessage::ResetTable(kind)));
-    container(
+    let id = match kind {
+        Kind::Key => "reset-keyboard",
+        Kind::Pad => "reset-gamepad",
+    };
+    container(crate::ui::nav::tag(
+        &crate::ui::nav::action_id(id),
         button(text(label))
             .style(theme::button_flat)
-            .on_press_maybe(reset),
-    )
+            .on_press_maybe(reset)
+            .into(),
+    ))
     .padding(Padding::ZERO.top(14))
     .into()
 }
@@ -1036,7 +1043,8 @@ fn pad_line<'a>(row: PadRow, pad_style: &str) -> Element<'a, Message> {
         )
         .into()
     };
-    layout![
+    let button = row.button;
+    let line: Element<'a, Message> = layout![
         button_icon(icon, style, ICON_SIZE),
         text(row.title).width(Fill),
         button_icon(&row.icon, pad_style, ICON_SIZE),
@@ -1044,7 +1052,8 @@ fn pad_line<'a>(row: PadRow, pad_style: &str) -> Element<'a, Message> {
     ]
     .spacing(10)
     .align_y(Center)
-    .into()
+    .into();
+    crate::ui::nav::tag_line(&format!("controls-pad:{button}"), line)
 }
 
 fn keyboard_section<'a>(state: &State, lang: &str) -> Element<'a, Message> {
@@ -1062,6 +1071,13 @@ fn keyboard_section<'a>(state: &State, lang: &str) -> Element<'a, Message> {
             &tr(lang, "Keep the mouse in the game window"),
             state.store.flag("mouse_lock"),
             Some(&hint(MOUSE_LOCK_HINT)),
+        ),
+        checkbox(
+            state.rtl,
+            "mouse_click",
+            &tr(lang, "Mouse clicks confirm and go back"),
+            state.store.flag("mouse_click"),
+            Some(&hint(MOUSE_CLICK_HINT)),
         ),
         section(state.rtl, &tr(lang, "Keyboard & Mouse Mapping")),
         note(tr(
@@ -1131,9 +1147,13 @@ fn gamepad_section<'a>(state: &State, lang: &str) -> Element<'a, Message> {
         control_center::picture_panel(state, lang),
         note(tr(lang, DEADZONE_HINT)),
         layout![
-            button(text(tr(lang, "Set up a controller")))
-                .style(theme::button_flat)
-                .on_press(Message::Mapper(MapperMessage::Open)),
+            crate::ui::nav::tag(
+                &crate::ui::nav::action_id("setup-controller"),
+                button(text(tr(lang, "Set up a controller")))
+                    .style(theme::button_flat)
+                    .on_press(Message::Mapper(MapperMessage::Open))
+                    .into(),
+            ),
             control_center::pad_tools(state, lang),
         ]
         .spacing(8)
@@ -1176,10 +1196,17 @@ pub fn view(state: &State) -> Element<'_, Message> {
     let devices = Device::ALL
         .into_iter()
         .fold(layout![].spacing(18), |radios, device| {
-            radios.push(radio(
-                tr(lang, device.label_en()),
-                state.controls.device == device,
-                Message::Controls(ControlsMessage::Device(device)),
+            let id = match device {
+                Device::Keyboard => "controls-device-keyboard",
+                Device::Gamepad => "controls-device-gamepad",
+            };
+            radios.push(crate::ui::nav::tag(
+                &crate::ui::nav::action_id(id),
+                radio(
+                    tr(lang, device.label_en()),
+                    state.controls.device == device,
+                    Message::Controls(ControlsMessage::Device(device)),
+                ),
             ))
         });
     let device_section = match state.controls.device {

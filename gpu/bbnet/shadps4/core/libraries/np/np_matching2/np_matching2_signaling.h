@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <cstddef>
+
 #include "common/types.h"
 #include "core/libraries/np/np_matching2/np_matching2.h"
 
@@ -12,6 +14,13 @@ struct ContextObject;
 
 void StartMatching2HandshakeThread();
 void StopMatching2HandshakeThread();
+
+// Feed a SHAD matching2 control datagram (handshake 0x21, link report 0x23, relay assignment
+// 0x24) to its handler. Used by the matching2 worker and by the NpSignaling receive thread when
+// it dequeues one, so the relay control path works whichever thread reads the socket. Returns
+// true when the datagram belonged to matching2 (even if it was too short and dropped).
+bool DispatchMatching2ControlDatagram(u32 from_addr, u16 from_port, const u8* data,
+                                      std::size_t size);
 
 bool SendMatching2StunPing(const ContextObject& ctx);
 

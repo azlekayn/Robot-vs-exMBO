@@ -71,7 +71,17 @@ unauthenticated; use it only on a trusted LAN.
 
 ## Internet
 
-There is no relay: the server matches players, then the two games connect directly.
+Players connect directly whenever they can. If a pair's direct matching2 handshake does not
+complete (NAT on both sides is the usual cause), the port relays that pair through another room
+member: the one with the best link to both ends (the host when it is the best link), one hop. The
+destination grants the relay, only the broken pair is relayed, and a direct link takes over again
+within about a second when one appears. `EXMBO_P2P_RELAY=0` turns the relay and its link reports
+off. Relayed traffic uses UDP 3658 on the relaying member; the matching server never carries game
+traffic, and no new port is opened.
+
+A relay is one hop: if the relaying member also cannot reach one side, that pair still fails.
+Relayed payloads are not encrypted: the relaying member can read them, and the host is trusted for
+whether a relay (and the room) is available. Choose a host you trust.
 
 **Host mode opens the ports itself.** The launcher's Network page has
 **Open ports automatically (UPnP)**, on by default. While the host server runs on a non-loopback
@@ -90,9 +100,21 @@ that lease expires. Joining players map nothing; their outbound game traffic cre
 binding it needs (see the hole-punching note below). LAN-only (127.0.0.1) and offline play map
 nothing.
 
-If the router has no UPnP, refuses the mapping, or the host is behind a double NAT, the launcher
-shows **No UPnP router found** or **Your router refused the port mapping** and play still starts.
-Forward the ports by hand then:
+When mapping fails, the launcher names the case and play still starts:
+
+- **The server is not running** — Host mode did not get its matching server; choose **Host** again.
+- **Automatic port opening is off** — turn the UPnP toggle on, or forward the ports by hand.
+- **Your router didn't open the port: UPnP is unavailable** — the router does not answer UPnP.
+- **Your router refused to open the port** — UPnP answered but rejected the mapping (some routers
+  only accept one from their own admin page).
+- **Your connection is behind carrier-grade NAT** — the router's WAN address is private, so no
+  forward can make this host reachable from the internet. Another player should host, or use a VPN
+  such as Tailscale.
+- **The router opened the ports but did not report a public IPv4 address** — set your public IP on
+  the Network page or check the router's WAN status.
+
+The server retries the mapping on its own while it hosts (see below), so a router that recovers
+does not need a restart. Forward the ports by hand if it still fails:
 
 - the configured matching port (`--port`, TCP) and `--port` + 1 (UDP) to the server machine;
 - **UDP 3658** to the host machine.
@@ -131,6 +153,14 @@ warning path. If neither source is usable, the server logs once:
 `internet players can't reach LAN members; set --public-ip or enable UPnP`. Set `--public-ip`
 when forwarding UDP 3658 manually; UPnP also needs the runtime's mapper to open that port. The
 value is operator-supplied and is never accepted from a client.
+
+The mapper retries on its own while the server is hosting. A discovery or mapping failure is
+followed by a retry after 5 s, then 15 s, then 60 s, then every 5 minutes; a success resets the
+schedule and refreshes the public address, and the lease is renewed at half its length (or sooner)
+so it never expires between renewals. A failed, private or otherwise unusable
+`GetExternalIPAddress` refresh clears the published address, so a stale WAN address is never sent
+to peers or turned into an invite code; `/status` exposes the current `upnp` state, the countdown
+`upnp_retry_in` and the WAN class, so a router problem recovers without restarting the server.
 
 `--all-peers-internet` is an access-control override for a forwarder, but it also classifies LAN
 members as INTERNET, so their addresses are never rewritten. The server logs a startup warning
@@ -544,8 +574,13 @@ direct loopback peer with `--status-trust-loopback`; `?detail` not `0`):
   "tcp_port": 31333,
   "udp_port": 31334,
   "udp_bound": true,
+  "upnp": "mapped",
+  "upnp_retry_in": 0,
   "lobbies": 2,
   "totals": {"players": 2, "rooms": 1},
+  "public_ip": "93.184.216.34",
+  "public_ip_source": "upnp",
+  "wan": "public",
   "players": [
     {"npid": "Alice", "title": "CUSA18683", "room_id": 1, "lobby_set": true}
   ],
@@ -565,6 +600,12 @@ direct loopback peer with `--status-trust-loopback`; `?detail` not `0`):
   needs the token. At most 200 players and 200 rooms are listed.
 - `--status-file PATH` writes the same object (full detail, plus a newline) atomically every two
   seconds via a temporary file and `rename()`.
+- `upnp` is `off`, `searching`, `mapped`, `no_router` or `refused`; `upnp_retry_in` counts down to
+  the next automatic retry (5 s, 15 s, 60 s, then every 5 minutes while hosting). `wan` is the
+  class of the router's WAN address (`public`, `private`, `cgnat` or `unknown`) and
+  `public_ip_source` is `argument`, `upnp` or empty. `public_ip` is empty when the source is not
+  currently usable (a failed or private refresh clears it). The launcher uses these three to tell
+  a router/UPnP failure from carrier-grade NAT without seeing the address itself.
 - `GET /healthz` is always unauthenticated and returns `200` with `ok`.
 - `GET /status` with `--status-token` requires `Authorization: Bearer TOKEN`; otherwise `401`.
 - Unknown paths are `404`; anything but `GET` is `405`; requests over 8 KiB are `431`.

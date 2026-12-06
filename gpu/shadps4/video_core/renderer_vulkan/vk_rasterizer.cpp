@@ -25,6 +25,7 @@
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_depth_stencil_state.h"
+#include "video_core/renderer_vulkan/vk_device_lost.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_guest_clock.h"
@@ -1419,6 +1420,10 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     const u32 num_instances = regs.num_instances.NumInstances();
     const u32 first_vertex = vertex_offset;
     const u32 first_instance = instance_offset;
+    // sanctuary: what the device-lost report prints if this draw is in the lost submission.
+    const auto* fragment_stage = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+    NoteDraw(false, is_indexed, vs_info.pgm_hash, fragment_stage ? fragment_stage->pgm_hash : 0,
+             num_indices, num_instances);
     scheduler.Record([=](vk::CommandBuffer cmdbuf) {
         const auto draw = [&] {
             if (is_indexed) {
@@ -1688,6 +1693,10 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     const vk::Pipeline square = SquarePass(*pipeline);
     const vk::Buffer args = buffer->Handle();
     const u64 args_offset = base;
+    // sanctuary: the count lives in guest memory; the report prints the maximum it may draw.
+    const auto* indirect_fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+    NoteDraw(true, is_indexed, pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash,
+             indirect_fragment ? indirect_fragment->pgm_hash : 0, max_count, 0);
     const vk::Buffer counts = count_address != 0 ? count_buffer->Handle() : vk::Buffer{};
     const u64 counts_offset = count_address != 0 ? count_offset : 0;
     scheduler.Record([=](vk::CommandBuffer cmdbuf) {
@@ -1775,6 +1784,8 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
 
     const vk::Pipeline handle = pipeline->Handle();
     const u32 dim_x = cs_program.dim_x, dim_y = cs_program.dim_y, dim_z = cs_program.dim_z;
+    // sanctuary: what the device-lost report prints if this dispatch is in the lost submission.
+    NoteDispatch(false, cs.pgm_hash, dim_x, dim_y, dim_z);
     if (FrameCapture::Active()) {
         FrameCapture::Dispatch(cs.pgm_hash, dim_x, dim_y, dim_z);
     }
@@ -1898,6 +1909,8 @@ void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr a
     const vk::Pipeline handle = pipeline->Handle();
     const vk::Buffer args = buffer->Handle();
     const u64 args_offset = base;
+    // sanctuary: the workgroup counts are in guest memory; the report says so.
+    NoteDispatch(true, pipeline->GetStage(Shader::SwStage::Compute).pgm_hash, 0, 0, 0);
     scheduler.Record([=](vk::CommandBuffer cmdbuf) {
         if (Scheduler::FullBarriers()) {
             Scheduler::RecordFullBarrier(cmdbuf);
@@ -4321,12 +4334,17 @@ void Rasterizer::LogPass(const GraphicsPipeline* pipeline, const RenderState& st
 }
 
 void Rasterizer::MarkPass(const GraphicsPipeline* pipeline, const RenderState& state) {
-    auto* profiler = GpuProfiler::Get();
-    if (!profiler || !scheduler.WillBeginRendering(state)) {
+    if (!scheduler.WillBeginRendering(state)) {
         return;
     }
+    // sanctuary: the device-lost report names the last pass even when the profiler is off.
     const auto& vs = pipeline->GetStage(Shader::SwStage::Vertex);
     const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+    NotePass(state.width, state.height, vs.pgm_hash, ps ? ps->pgm_hash : 0, db_desc.first != 0);
+    auto* profiler = GpuProfiler::Get();
+    if (!profiler) {
+        return;
+    }
     std::array<u64, AmdGpu::NUM_COLOR_BUFFERS + 6> parts{};
     parts[0] = state.width | u64(state.height) << 32;
     parts[1] = vs.pgm_hash;

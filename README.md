@@ -34,12 +34,28 @@ extraction from the user's dump, and the launcher's MBON branding.
 
 ## Testing online
 
-Windows testers: one player chooses **Host** and shares the invite code; the other chooses
-**Join**, enters the code with **Enter invite code**, and plays a few matches. Then **each player**
-opens **Advanced → Collect logs** and attaches the zip to an **Online match report** issue (both
-zips if you can). The logs carry netcode timing and rollback counters/timings — never button
-presses — and that data is what we need to build rollback netcode. Native Windows build; no
-Proton/Wine steps.
+Windows testers: one player chooses **Host** and shares the invite code; the others choose
+**Join**, enter the code with **Enter invite code**, and play a few matches. For 2v2, fill all
+four slots and play a rematch as well.
+
+If hosting does not work, the launcher says why:
+
+- **The server is not running** — choose **Host** again; the launcher starts the matching server
+  with it.
+- **UPnP is unavailable** or **the router refused to open the port** — turn **Open ports
+  automatically (UPnP)** on and try again (the launcher retries), or forward TCP 31333, UDP 31334
+  and UDP 3658 to the host PC.
+- **Carrier-grade NAT** — your provider shares one public address with other customers, so
+  forwarding cannot work. Ask another player to host, or use a VPN such as Tailscale.
+- **Ports opened but no public IPv4** — set your public IP on the Network page or check the
+  router's WAN status.
+
+You do not all need to be able to host: one working host is enough, and the 2v2 relay carries a
+pair that cannot connect directly through another player. Relayed traffic passes through that
+player and is not encrypted yet, so only play with people you trust. Then **each player** opens
+**Advanced → Collect logs** and attaches the zip to an **Online match report** issue (all four
+zips for a 2v2 if you can). The logs carry netcode timing and rollback counters/timings — never
+button presses — and that data is what we need to build rollback netcode. Native Windows build.
 
 ## Status
 
@@ -58,7 +74,7 @@ US **CUSA18758** releases, each with update **1.15** laid over the **1.00** base
 | ✅ Performance overlay | F10 cycles off / FPS / full |
 | ✅ Resolution patches | 720p, 900p, 1440p and 1800p, applied to the whole picture (3D scene, menus and HUD) |
 | ✅ Mouse on the menus | Hovering the main menu or a dialog selects the item through the game's own code; a click presses Cross, right-click goes back, the wheel moves sliders |
-| ✅ Online play | The launcher adds invite-code lobbies to LAN Battle: one player hosts and shares the 20-character invite code, the other joins over the internet or the LAN, Windows or Linux. The Sony/publisher services (matchmaking, shops, rankings) stay offline |
+| ✅ Online play | The launcher adds invite-code lobbies to LAN Battle: one player hosts and shares the 20-character invite code, the other joins over the internet or the LAN, Windows or Linux. If two players cannot connect directly, that pair's traffic goes through another player in the room — the one with the best link to both, falling back to the host — so a 2v2 is not blocked by one unreachable pair. The Sony/publisher services (matchmaking, shops, rankings) stay offline |
 | 🧪 LAN Battle | The game's own LAN mode replaces PS4 Tournaments in ONLINE BATTLE (`patches/MBON.xml`). The launcher's LAN play switch (on by default) supplies a local PSN identity and answers the title service with the shipped `data/maxiboost_env.json` (`EXMBO_NP=lan`, `EXMBO_HTTP=local`), and the LAN TSS slot uses the same encoded blob. The game shows its offline "Server communication failed." notice once (MaxiboostPort reports the same); OK retries to the main menu. Verified this far: ONLINE BATTLE > LAN Battle opens and a room is created (1/16, Free teams). A full two-machine match is not verified |
 | ✅ Xbox button glyphs | Optional overlay for the game's 512×192 button atlas (Controls → Button icons); the game's files are not changed |
 | ✅ Trophies | The game's 36 trophies, with on-screen notices and a Trophies page in the launcher |
@@ -137,7 +153,10 @@ Robot vs exMBO. It has six tabs:
 - **Controls** — keyboard, mouse and gamepad mapping, plus the button-icon style.
 - **Advanced** — launcher options, shortcuts, and the last start's log.
 
-It works with a gamepad alone: **LB / RB** change tab, **A / Start** on Home plays, **B** goes back.
+It works with a gamepad or the keyboard alone. A focus ring follows the D-pad, the left stick or
+the arrow keys: **A / Enter** activates the focused item, **B / Escape** backs out of a page, menu
+or dialog, **LB / RB** change tab, **Start** starts the game, and left/right adjust sliders and
+pick lists. Text fields keep their keys; the system's file dialogs are still mouse-driven.
 Useful command-line options:
 
 ```text
@@ -273,15 +292,25 @@ In game:
 - **F10** cycles the performance overlay: off, FPS only, everything.
 - **F12** saves a screenshot to `user/screenshots/`.
 - **Esc**, **B** or **Circle** closes the port menu.
+- On the title screen, **B** or **Circle** (or a right click) asks **Quit Robot vs exMBO?**;
+  **Yes** quits cleanly, **No** goes back.
 
-With the mouse, the cursor stays free in MBON (`EXMBO_MOUSE_FREE=1`). Hovering a main-menu item
-or a dialog row makes it the game's selection at once; clicking also presses Cross. Right-click goes
-back or lowers a slider, and the wheel changes a slider.
+MBON has no mouse control of its own (`EXMBO_MOUSE_FREE=1`), so the system cursor is hidden while
+you play with a controller or the keyboard; moving the mouse brings it back, and the next key or pad
+button hides it again. The port's menu always has its own cursor.
+
+With the port's menu closed, the left mouse button is Cross (confirm) and the right one is Circle
+(back), wherever the pointer is; those two buttons are not also mapped to other game buttons, so a
+click that focuses the window presses nothing. On a main-menu item or a dialog row, hovering makes
+the item the game's selection at once and a click confirms it; the right button goes back or lowers
+a slider, and the wheel changes a slider. The choice is **Mouse clicks confirm and go back** in the
+launcher's **Controls** tab and in the port's in-game menu (`EXMBO_MOUSE_CLICK=0` turns it off).
 
 ## Building from source (Linux)
 
-You need a C/C++ toolchain (GCC or Clang), CMake, Ninja, `pkg-config`, SDL3, the Vulkan headers and
-loader, the FFmpeg libraries (`libavcodec`, `libavutil`, `libswscale`), Python 3.10+, and
+You need a C/C++ toolchain (GCC or Clang), CMake, Ninja, `pkg-config`, libudev (`libudev-dev` on
+Debian/Ubuntu; the launcher reads gamepads through it), SDL3, the Vulkan headers and loader, the
+FFmpeg libraries (`libavcodec`, `libavutil`, `libswscale`), Python 3.10+, and
 [rustup](https://rustup.rs) for the launcher (it installs the version pinned by
 `launcher-rust/rust-toolchain.toml`). On Ubuntu 24.04, `bash packaging/linux/ci-deps.sh` installs
 the native dependencies; with Nix, `nix-shell`.

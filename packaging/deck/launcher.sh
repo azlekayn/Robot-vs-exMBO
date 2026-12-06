@@ -29,7 +29,9 @@ podman run --rm --security-opt label=disable \
     -e EXMBO_RELEASES_PAGE="${EXMBO_RELEASES_PAGE:-}" \
     -e EXMBO_RELEASES_API="${EXMBO_RELEASES_API:-}" \
     "docker.io/library/rust:1-bookworm@$RUST_BOOKWORM_DIGEST" \
-    cargo build --release --locked --bin exmbo-launcher
+    sh -c 'apt-get update \
+        && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libudev-dev pkg-config \
+        && exec cargo build --release --locked --bin exmbo-launcher'
 launcher=$LAUNCHER_OUT/release/exmbo-launcher
 # Fail closed on any host path, case-insensitively. The helper rejects a missing, unreadable or
 # empty binary and treats a scan error as a failure.

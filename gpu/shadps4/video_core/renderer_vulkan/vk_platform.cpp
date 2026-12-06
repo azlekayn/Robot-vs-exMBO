@@ -13,6 +13,8 @@
 #define VK_USE_PLATFORM_XLIB_KHR
 #endif
 
+#include <algorithm>
+#include <cstdio>
 #include <vector>
 #include <fmt/ranges.h>
 
@@ -287,6 +289,19 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
                VK_VERSION_MAJOR(available_version), VK_VERSION_MINOR(available_version));
 
     const auto layers = GetInstanceLayers(enable_validation, enable_crash_diagnostic);
+    if (enable_crash_diagnostic) {
+        // sanctuary: EXMBO_VK_CRASH_DIAGNOSTIC=1 asks for the LunarG crash-diagnostic layer, which
+        // writes a dump naming the pipeline and descriptor in flight when the device is lost. The
+        // layer is not shipped: without the Vulkan SDK's explicit layer it is dropped above (with
+        // a "Requested layer ... is not available" error) and the port runs normally.
+        std::printf("GPU: crash diagnostic layer %s (EXMBO_VK_CRASH_DIAGNOSTIC=1); dumps go to %s\n",
+                    std::ranges::any_of(layers, [](const char* layer) {
+                        return std::string_view{layer} == CRASH_DIAGNOSTIC_LAYER_NAME;
+                    })
+                        ? "enabled"
+                        : "requested, but not installed",
+                    Common::FS::GetUserPathString(Common::FS::PathType::LogDir).c_str());
+    }
     auto extensions = GetLayerExtensions(GetInstanceExtensions(window_type, true), layers);
     // sanctuary: DLSS (optional bridge DLL) needs its own instance extensions.
     if (Dlss* dlss = Dlss::Get()) {

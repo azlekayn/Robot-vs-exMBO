@@ -151,6 +151,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.mouse_prompt_distance = value.empty() ? 48 : std::clamp(i, 16, 200);
     } else if (key == "mouse_lock") {
         v.mouse_lock = value.empty() || i != 0;
+    } else if (key == "mouse_click") {
+        v.mouse_click = value.empty() || i != 0;
     } else if (key == "mouse_aim_style") {
         v.mouse_aim_style = std::clamp(i, 0, 1);
     } else if (key == "mouse_aim_sensitivity") {
@@ -213,6 +215,7 @@ void Load() {
         {"EXMBO_RCAS", "rcas"},                        {"EXMBO_FRAMES_AHEAD", "frames_queued"},
         {"EXMBO_ANISOTROPY", "anisotropy"},            {"EXMBO_VIBRATION", "vibration"},
         {"EXMBO_MOUSE_PROMPT_DISTANCE", "mouse_prompt_distance"}, {"EXMBO_MOUSE_LOCK", "mouse_lock"},
+        {"EXMBO_MOUSE_CLICK", "mouse_click"},
         {"EXMBO_MOUSE_AIM_STYLE", "mouse_aim_style"}, {"EXMBO_VSYNC", "vsync"}, {"EXMBO_MOUSE_AIM_SENSITIVITY", "mouse_aim_sensitivity"},
         {"EXMBO_GTAO", "gtao"},                         {"EXMBO_VOLUME", "volume"}, {"EXMBO_MUTE", "mute"},
     };
@@ -380,10 +383,10 @@ static void SaveOwnKeys(FILE* file) {
     std::fprintf(file, "fxaa=%d\n", int(v.fxaa.load()));
     const int gtao = v.gtao.load();
     std::fprintf(file, "gtao=%s\n", gtao == GtaoHigh ? "high" : gtao == GtaoLow ? "low" : "off");
-    std::fprintf(file, "anisotropy=%d\nvibration=%d\nmouse_prompt_distance=%d\nmouse_lock=%d\nmouse_aim_style=%d\n"
-                       "mouse_aim_sensitivity=%d\n",
+    std::fprintf(file, "anisotropy=%d\nvibration=%d\nmouse_prompt_distance=%d\nmouse_lock=%d\nmouse_click=%d\n"
+                       "mouse_aim_style=%d\nmouse_aim_sensitivity=%d\n",
                  v.anisotropy.load(), v.vibration.load(), v.mouse_prompt_distance.load(), int(v.mouse_lock.load()),
-                 v.mouse_aim_style.load(), v.mouse_aim_sensitivity.load());
+                 int(v.mouse_click.load()), v.mouse_aim_style.load(), v.mouse_aim_sensitivity.load());
     // Read by run.sh at start.
     std::fprintf(file, "live_resolution=%s\n", v.live_resolution < 0 ? "auto"
                                                   : v.live_resolution ? "1" : "0");

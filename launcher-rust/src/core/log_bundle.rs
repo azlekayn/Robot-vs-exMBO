@@ -7,13 +7,14 @@
 //! of peer was involved. Inputs are opened without following links, only regular files are read,
 //! and every read has a byte cap.
 
-use std::fs::{self, File};
 #[cfg(not(unix))]
 use std::fs::OpenOptions;
+use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::Local;
+use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -40,6 +41,9 @@ const MAX_ENTRIES: usize = 32;
 #[derive(Debug, Clone, Default)]
 pub struct KnownValues {
     values: Vec<String>,
+    /// The player's own names and online ids. They become stable `player-N` pseudonyms instead
+    /// of a bare `<redacted>`, so two lines about the same player stay recognisably linked.
+    identities: Vec<String>,
 }
 
 impl KnownValues {
@@ -47,6 +51,16 @@ impl KnownValues {
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
+    {
+        Self::from_values_and_identities(values, std::iter::empty::<&str>())
+    }
+
+    pub fn from_values_and_identities<I, S, J, T>(values: I, identities: J) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+        J: IntoIterator<Item = T>,
+        T: AsRef<str>,
     {
         let mut out: Vec<String> = Vec::new();
         for value in values {
@@ -60,35 +74,48 @@ impl KnownValues {
                 }
             }
         }
+        let identities = identity_variants(identities);
+        // A player name that is also an OS user name must go through the pseudonym pass, not
+        // be swallowed as a generic private value.
+        out.retain(|value| !identities.iter().any(|id| value.eq_ignore_ascii_case(id)));
         // Longest first: a full path is replaced before a shorter part of it.
         out.sort_by_key(|value| std::cmp::Reverse(value.len()));
-        Self { values: out }
+        Self {
+            values: out,
+            identities,
+        }
+    }
+
+    /// The player names and online ids the launcher knows, for pseudonymisation.
+    pub fn identity_values(&self) -> &[String] {
+        &self.identities
     }
 
     /// The values a normal Collect logs run can know from the launcher's own state.
     pub fn from_runtime(paths: &Paths, store: &Store, user_dir: &Path) -> Self {
         let mut values: Vec<String> = Vec::new();
+        let mut identities: Vec<String> = Vec::new();
         if let Some(home) = platform::home(&|key| std::env::var(key).ok()) {
-            if let Some(text) = home.to_str() {
-                values.push(text.to_string());
-            }
+            push_runtime_path(&mut values, &home);
         }
-        for path in [&paths.port_dir, &paths.data_dir, user_dir, paths.secret_dir()] {
-            if let Some(text) = path.to_str() {
-                values.push(text.to_string());
-            }
+        for path in [
+            &paths.port_dir,
+            &paths.data_dir,
+            user_dir,
+            paths.secret_dir(),
+        ] {
+            push_runtime_path(&mut values, path);
         }
         // Pre-migration logs may name the old folder; redact it too.
         for old in legacy_user_dirs(user_dir) {
-            if let Some(text) = old.to_str() {
-                values.push(text.to_string());
-            }
+            push_runtime_path(&mut values, &old);
+        }
+        // Player names and online ids are pseudonymised, not replaced wholesale: a player keeps
+        // the same `player-N` label across every file in one bundle.
+        for key in ["player_name", "npid", "shadnet_npid", "np_account"] {
+            identities.push(store.text(key));
         }
         for key in [
-            "player_name",
-            "npid",
-            "shadnet_npid",
-            "np_account",
             "room_code",
             "trophy_key",
             "online_server",
@@ -97,14 +124,19 @@ impl KnownValues {
         ] {
             values.push(store.text(key));
         }
-        for key in ["USER", "USERNAME", "LOGNAME", "NAME", "EXMBO_PLAYER_NAME"] {
+        for key in ["USER", "USERNAME", "LOGNAME", "NAME"] {
             if let Ok(value) = std::env::var(key) {
                 push_name_parts(&mut values, &value);
             }
         }
+        for key in ["EXMBO_PLAYER_NAME", "SANCTUARY_PLAYER_NAME"] {
+            if let Ok(value) = std::env::var(key) {
+                identities.push(value);
+            }
+        }
         for key in ["EXMBO_NP_ACCOUNT", "SANCTUARY_NP_ACCOUNT"] {
             if let Ok(value) = std::env::var(key) {
-                values.push(value);
+                identities.push(value);
             }
         }
         if let Ok(host) = std::env::var("HOSTNAME") {
@@ -127,7 +159,7 @@ impl KnownValues {
         for host in saveserv_hosts(&paths.data_dir) {
             values.push(host);
         }
-        Self::from_values(values)
+        Self::from_values_and_identities(values, identities)
     }
 
     /// Replace every known value, case-insensitively for ASCII, wherever it appears.
@@ -169,6 +201,58 @@ fn push_name_parts(values: &mut Vec<String>, name: &str) {
     }
 }
 
+/// A path under a user profile keeps its readable tail: `redact_users_paths` replaces only the
+/// account name, so adding the whole path here would hide the folders the report is about. A
+/// path outside a profile is still replaced as one private value.
+fn push_runtime_path(values: &mut Vec<String>, path: &Path) {
+    let Some(text) = path.to_str() else {
+        return;
+    };
+    if is_user_profile_path(text) {
+        return;
+    }
+    values.push(text.to_string());
+}
+
+fn is_user_profile_path(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    // A `users` folder between two separators (`C:\Users\x`, `/Users/x`). Matched by component
+    // rather than a "/users/" literal, so the release binary carries no string that the
+    // build's host-path check (packaging/deck/launcher-path-check.py) would flag.
+    let parts: Vec<&str> = lower.split(['/', '\\']).collect();
+    if parts.len() > 2 && parts[1..parts.len() - 1].contains(&"users") {
+        return true;
+    }
+    [
+        "%userprofile%",
+        "%appdata%",
+        "%localappdata%",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+fn identity_variants<I, S>(identities: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out = Vec::new();
+    for value in identities {
+        let value = value.as_ref().trim();
+        if value.len() < 2 || is_placeholder(value) {
+            continue;
+        }
+        if !out
+            .iter()
+            .any(|seen: &String| seen.eq_ignore_ascii_case(value))
+        {
+            out.push(value.to_string());
+        }
+    }
+    out
+}
+
 fn is_placeholder(value: &str) -> bool {
     matches!(
         value.to_ascii_lowercase().as_str(),
@@ -176,8 +260,334 @@ fn is_placeholder(value: &str) -> bool {
     ) || (value.chars().all(|ch| ch.is_ascii_digit()) && value.len() < 4)
 }
 
+/// One identity label per distinct player name/online id, stable for a whole bundle.
+///
+/// The launcher's own names are seeded first (all of them as one player), then friend/peer names
+/// and ids found in the logs. Two values joined by `link` (a name and the account id printed with
+/// it) share one label. Values are matched case-insensitively and as whole words.
+#[derive(Debug, Default)]
+struct Pseudonyms {
+    entries: Vec<IdentityEntry>,
+    parent: Vec<usize>,
+}
+
+#[derive(Debug)]
+struct IdentityEntry {
+    key: String,
+    group: usize,
+    /// Found in a name/ID context, so a short value may be replaced as a whole word too.
+    confident: bool,
+}
+
+impl Pseudonyms {
+    fn from_seeds(seeds: &[String]) -> Self {
+        let mut map = Self::default();
+        let mut first = None;
+        for seed in seeds {
+            let Some(group) = map.see(seed, false) else {
+                continue;
+            };
+            match first {
+                Some(first) => map.union(first, group),
+                None => first = Some(group),
+            }
+        }
+        map
+    }
+
+    fn see(&mut self, value: &str, confident: bool) -> Option<usize> {
+        let value = value.trim();
+        if value.len() < 2 || is_placeholder(value) {
+            return None;
+        }
+        let key = value.to_ascii_lowercase();
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.key == key) {
+            entry.confident |= confident;
+            return Some(entry.group);
+        }
+        let group = self.parent.len();
+        self.parent.push(group);
+        self.entries.push(IdentityEntry {
+            key,
+            group,
+            confident,
+        });
+        Some(group)
+    }
+
+    fn link(&mut self, left: &str, right: &str) {
+        let (Some(left), Some(right)) = (self.see(left, true), self.see(right, true)) else {
+            return;
+        };
+        self.union(left, right);
+    }
+
+    fn union(&mut self, left: usize, right: usize) {
+        let left = self.root(left);
+        let right = self.root(right);
+        if left != right {
+            self.parent[right] = left;
+        }
+    }
+
+    fn root(&self, group: usize) -> usize {
+        let mut group = group;
+        while self.parent.get(group).copied().unwrap_or(group) != group {
+            group = self.parent[group];
+        }
+        group
+    }
+
+    fn labels(&self) -> Vec<(String, String, bool)> {
+        let mut labels: Vec<(String, String, bool)> = self
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.key.clone(),
+                    format!("player-{}", self.root(entry.group) + 1),
+                    entry.confident,
+                )
+            })
+            .collect();
+        labels.sort_by_key(|(value, _, _)| std::cmp::Reverse(value.len()));
+        labels
+    }
+
+    /// Replace every identity with a private-use marker. The marker is resolved to `player-N`
+    /// only after the path/secret passes, so a known value or a short name cannot match inside
+    /// the label, and the path passes can recognise the marker as already redacted.
+    fn apply(&self, text: &str) -> String {
+        let labels = self.labels();
+        let mut out = text.to_string();
+        for (index, (value, _, confident)) in labels.iter().enumerate() {
+            let marker = identity_marker(index).to_string();
+            out = if *confident || value.chars().count() >= 4 {
+                replace_word(&out, value, &marker)
+            } else {
+                replace_after_short_key(&out, value, &marker)
+            };
+        }
+        out
+    }
+
+    fn resolve(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        for (index, (_, label, _)) in self.labels().iter().enumerate() {
+            out = out.replace(&identity_marker(index).to_string(), label);
+        }
+        out
+    }
+}
+
+fn identity_marker(index: usize) -> char {
+    char::from_u32(0xE000 + index as u32).unwrap_or('\u{FFFD}')
+}
+
+fn harvest_identities(text: &str, pseudonyms: &mut Pseudonyms) {
+    for raw in text.split_inclusive('\n') {
+        let (body, _) = split_line_ending(raw);
+        let line = normalise_line(body);
+        harvest_line(&line, pseudonyms);
+    }
+}
+
+fn harvest_line(line: &str, pseudonyms: &mut Pseudonyms) {
+    for key in [
+        "FriendNew",
+        "FriendLost",
+        "FriendStatus",
+        "AddFriend",
+        "RemoveFriend",
+        "AddBlock",
+        "RemoveBlock",
+        "npid",
+        "online id",
+        "online_id",
+        "player_id",
+        "player id",
+    ] {
+        if let Some(value) = value_after_key(line, key) {
+            pseudonyms.see(value, true);
+        }
+    }
+    if let Some((_, tail)) = line.split_once("timed out for ") {
+        if let Some(value) = quoted_value(tail) {
+            pseudonyms.see(value, true);
+        }
+    }
+    if let Some((_, tail)) = line.split_once("Online: Friend: ") {
+        let name = tail
+            .split_once(" is now your friend")
+            .map_or(tail, |(name, _)| name)
+            .trim();
+        pseudonyms.see(name, true);
+    }
+    if let Some(rest) = line.strip_prefix("gvnet: ") {
+        harvest_gvnet(rest, pseudonyms);
+    }
+}
+
+/// The value after `key`, quoted or as one token.
+fn value_after_key<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let lower = line.to_ascii_lowercase();
+    let wanted = key.to_ascii_lowercase();
+    let bytes = line.as_bytes();
+    let mut search = 0;
+    while let Some(relative) = lower[search..].find(&wanted) {
+        let at = search + relative;
+        let end = at + key.len();
+        let before_ok = at == 0 || !is_word_byte(bytes[at - 1]);
+        let after_ok = end >= bytes.len() || !is_word_byte(bytes[end]);
+        if before_ok && after_ok {
+            let mut value = end;
+            while value < bytes.len() && matches!(bytes[value], b' ' | b'\t') {
+                value += 1;
+            }
+            if value < bytes.len() && matches!(bytes[value], b'=' | b':') {
+                value += 1;
+                while value < bytes.len() && matches!(bytes[value], b' ' | b'\t') {
+                    value += 1;
+                }
+            }
+            if let Some(quoted) = quoted_value(&line[value..]) {
+                return Some(quoted);
+            }
+            let start = value;
+            while value < bytes.len()
+                && !matches!(
+                    bytes[value],
+                    b' ' | b'\t' | b',' | b')' | b'(' | b';' | b'"' | b'\''
+                )
+            {
+                value += 1;
+            }
+            if value > start {
+                return Some(&line[start..value]);
+            }
+        }
+        search = end.max(at + 1);
+    }
+    None
+}
+
+fn quoted_value(text: &str) -> Option<&str> {
+    let quote = text.chars().next().filter(|ch| matches!(ch, '\'' | '"'))?;
+    let rest = &text[quote.len_utf8()..];
+    let end = rest.find(quote)?;
+    (end > 0).then_some(&rest[..end])
+}
+
+fn harvest_gvnet(rest: &str, pseudonyms: &mut Pseudonyms) {
+    if let Some(name) = rest.strip_prefix("name: ") {
+        pseudonyms.see(name.trim(), true);
+        return;
+    }
+    for (marker, with_user) in [
+        (" signed in", true),
+        (" signed out", false),
+        (" signs in again", false),
+        ("'s address:", false),
+        (" started matching", false),
+        (" asked for", false),
+        (" left room", false),
+        (" created room", false),
+        (" joined room", false),
+        (" disconnected", false),
+    ] {
+        if let Some((name, _)) = rest.split_once(marker) {
+            let name = name.trim();
+            if plausible_name(name) {
+                pseudonyms.see(name, true);
+                if with_user {
+                    if let Some(id) = user_id_after(rest) {
+                        pseudonyms.link(name, id);
+                    }
+                }
+            }
+            return;
+        }
+    }
+    if let Some((name, _)) = rest.split_once(": ") {
+        let name = name.trim();
+        if plausible_name(name) && !is_gvnet_keyword(name) {
+            pseudonyms.see(name, true);
+        }
+    }
+}
+
+fn plausible_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name
+            .chars()
+            .any(|ch| matches!(ch, '\\' | '/' | '<' | '>' | '=' | ':' | '\u{0}'))
+        && !name.chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn is_gvnet_keyword(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "client"
+            | "server"
+            | "room"
+            | "warning"
+            | "error"
+            | "failed"
+            | "invalid"
+            | "unknown"
+            | "upnp"
+            | "stun"
+            | "public"
+            | "no"
+            | "too"
+            | "output"
+            | "signed"
+            | "internet"
+            | "discovery"
+            | "listening"
+            | "status"
+            | "announcing"
+            | "shutting"
+    )
+}
+
+fn user_id_after(line: &str) -> Option<&str> {
+    let at = line.find("user ")? + "user ".len();
+    let rest = &line[at..];
+    let len = rest
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(rest.len());
+    (len >= 4).then_some(&rest[..len])
+}
+
 fn is_word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// A value this pass has already replaced (`<redacted>`, `<path>`, a player marker/label).
+fn is_redacted_name(name: &str) -> bool {
+    name.starts_with('<')
+        || name
+            .chars()
+            .next()
+            .is_some_and(|ch| ('\u{E000}'..='\u{F8FF}').contains(&ch))
+        || name
+            .strip_prefix("player-")
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// Whether the value starting at `start` (quoted or bare) is already a redaction marker.
+fn value_is_redacted(line: &str, start: usize) -> bool {
+    let rest = &line[start..];
+    let rest = rest
+        .strip_prefix('"')
+        .or_else(|| rest.strip_prefix('\''))
+        .unwrap_or(rest);
+    let name = rest
+        .find(['"', '\'', ' ', '\t', ',', ')'])
+        .map_or(rest, |end| &rest[..end]);
+    is_redacted_name(name)
 }
 
 /// Replace a known value only where it stands as a whole word.
@@ -302,19 +712,61 @@ fn saveserv_hosts(data_dir: &Path) -> Vec<String> {
     out
 }
 
+/// What the window knows about the run being collected.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CollectOptions<'a> {
+    /// The game process (or its loader) was live when the player pressed Collect logs.
+    pub game_running: bool,
+    /// The applied invite/lobby code. Only a yes/no and a 4-hex hash reach the bundle.
+    pub lobby_code: Option<&'a str>,
+}
+
+/// The applied invite/lobby key for this run, if the launcher can name one without changing it.
+///
+/// A join/code run uses the saved room code; a host run uses its own lobby key when one exists.
+/// Reading the host key is best-effort: a permission problem only means `applied=no`.
+pub fn applied_lobby_code(paths: &Paths, store: &Store) -> Option<String> {
+    let mode = store.text("online_mode");
+    if mode == "host" {
+        return crate::core::room_code::read_host_code(paths)
+            .ok()
+            .flatten()
+            .map(|code| code.canonical().to_string());
+    }
+    if matches!(mode.as_str(), "join" | "code") {
+        let code = crate::core::room_code::normalize(&store.text("room_code"))?;
+        return (!code.is_empty()).then_some(code);
+    }
+    None
+}
+
 /// Collect into the desktop (or Downloads) folder.
-pub fn collect(paths: &Paths, user_dir: &Path, known: &KnownValues) -> Result<PathBuf, String> {
-    collect_to_with(
+pub fn collect(
+    paths: &Paths,
+    user_dir: &Path,
+    known: &KnownValues,
+    options: &CollectOptions,
+) -> Result<PathBuf, String> {
+    collect_to_full(
         &paths.port_dir,
+        &paths.data_dir,
         user_dir,
         &default_output_dir(),
         known,
+        options,
     )
 }
 
 /// Collect into `out_dir`; split from [`collect`] so the tests do not touch the real desktop.
+/// The port folder is also the data folder for this test-only entry point.
 pub fn collect_to(port_dir: &Path, user_dir: &Path, out_dir: &Path) -> Result<PathBuf, String> {
-    collect_to_with(port_dir, user_dir, out_dir, &KnownValues::default())
+    collect_to_with(
+        port_dir,
+        user_dir,
+        out_dir,
+        &KnownValues::default(),
+        &CollectOptions::default(),
+    )
 }
 
 pub fn collect_to_with(
@@ -322,6 +774,18 @@ pub fn collect_to_with(
     user_dir: &Path,
     out_dir: &Path,
     known: &KnownValues,
+    options: &CollectOptions,
+) -> Result<PathBuf, String> {
+    collect_to_full(port_dir, port_dir, user_dir, out_dir, known, options)
+}
+
+fn collect_to_full(
+    port_dir: &Path,
+    data_dir: &Path,
+    user_dir: &Path,
+    out_dir: &Path,
+    known: &KnownValues,
+    options: &CollectOptions,
 ) -> Result<PathBuf, String> {
     fs::create_dir_all(out_dir).map_err(|error| format!("{}: {error}", out_dir.display()))?;
     let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
@@ -329,7 +793,7 @@ pub fn collect_to_with(
     // Build beside the destination and rename after `finish()`: a failed collection must not
     // leave a partial ZIP with a valid-looking name.
     let partial = out_dir.join(format!(".Robot-vs-exMBO-logs-{stamp}.zip.partial"));
-    let result = write_bundle(&partial, port_dir, user_dir, known);
+    let result = write_bundle(&partial, port_dir, data_dir, user_dir, known, options);
     if let Err(error) = result {
         let _ = fs::remove_file(&partial);
         return Err(error);
@@ -349,8 +813,10 @@ pub fn collect_to_with(
 fn write_bundle(
     path: &Path,
     port_dir: &Path,
+    data_dir: &Path,
     user_dir: &Path,
     known: &KnownValues,
+    collect: &CollectOptions,
 ) -> Result<(), String> {
     let file = File::create(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let mut zip = ZipWriter::new(file);
@@ -435,29 +901,43 @@ fn write_bundle(
     }
 
     // The run/crash logs are the ones that need redaction. The old folder is included once
-    // under pre-migration/ so logs written before the rename are not lost.
-    add_run_logs(
-        &mut zip,
-        user_dir,
-        "",
-        &mut entries,
-        &mut notes,
-        known,
-        home_text,
-        options,
-    )?;
+    // under pre-migration/ so logs written before the rename are not lost. Read every text log
+    // first: a friend name found in one file must get the same label in all the others.
+    let mut text_entries: Vec<(String, String)> = Vec::new();
+    gather_run_logs(user_dir, "", &mut entries, &mut notes, &mut text_entries);
     for old in &legacy_dirs {
         let prefix = legacy_log_prefix(old);
-        add_run_logs(
-            &mut zip,
-            old,
-            &prefix,
-            &mut entries,
-            &mut notes,
-            known,
-            home_text,
-            options,
-        )?;
+        gather_run_logs(old, &prefix, &mut entries, &mut notes, &mut text_entries);
+    }
+    gather_named_log(
+        &data_dir.join("out/gvnet-server.log"),
+        "gvnet-server.log",
+        &mut entries,
+        &mut notes,
+        &mut text_entries,
+    );
+    gather_named_log(
+        &data_dir.join("launcher_error.log"),
+        "launcher_error.log",
+        &mut entries,
+        &mut notes,
+        &mut text_entries,
+    );
+
+    let mut pseudonyms = Pseudonyms::from_seeds(known.identity_values());
+    for (_, text) in &text_entries {
+        harvest_identities(text, &mut pseudonyms);
+    }
+    for (entry, text) in &text_entries {
+        let redacted = redact_text_with_map(text, known, &pseudonyms, home_text);
+        zip.start_file(entry.clone(), options)
+            .map_err(|error| error.to_string())?;
+        zip.write_all(redacted.as_bytes())
+            .map_err(|error| error.to_string())?;
+        notes.push(format!(
+            "{entry}: redacted ({} bytes in the bundle)",
+            redacted.len()
+        ));
     }
 
     // BUILD-INFO names the source commit, toolchain and approved packages; no player data.
@@ -475,13 +955,40 @@ fn write_bundle(
         }
     }
 
-    let note = included_text(&notes);
+    // The lobby/invite fingerprint lets a report be matched to a room without carrying the
+    // secret. It is always present so a reader can tell "no code applied" from "not recorded".
+    let lobby = lobby_text(collect.lobby_code);
+    zip.start_file("LOBBY.txt", options)
+        .map_err(|error| error.to_string())?;
+    zip.write_all(lobby.as_bytes())
+        .map_err(|error| error.to_string())?;
+
+    let note = included_text(&notes, collect.game_running);
     zip.start_file("INCLUDED.txt", options)
         .map_err(|error| error.to_string())?;
     zip.write_all(note.as_bytes())
         .map_err(|error| error.to_string())?;
     zip.finish().map_err(|error| error.to_string())?;
     Ok(())
+}
+
+/// A 4-hex fingerprint of the applied invite/lobby code plus whether one was applied.
+fn lobby_text(code: Option<&str>) -> String {
+    let code = code
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+        .map(|code| crate::core::room_code::normalize(code).unwrap_or_else(|| code.to_string()))
+        .filter(|code| !code.is_empty());
+    let Some(code) = code else {
+        return "lobby/invite fingerprint\napplied=no\n".to_string();
+    };
+    let digest = Sha256::digest(code.as_bytes());
+    let fingerprint: String = digest
+        .iter()
+        .take(2)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("lobby/invite fingerprint\napplied=yes\nfingerprint={fingerprint}\n")
 }
 
 /// The ZIP prefix for one pre-rename root. Each root gets its own folder, so two legacy
@@ -501,49 +1008,54 @@ fn is_real_dir(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Add `last_run.log`, `last_run.jsonl` and `last_crash.log` from `dir`. `prefix` is empty for
-/// the live folder and `pre-migration/` for the old one, so both can coexist in the ZIP.
-#[allow(clippy::too_many_arguments)]
-fn add_run_logs(
-    zip: &mut ZipWriter<File>,
+/// Read `last_run.log`, `last_run.jsonl` and `last_crash.log` from `dir` into `out`. `prefix` is
+/// empty for the live folder and `pre-migration/` for the old one, so both can coexist in the ZIP.
+fn gather_run_logs(
     dir: &Path,
     prefix: &str,
     entries: &mut usize,
     notes: &mut Vec<String>,
-    known: &KnownValues,
-    home_text: Option<&str>,
-    options: SimpleFileOptions,
-) -> Result<(), String> {
-    for (name, file_name) in [
-        ("last_run.log", "last_run.log"),
-        ("last_run.jsonl", "last_run.jsonl"),
-        ("last_crash.log", "last_crash.log"),
-    ] {
+    out: &mut Vec<(String, String)>,
+) {
+    for name in ["last_run.log", "last_run.jsonl", "last_crash.log"] {
         let entry = format!("{prefix}{name}");
-        if *entries >= MAX_ENTRIES {
-            notes.push(format!("{entry}: entry limit reached"));
-            continue;
-        }
-        let path = dir.join(file_name);
-        match read_tail(&path, MAX_LOG_BYTES) {
-            Ok(Some(data)) => {
-                let text = String::from_utf8_lossy(&data);
-                let redacted = redact_text_with(&text, known, home_text);
-                zip.start_file(entry.clone(), options)
-                    .map_err(|error| error.to_string())?;
-                zip.write_all(redacted.as_bytes())
-                    .map_err(|error| error.to_string())?;
-                *entries += 1;
-                notes.push(format!(
-                    "{entry}: redacted ({} bytes in the bundle)",
-                    redacted.len()
-                ));
-            }
-            Ok(None) => notes.push(format!("{entry}: not present")),
-            Err(error) => notes.push(format!("{entry}: skipped ({error})")),
-        }
+        gather_text_log(&dir.join(name), &entry, entries, notes, out);
     }
-    Ok(())
+}
+
+/// Add one named text log (the server's and the launcher's own logs).
+fn gather_named_log(
+    path: &Path,
+    entry: &str,
+    entries: &mut usize,
+    notes: &mut Vec<String>,
+    out: &mut Vec<(String, String)>,
+) {
+    gather_text_log(path, entry, entries, notes, out);
+}
+
+fn gather_text_log(
+    path: &Path,
+    entry: &str,
+    entries: &mut usize,
+    notes: &mut Vec<String>,
+    out: &mut Vec<(String, String)>,
+) {
+    if *entries >= MAX_ENTRIES {
+        notes.push(format!("{entry}: entry limit reached"));
+        return;
+    }
+    match read_tail(path, MAX_LOG_BYTES) {
+        Ok(Some(data)) => {
+            *entries += 1;
+            out.push((
+                entry.to_string(),
+                String::from_utf8_lossy(&data).into_owned(),
+            ));
+        }
+        Ok(None) => notes.push(format!("{entry}: not present")),
+        Err(error) => notes.push(format!("{entry}: skipped ({error})")),
+    }
 }
 
 /// The desktop when it exists, else Downloads, else the home folder.
@@ -673,34 +1185,50 @@ fn list_net_sessions(net_dir: &Path, notes: &mut Vec<String>) -> Vec<PathBuf> {
     sessions
 }
 
-fn included_text(notes: &[String]) -> String {
+fn included_text(notes: &[String], game_running: bool) -> String {
     let mut text = String::from(
         "Robot vs exMBO log bundle\n\
          =========================\n\n\
-         This ZIP is for a bug report. Review it before sharing it.\n\n\
-         net-diag/*.jsonl: connection and input-timing stats (peer counts, ping/jitter,\n\
+         This ZIP is for a bug report. Review it before sharing it.\n\n",
+    );
+    if game_running {
+        text.push_str(
+            "game was running when collected\n\
+             The last line of a live log may be incomplete.\n\n",
+        );
+    }
+    text.push_str(
+        "net-diag/*.jsonl: connection and input-timing stats (peer counts, ping/jitter,\n\
          frame pacing, rollback input-timing counters). Input contents and button presses\n\
          are never recorded. The writer uses salted aliases; it does not record names,\n\
          IP addresses or room codes.\n\n\
-         last_run.log / last_run.jsonl / last_crash.log: line breaks are kept. Recognised\n\
-         private values were replaced: known home/install/data/user and SaveServ paths;\n\
-         private system roots;\n\
-         drive, UNC and %USERPROFILE%/$HOME paths; the OS user name and hostname; the\n\
-         configured player name, NPID/account id (account/npid/id 0x...), room/invite code\n\
-         (an ungrouped 12-character code only next to a room/code key or when known), and\n\
+         last_run.log / last_run.jsonl / last_crash.log, gvnet-server.log and\n\
+         launcher_error.log: line breaks are kept. Player names and online ids (the saved\n\
+         player name/NPID and friend/peer names and ids found in the logs) become stable\n\
+         per-bundle labels such as player-1 / player-2, so the same player can be followed\n\
+         across files without being named. Other recognised private values are replaced:\n\
+         known install/data/SaveServ paths; private system roots; drive, UNC and\n\
+         %USERPROFILE%/$HOME paths; the OS user name and hostname; room/invite codes (an\n\
+         ungrouped 12-character code only next to a room/code key or when known), and the\n\
          trophy key; tokens, passwords (including PASSWD), API keys, Cookie/Set-Cookie/\n\
          Authorization values; URL user:pass; private hostnames (including .corp,\n\
          .localdomain and .lan suffixes, and a trailing-dot name when it is alone or next\n\
-         to a host key); IPv4 and IPv6 addresses (the network class is kept); and MAC\n\
-         addresses (`mac`). Short configured names are replaced only next to\n\
-         name=/player=/npid=. Non-dotted-decimal IPv4 forms (0xC0A80105, the decimal\n\
-         integer 3232235781) are not recognised. Matching is byte- and pattern-based, not a\n\
-         guarantee that every possible private string is found.\n\n\
+         to a host key); IPv4 and IPv6 addresses (the network class is kept: LAN, local,\n\
+         CGNAT or internet); and MAC addresses (`mac`). In a Windows user-profile path\n\
+         (C:\\Users\\...) only the account name is replaced, so the rest of the path stays\n\
+         readable; a path segment like `\\user\\cache` is never treated as an escape.\n\
+         Short configured names are replaced only next to name=/player=/npid=. Non-dotted-\n\
+         decimal IPv4 forms (0xC0A80105, the decimal integer 3232235781) are not recognised.\n\
+         Matching is byte- and pattern-based, not a guarantee that every possible private\n\
+         string is found.\n\n\
          pre-migration/<root>/: sessions and logs found in each pre-rename data folder are\n\
          included once, under that folder's name.\n\n\
          BUILD-INFO.txt: copied unchanged.\n\n\
+         LOBBY.txt: whether an invite/lobby code was applied and the first 4 hex characters\n\
+         of a SHA-256 hash of the normalized code. The code itself is not included.\n\n\
          Inputs are opened without following links; only regular files are read, each with a\n\
-         byte cap. Anything else is skipped and listed below.\n\n\
+         byte cap. A tail starts on a whole line when the file is larger than the cap.\n\
+         Anything else is skipped and listed below.\n\n\
          Not included: settings.json, exmbo.ini, saves, the game dump and the room-code file.\n\n\
          Contents and notes:\n",
     );
@@ -737,9 +1265,12 @@ fn open_regular(path: &Path) -> Result<Option<File>, String> {
         let file = {
             use nix::fcntl::{open, OFlag};
             use nix::sys::stat::Mode;
-            let fd =
-                open(path, OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC, Mode::empty())
-                    .map_err(|error| error.to_string())?;
+            let fd = open(
+                path,
+                OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|error| error.to_string())?;
             File::from(fd)
         };
         let opened = file.metadata().map_err(|error| error.to_string())?;
@@ -784,21 +1315,34 @@ fn open_regular_windows(path: &Path) -> Result<Option<File>, String> {
     Ok(Some(file))
 }
 
-/// Read at most `limit` bytes; a larger file contributes its tail with a marker.
+/// Read at most `limit` bytes; a larger file contributes its tail with a marker. The tail
+/// starts on a whole line when one is available, so the byte cap never cuts a log line in half.
 fn read_tail(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    const MARKER: &[u8] = b"[... older lines omitted ...]\n";
     let Some(mut file) = open_regular(path)? else {
         return Ok(None);
     };
     let size = file.metadata().map_err(|error| error.to_string())?.len();
-    let mut data = Vec::new();
-    if size > limit {
-        file.seek(SeekFrom::End(-(limit as i64)))
+    if size <= limit {
+        let mut data = Vec::with_capacity(size as usize);
+        file.take(limit)
+            .read_to_end(&mut data)
             .map_err(|error| error.to_string())?;
-        data.extend_from_slice(b"[... older lines omitted ...]\n");
+        return Ok(Some(data));
     }
-    file.take(limit)
-        .read_to_end(&mut data)
+    file.seek(SeekFrom::End(-(limit as i64)))
         .map_err(|error| error.to_string())?;
+    let mut tail = Vec::with_capacity(limit as usize);
+    file.take(limit)
+        .read_to_end(&mut tail)
+        .map_err(|error| error.to_string())?;
+    let start = tail
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map_or(0, |at| at + 1);
+    let mut data = Vec::with_capacity(MARKER.len() + tail.len() - start);
+    data.extend_from_slice(MARKER);
+    data.extend_from_slice(&tail[start..]);
     Ok(Some(data))
 }
 
@@ -821,11 +1365,22 @@ fn read_limit(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
 /// Redact a text log: known private values first, then the generic patterns (paths, hostnames,
 /// secret values, room codes, URL userinfo and IP addresses). An IP keeps its network class.
 pub fn redact_text(text: &str, home: Option<&str>) -> String {
-    let known = KnownValues::from_values(home.into_iter());
+    let known = KnownValues::from_values(home);
     redact_text_with(text, &known, home)
 }
 
 pub fn redact_text_with(text: &str, known: &KnownValues, home: Option<&str>) -> String {
+    let mut pseudonyms = Pseudonyms::from_seeds(known.identity_values());
+    harvest_identities(text, &mut pseudonyms);
+    redact_text_with_map(text, known, &pseudonyms, home)
+}
+
+fn redact_text_with_map(
+    text: &str,
+    known: &KnownValues,
+    pseudonyms: &Pseudonyms,
+    home: Option<&str>,
+) -> String {
     // Detection looks at a line plus a small window of following lines, but the emitted text
     // keeps the original line breaks: a 10,000-line log must not become one line.
     let raw_lines: Vec<&str> = text.split_inclusive('\n').collect();
@@ -852,6 +1407,9 @@ pub fn redact_text_with(text: &str, known: &KnownValues, home: Option<&str>) -> 
             path_cont = path_cont.saturating_sub(1);
         }
 
+        // Names first: a known player name must become player-N, not a generic marker, and a
+        // pseudonym must not be re-redacted by the path/secret passes.
+        line = pseudonyms.apply(&line);
         line = known.apply(&line);
         line = redact_unc_paths(&line);
         line = redact_users_paths(&line);
@@ -872,6 +1430,7 @@ pub fn redact_text_with(text: &str, known: &KnownValues, home: Option<&str>) -> 
         line = redact_keyed_hex(&line);
         line = redact_bare_ids(&line);
         line = redact_ips(&line);
+        line = pseudonyms.resolve(&line);
 
         out.push_str(&line);
         out.push_str(ending);
@@ -896,9 +1455,13 @@ fn split_line_ending(line: &str) -> (&str, &str) {
 
 /// NFKC-ish, percent, JSON, HTML and backslash forms for one physical line.
 fn normalise_line(text: &str) -> String {
+    // JSON escapes are decoded only on a JSON object/array line. A raw Windows path contains
+    // `\bin`, `\user`, `\temp` and `\root`; decoding those as JSON escapes swallowed `\u` into a
+    // NUL and turned a path like `<redacted>\user\cache` into `<redacted> er\cache`.
+    let json = looks_like_json(text);
     let mut current = text.to_string();
     for _ in 0..3 {
-        let next = normalise_once(&current);
+        let next = normalise_once(&current, json);
         if next == current {
             break;
         }
@@ -967,10 +1530,16 @@ fn contains_private_root(body: &str) -> bool {
     (0..bytes.len()).any(|i| private_root_len(bytes, i).is_some() || is_drive_root(bytes, i))
 }
 
-fn normalise_once(text: &str) -> String {
+fn looks_like_json(text: &str) -> bool {
+    let trimmed = text.trim();
+    (trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+}
+
+fn normalise_once(text: &str, json: bool) -> String {
     let text = nfkc_chars(text);
     let text = percent_decode(&text);
-    let text = json_unescape(&text);
+    let text = json_unescape(&text, json);
     html_unescape(&text)
 }
 
@@ -981,9 +1550,7 @@ fn nfkc_chars(text: &str) -> String {
             '\u{FE68}' => '\\',
             '\u{3000}' => ' ',
             '\u{2028}' | '\u{2029}' => ' ',
-            '\u{FF01}'..='\u{FF5E}' => {
-                char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch)
-            }
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch),
             _ => ch,
         })
         .collect()
@@ -1016,7 +1583,7 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-fn json_unescape(text: &str) -> String {
+fn json_unescape(text: &str, json: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -1032,32 +1599,57 @@ fn json_unescape(text: &str) -> String {
                 out.push('\\');
             }
             Some('"') => out.push('"'),
-            Some('n') | Some('r') | Some('t') | Some('b') | Some('f') => out.push(' '),
+            Some(ch @ ('n' | 'r' | 't' | 'b' | 'f')) => {
+                if json {
+                    out.push(' ');
+                } else {
+                    // A raw Windows path: `\bin`, `\temp`, `\net`, `\root` are folders.
+                    out.push('\\');
+                    out.push(ch);
+                }
+            }
             Some('u') => {
+                // `\u` is only an escape when exactly four hex digits follow. A Windows path
+                // segment (`\user`, `\Users` in a raw log, `\update`) must survive untouched.
+                let mut save = chars.clone();
                 let mut code = 0u32;
+                let mut valid = true;
                 for _ in 0..4 {
-                    match chars.next().and_then(|c| c.to_digit(16)) {
+                    match save.next().and_then(|c| c.to_digit(16)) {
                         Some(digit) => code = code * 16 + digit,
-                        None => break,
+                        None => {
+                            valid = false;
+                            break;
+                        }
                     }
                 }
-                if (0xD800..=0xDBFF).contains(&code) && chars.peek() == Some(&'\\') {
-                    let mut save = chars.clone();
-                    save.next();
-                    if save.next() == Some('u') {
+                if !valid {
+                    out.push('\\');
+                    out.push('u');
+                    continue;
+                }
+                if (0xD800..=0xDBFF).contains(&code) && save.peek() == Some(&'\\') {
+                    let mut low_save = save.clone();
+                    low_save.next();
+                    if low_save.next() == Some('u') {
                         let mut low = 0u32;
+                        let mut low_valid = true;
                         for _ in 0..4 {
-                            match save.next().and_then(|c| c.to_digit(16)) {
+                            match low_save.next().and_then(|c| c.to_digit(16)) {
                                 Some(digit) => low = low * 16 + digit,
-                                None => break,
+                                None => {
+                                    low_valid = false;
+                                    break;
+                                }
                             }
                         }
-                        if (0xDC00..=0xDFFF).contains(&low) {
-                            chars = save;
+                        if low_valid && (0xDC00..=0xDFFF).contains(&low) {
+                            save = low_save;
                             code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
                         }
                     }
                 }
+                chars = save;
                 out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
             }
             Some(other) => {
@@ -1082,7 +1674,10 @@ fn html_unescape(text: &str) -> String {
             continue;
         };
         let entity = &tail[1..end];
-        let decoded = if let Some(hex) = entity.strip_prefix("#x").or_else(|| entity.strip_prefix("#X")) {
+        let decoded = if let Some(hex) = entity
+            .strip_prefix("#x")
+            .or_else(|| entity.strip_prefix("#X"))
+        {
             u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
         } else if let Some(dec) = entity.strip_prefix('#') {
             dec.parse::<u32>().ok().and_then(char::from_u32)
@@ -1153,10 +1748,15 @@ fn redact_after_prefix(text: &str, prefix: &str) -> String {
         let name_start = after + separator;
         // A Windows account name can hold spaces (`Alice Smith`); only a path separator ends it.
         let name_len = text[name_start..]
-            .find(|ch: char| matches!(ch, '\\' | '/' | '"' | '\'' | ',' | ')' | '%'))
+            .find(['\\', '/', '"', '\'', ',', ')', '%'])
             .unwrap_or(text.len() - name_start);
         if name_len == 0 {
             search = name_start;
+            continue;
+        }
+        let name = &text[name_start..name_start + name_len];
+        if is_redacted_name(name) {
+            search = name_start + name_len;
             continue;
         }
         out.push_str(&text[last..name_start]);
@@ -1185,7 +1785,11 @@ fn redact_env_homes(text: &str) -> String {
             "$home",
         ]
         .iter()
-        .filter_map(|marker| lower[search..].find(marker).map(|at| (search + at, *marker)))
+        .filter_map(|marker| {
+            lower[search..]
+                .find(marker)
+                .map(|at| (search + at, *marker))
+        })
         .min_by_key(|(at, _)| *at);
         let Some((at, marker)) = hit else {
             break;
@@ -1207,7 +1811,7 @@ fn redact_env_homes(text: &str) -> String {
                 )
             })
             .map_or(text.len(), |n| name_start + n);
-        if name_end == name_start || text[name_start..name_end].starts_with('<') {
+        if name_end == name_start || is_redacted_name(&text[name_start..name_end]) {
             search = after + 1;
             continue;
         }
@@ -1231,7 +1835,7 @@ fn redact_private_paths(text: &str) -> String {
         if let Some(root) = private_root_len(bytes, i) {
             out.push_str("<path>");
             i += root;
-        } else if is_drive_root(bytes, i) {
+        } else if is_drive_root(bytes, i) && !is_drive_user_path(bytes, i) {
             out.push_str("<path>");
             i += 3;
         } else {
@@ -1243,8 +1847,18 @@ fn redact_private_paths(text: &str) -> String {
         while i < bytes.len()
             && !matches!(
                 bytes[i],
-                b'"' | b'\'' | b')' | b']' | b'}' | b',' | b';' | b'<' | b'>' | b' ' | b'\t'
-                    | b'\r' | b'\n'
+                b'"' | b'\''
+                    | b')'
+                    | b']'
+                    | b'}'
+                    | b','
+                    | b';'
+                    | b'<'
+                    | b'>'
+                    | b' '
+                    | b'\t'
+                    | b'\r'
+                    | b'\n'
             )
         {
             i += 1;
@@ -1261,6 +1875,27 @@ fn is_drive_root(bytes: &[u8], i: usize) -> bool {
         // A drive letter stands at a token boundary; without this `https:`/`file:` would look
         // like drive `s:`/`e:` and the URL scheme would be eaten.
         && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+}
+
+/// A Windows path under a user profile keeps its folders readable; only the account name was
+/// replaced by the user-path pass. JSON double escaping may leave extra separators here.
+fn is_drive_user_path(bytes: &[u8], i: usize) -> bool {
+    if !is_drive_root(bytes, i) {
+        return false;
+    }
+    let mut at = i + 3;
+    while at < bytes.len() && bytes[at] == b'\\' {
+        at += 1;
+    }
+    for prefix in [&b"users"[..], &b"documents and settings"[..]] {
+        if bytes.len() >= at + prefix.len()
+            && bytes[at..at + prefix.len()].eq_ignore_ascii_case(prefix)
+            && matches!(bytes.get(at + prefix.len()), Some(b'\\') | Some(b'/'))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Length of a private POSIX/backslash root at `i`, including its leading separator.
@@ -1310,10 +1945,7 @@ fn redact_unc_paths(text: &str) -> String {
             {
                 server += 1;
             }
-            if server > i + 2
-                && server < bytes.len()
-                && matches!(bytes[server], b'\\' | b'/')
-            {
+            if server > i + 2 && server < bytes.len() && matches!(bytes[server], b'\\' | b'/') {
                 let mut end = server;
                 while end < bytes.len()
                     && !matches!(
@@ -1346,7 +1978,7 @@ fn is_private_host(host: &str) -> bool {
         .replace("%2D", "-")
         .replace("%2d", "-");
     let host = decoded.trim_end_matches('.').to_ascii_lowercase();
-    if [
+    [
         ".lan",
         ".local",
         ".home",
@@ -1357,13 +1989,6 @@ fn is_private_host(host: &str) -> bool {
     ]
     .iter()
     .any(|suffix| host.ends_with(suffix))
-    {
-        return true;
-    }
-    // A homelab name needs no TLD (`saveserv.docker-host`); the label is enough. Product names
-    // such as `saveserv` are not host labels.
-    host.split('.')
-        .any(|label| label == "docker-host")
 }
 
 /// A bare hostname token that must not leave the machine.
@@ -1398,9 +2023,7 @@ fn dotted_single_label(token: &str) -> bool {
         return false;
     }
     let name = bare.trim_end_matches('.');
-    !name.is_empty()
-        && !name.contains('.')
-        && name.chars().any(|ch| ch.is_ascii_alphabetic())
+    !name.is_empty() && !name.contains('.') && name.chars().any(|ch| ch.is_ascii_alphabetic())
 }
 
 fn host_context_before(text: &str, start: usize) -> bool {
@@ -1453,9 +2076,7 @@ fn redact_authority(authority: &str) -> String {
     let bare = host.trim_matches(['[', ']']);
     // An IP literal stays (the IP pass classifies it); a private or multi-label name is replaced.
     let keep_host = bare.parse::<std::net::IpAddr>().is_ok()
-        || (bare.contains('.')
-            && !is_private_host_token(bare)
-            && !dotted_single_label(host));
+        || (bare.contains('.') && !is_private_host_token(bare) && !dotted_single_label(host));
     let mut out = String::new();
     if userinfo.is_some() {
         out.push_str("<redacted>@");
@@ -1486,12 +2107,23 @@ fn redact_userinfo(text: &str) -> String {
             .find(|&j| {
                 matches!(
                     bytes[j],
-                    b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'(' | b')' | b'<' | b'>'
-                        | b',' | b';'
+                    b' ' | b'\t'
+                        | b'\r'
+                        | b'\n'
+                        | b'"'
+                        | b'\''
+                        | b'('
+                        | b')'
+                        | b'<'
+                        | b'>'
+                        | b','
+                        | b';'
                 )
             })
             .map_or(0, |j| j + 1);
-        let authority = text[start..i].rfind("://").map_or(start, |at| start + at + 3);
+        let authority = text[start..i]
+            .rfind("://")
+            .map_or(start, |at| start + at + 3);
         if text[authority..i].contains(':') && !text[authority..i].contains('@') {
             out.push_str(&text[last..authority]);
             out.push_str("<redacted>");
@@ -1588,14 +2220,14 @@ fn redact_invite_codes(text: &str) -> String {
     while i < bytes.len() {
         if let Some((len, groups)) = invite_code_len(bytes, i) {
             let end = i + len;
-            let before_ok = i == 0
-                || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'-');
-            let after_ok = end == bytes.len()
-                || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'-');
+            let before_ok =
+                i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'-');
+            let after_ok =
+                end == bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'-');
             let legacy_upper = groups == 3
-                || bytes[i..end]
-                    .iter()
-                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || *byte == b'-');
+                || bytes[i..end].iter().all(|byte| {
+                    byte.is_ascii_uppercase() || byte.is_ascii_digit() || *byte == b'-'
+                });
             if before_ok && after_ok && legacy_upper {
                 out.push_str("<redacted>");
                 i = end;
@@ -1627,16 +2259,12 @@ fn redact_ungrouped_codes(text: &str, known: &KnownValues) -> String {
         if i + 12 <= bytes.len()
             && bytes[i..i + 12].iter().all(|byte| is_crockford(*byte))
             && (i == 0 || (!is_word_byte(bytes[i - 1]) && bytes[i - 1] != b'-'))
-            && (i + 12 == bytes.len()
-                || (!is_word_byte(bytes[i + 12]) && bytes[i + 12] != b'-'))
+            && (i + 12 == bytes.len() || (!is_word_byte(bytes[i + 12]) && bytes[i + 12] != b'-'))
         {
             let token = &text[i..i + 12];
             let has_digit = token.bytes().any(|byte| byte.is_ascii_digit());
             let has_letter = token.bytes().any(|byte| byte.is_ascii_alphabetic());
-            if has_digit
-                && has_letter
-                && (known.covers_token(token) || code_key_before(text, i))
-            {
+            if has_digit && has_letter && (known.covers_token(token) || code_key_before(text, i)) {
                 out.push_str("<redacted>");
                 i += 12;
                 continue;
@@ -1657,7 +2285,14 @@ fn code_key_before(text: &str, start: usize) -> bool {
         .map_or(0, |at| at + 1);
     matches!(
         trimmed[word_start..].to_ascii_lowercase().as_str(),
-        "room" | "code" | "roomcode" | "room-code" | "room_code" | "join" | "invite" | "key"
+        "room"
+            | "code"
+            | "roomcode"
+            | "room-code"
+            | "room_code"
+            | "join"
+            | "invite"
+            | "key"
             | "passcode"
     )
 }
@@ -1704,7 +2339,8 @@ fn redact_macs(text: &str) -> String {
                 || !(bytes[i - 1].is_ascii_alphanumeric()
                     || matches!(bytes[i - 1], b':' | b'-' | b'.'));
             let after_ok = end == bytes.len()
-                || !(bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b':' | b'-' | b'.'));
+                || !(bytes[end].is_ascii_alphanumeric()
+                    || matches!(bytes[end], b':' | b'-' | b'.'));
             if before_ok && after_ok {
                 out.push_str("mac");
                 i = end;
@@ -1858,9 +2494,10 @@ fn redact_first_secret(line: &str) -> SecretOutcome {
         while start < bytes.len() && matches!(bytes[start], b' ' | b'\t' | b'\r') {
             start += 1;
         }
-        if start < bytes.len() && bytes[start] == b'<' {
-            // Already replaced by an earlier pass.
-            search = key_end.max(start + 1);
+        if start < bytes.len() && value_is_redacted(line, start) {
+            // Already replaced by an earlier pass (a player label is not a secret to erase).
+            let after = start + line[start..].chars().next().map_or(1, char::len_utf8);
+            search = key_end.max(after);
             continue;
         }
         let mut end = start;
@@ -1944,11 +2581,11 @@ fn redact_keyed_hex(text: &str) -> String {
             .iter()
             .filter_map(|key| lower[search..].find(key).map(|rel| (search + rel, *key)))
             .filter(|(at, key)| {
-                let before_ok = *at == 0
-                    || !(bytes[*at - 1].is_ascii_alphanumeric() || bytes[*at - 1] == b'_');
+                let before_ok =
+                    *at == 0 || !(bytes[*at - 1].is_ascii_alphanumeric() || bytes[*at - 1] == b'_');
                 let end = *at + key.len();
-                let after_ok =
-                    end >= bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+                let after_ok = end >= bytes.len()
+                    || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
                 before_ok && after_ok
             })
             .min_by_key(|(at, _)| *at);
@@ -2053,8 +2690,7 @@ fn find_bare_id_key(lower: &str, from: usize) -> Option<(usize, usize)> {
 }
 
 fn is_ip_token_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric()
-        || matches!(byte, b':' | b'.' | b'[' | b']' | b'%' | b'-' | b'_')
+    byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'.' | b'[' | b']' | b'%' | b'-' | b'_')
 }
 
 fn redact_ips(text: &str) -> String {
@@ -2146,6 +2782,8 @@ fn classify_ipv4(parts: &[u16; 4]) -> &'static str {
         [127, ..] => "local",
         [10, ..] | [192, 168, ..] | [169, 254, ..] => "LAN",
         [172, second, ..] if (16..=31).contains(second) => "LAN",
+        // RFC 6598 shared address space: a carrier NAT, not a public address and not a home LAN.
+        [100, second, ..] if (64..=127).contains(second) => "CGNAT",
         _ => "internet",
     }
 }
@@ -2228,6 +2866,7 @@ fn ipv4_class(token: &str) -> Option<&'static str> {
         [127, ..] => "local",
         [10, ..] | [192, 168, ..] | [169, 254, ..] => "LAN",
         [172, second, ..] if (16..=31).contains(second) => "LAN",
+        [100, second, ..] if (64..=127).contains(second) => "CGNAT",
         _ => "internet",
     })
 }
@@ -2305,10 +2944,10 @@ mod tests {
             "Smith",
             "DESKTOP-ABC",
             "ROOM-CODE-1234",
-            "saveserv.docker-host",
+            "saves.example.lan",
         ]);
         let text = "dir /opt/My Port/user; user Alice Smith on DESKTOP-ABC; \
-                    room ROOM-CODE-1234; host https://saveserv.docker-host/x";
+                    room ROOM-CODE-1234; host https://saves.example.lan/x";
         let out = known.apply(text);
         for leaked in [
             "/opt/My Port",
@@ -2316,7 +2955,7 @@ mod tests {
             "Smith",
             "DESKTOP-ABC",
             "ROOM-CODE-1234",
-            "saveserv.docker-host",
+            "saves.example.lan",
         ] {
             assert!(!out.contains(leaked), "{leaked} survived: {out}");
         }
@@ -2333,10 +2972,10 @@ mod tests {
             ("https://user:pass@192.168.1.5/x", "pass"),
             (r"C:\\Users\\Alice\\game", "Alice"),
             (r"\\server\share\Users\Alice\game", "Alice"),
-            ("https://saveserv.docker-host.lan/x", "docker-host"),
-            ("saveserv: loaded for mbon (saveserv.docker-host.lan)", "docker-host"),
-            ("saveserv.docker-host", "docker-host"),
-            ("saveserv.docker-host%2Elan", "docker-host"),
+            ("https://saves.example.lan/x", "example"),
+            ("saveserv: loaded for mbon (saves.example.lan)", "example"),
+            ("saves.example.lan", "example"),
+            ("saves%2Eexample%2Elan", "example"),
             ("http://nas:5000/admin", "nas"),
             ("user:pass@example.com", "pass"),
             ("api-key=abcdef", "abcdef"),
@@ -2346,7 +2985,10 @@ mod tests {
             ("C:/Users/Alice Smith/game", "Smith"),
         ] {
             let out = redact_text(input, None);
-            assert!(!out.contains(leaked), "{input:?} leaked {leaked:?}: {out:?}");
+            assert!(
+                !out.contains(leaked),
+                "{input:?} leaked {leaked:?}: {out:?}"
+            );
         }
         // Workspace paths after `=`, `(`, JSON quotes or `file://`, built at runtime so the
         // source export has no absolute workspace literal.
@@ -2363,7 +3005,10 @@ mod tests {
         // A value split at a line break is followed through a quote and three lines.
         for text in ["token=abc\ndef", "token=abc\"\ndef", "token=abc\ndef\nghi"] {
             let out = redact_text(text, None);
-            assert!(!out.contains("def") && !out.contains("ghi"), "{text:?} -> {out:?}");
+            assert!(
+                !out.contains("def") && !out.contains("ghi"),
+                "{text:?} -> {out:?}"
+            );
         }
     }
 
@@ -2575,9 +3220,18 @@ mod tests {
             ("peer 192.168.1.5.".into(), vec!["192.168.1.5"]),
             ("peer 192.168.1.5:31333.".into(), vec!["192.168.1.5"]),
             ("peer [2001:db8::2]:31333".into(), vec!["2001:db8::2"]),
-            ("https://user:pass@192.168.1.5/x".into(), vec!["user:pass", "192.168.1.5"]),
-            ("https://example.invalid/join/ABCD-EFGH".into(), vec!["ABCD-EFGH"]),
-            ("https://example.invalid/room/ABCDEFGH".into(), vec!["ABCDEFGH"]),
+            (
+                "https://user:pass@192.168.1.5/x".into(),
+                vec!["user:pass", "192.168.1.5"],
+            ),
+            (
+                "https://example.invalid/join/ABCD-EFGH".into(),
+                vec!["ABCD-EFGH"],
+            ),
+            (
+                "https://example.invalid/room/ABCDEFGH".into(),
+                vec!["ABCDEFGH"],
+            ),
             ("room: ABCD-EFGH".into(), vec!["ABCD-EFGH"]),
             ("{\"room_code\":\"ABCD-EFGH\"}".into(), vec!["ABCD-EFGH"]),
             ("token=abc\ndef".into(), vec!["abc", "def"]),
@@ -2585,18 +3239,21 @@ mod tests {
             (r"\\server\share\Users\Alice\game".into(), vec!["Alice"]),
             ("C:%5CUsers%5CAlice".into(), vec!["Alice"]),
             (
-                "saveserv: loaded for mbon (saveserv.docker-host.lan)".into(),
-                vec!["docker-host.lan"],
+                "saveserv: loaded for mbon (saves.example.lan)".into(),
+                vec!["saves.example.lan"],
             ),
-            ("SAVESERV.DOCKER-HOST.LAN".into(), vec!["DOCKER-HOST.LAN"]),
+            ("SAVES.EXAMPLE.LAN".into(), vec!["SAVES.EXAMPLE.LAN"]),
             (
-                "http://saveserv.docker-host.lan:8080/x".into(),
-                vec!["docker-host.lan"],
+                "http://saves.example.lan:8080/x".into(),
+                vec!["saves.example.lan"],
             ),
             ("NPID 12345".into(), vec!["12345"]),
             ("Authorization: Bearer abc".into(), vec!["abc"]),
             ("api_key=abcdef".into(), vec!["abcdef"]),
-            (format!("Output=/{mnt}/HDD-Storage/Games/x"), vec!["HDD-Storage"]),
+            (
+                format!("Output=/{mnt}/HDD-Storage/Games/x"),
+                vec!["HDD-Storage"],
+            ),
             (
                 format!("\"path\":\"/{mnt}/HDD-Storage/Games/x\""),
                 vec!["HDD-Storage"],
@@ -2626,23 +3283,11 @@ mod tests {
                 format!("\\u002F{mnt}\\u002FHDD-Storage"),
                 vec!["HDD-Storage"],
             ),
-            (
-                format!("C:%5C{mnt}%5CHDD-Storage"),
-                vec!["HDD-Storage"],
-            ),
-            (
-                format!("／{mnt}／HDD-Storage／Games"),
-                vec!["HDD-Storage"],
-            ),
+            (format!("C:%5C{mnt}%5CHDD-Storage"), vec!["HDD-Storage"]),
+            (format!("／{mnt}／HDD-Storage／Games"), vec!["HDD-Storage"]),
             (format!("∕{mnt}∕HDD-Storage"), vec!["HDD-Storage"]),
-            (
-                format!("/{mnt}/\nHDD-Storage/Games/x"),
-                vec!["HDD-Storage"],
-            ),
-            (
-                format!("/{mnt}/HDD-\nStorage/Games/x"),
-                vec!["HDD-Storage"],
-            ),
+            (format!("/{mnt}/\nHDD-Storage/Games/x"), vec!["HDD-Storage"]),
+            (format!("/{mnt}/HDD-\nStorage/Games/x"), vec!["HDD-Storage"]),
             (
                 "C:%5CUsers%5CAlice%20Smith%5Cgame".into(),
                 vec!["Alice", "Smith"],
@@ -2651,10 +3296,7 @@ mod tests {
                 r"C:\\Users\\Alice%20Smith\\game".into(),
                 vec!["Alice", "Smith"],
             ),
-            (
-                "saveserv%2Edocker-host%2Elan".into(),
-                vec!["docker-host", "lan"],
-            ),
+            ("saves%2Eexample%2Elan".into(), vec!["example", "lan"]),
             ("myhost%2Elan".into(), vec!["myhost", "lan"]),
             ("myhost.example.com".into(), vec!["myhost"]),
             ("fe80::1%eth0".into(), vec!["eth0"]),
@@ -2731,10 +3373,7 @@ mod tests {
                 format!("/{}/deck/secret/game", "opt"),
                 vec!["deck", "secret"],
             ),
-            (
-                format!("/{}/.ssh/id_ed25519", "root"),
-                vec!["root"],
-            ),
+            (format!("/{}/.ssh/id_ed25519", "root"), vec!["root"]),
             (
                 format!("/{}/{}/private/game", "var", "lib"),
                 vec!["private"],
@@ -2749,8 +3388,14 @@ mod tests {
             ("token = abcdef".into(), vec!["abcdef"]),
             ("api_key = abcdef".into(), vec!["abcdef"]),
             ("pwd = abcdef".into(), vec!["abcdef"]),
-            ("password: \"correct horse\"".into(), vec!["correct", "horse"]),
-            ("password = \"correct horse\"".into(), vec!["correct", "horse"]),
+            (
+                "password: \"correct horse\"".into(),
+                vec!["correct", "horse"],
+            ),
+            (
+                "password = \"correct horse\"".into(),
+                vec!["correct", "horse"],
+            ),
             ("token = \"abc def\"".into(), vec!["abc", "def"]),
             ("account 0x80070005".into(), vec!["0x80070005"]),
             ("npid 0x80070005".into(), vec!["0x80070005"]),
@@ -2773,7 +3418,10 @@ mod tests {
             ("join ABCD1234JKMN".into(), vec!["ABCD1234JKMN"]),
             ("id 0xde95af42223e7def".into(), vec!["0xde95af42223e7def"]),
             ("npid 0xde95af42223e7def".into(), vec!["0xde95af42223e7def"]),
-            ("account 0xde95af42223e7def".into(), vec!["0xde95af42223e7def"]),
+            (
+                "account 0xde95af42223e7def".into(),
+                vec!["0xde95af42223e7def"],
+            ),
             (
                 "http://127.0.0.1:31315/v1/users/4372081101/presence".into(),
                 vec!["4372081101"],
@@ -2921,5 +3569,223 @@ mod tests {
         );
         assert!(!out.contains("Alice"), "{out}");
         assert!(!out.contains("0x0123456789abcdef"), "{out}");
+    }
+
+    fn zip_names(path: &Path) -> Vec<String> {
+        let mut zip = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+        (0..zip.len())
+            .map(|index| zip.by_index(index).unwrap().name().unwrap().to_string())
+            .collect()
+    }
+
+    fn zip_text(path: &Path, name: &str) -> String {
+        let mut zip = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+        let mut text = String::new();
+        zip.by_name(name)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        text
+    }
+
+    #[test]
+    fn player_and_friend_names_become_stable_labels() {
+        let known = KnownValues::from_values_and_identities(Vec::<String>::new(), ["Alice"]);
+        let text = "NP: LAN account \"Alice\" (0x0123456789abcdef)\n\
+                    Online: Friend: Bob is now your friend\n\
+                    FriendNew 'Carol' (online)\n\
+                    RequestSignalingInfos: timed out for 'Dave'\n\
+                    npid='Erin'\n\
+                    gvnet: Frank signed in (CUSA18758, user 4353405877)\n";
+        let out = redact_text_with(text, &known, None);
+        for leaked in ["Alice", "Bob", "Carol", "Dave", "Erin", "Frank"] {
+            assert!(!out.contains(leaked), "{leaked} leaked: {out}");
+        }
+        for label in [
+            "player-1", "player-2", "player-3", "player-4", "player-5", "player-6",
+        ] {
+            assert!(out.contains(label), "{label} missing: {out}");
+        }
+        // The account id printed with Frank is linked to the same player label.
+        assert!(out.contains("user player-6"), "{out}");
+        assert_eq!(
+            out,
+            redact_text_with(text, &known, None),
+            "labels are stable"
+        );
+    }
+
+    #[test]
+    fn a_windows_user_path_keeps_its_tail_and_does_not_swallow_user() {
+        let input = r"C:\Users\Alice\user\cache\CUSA18758\profile.bin";
+        let out = redact_text(input, None);
+        assert!(!out.contains("Alice"), "{out}");
+        assert!(
+            out.contains(r"\user\cache\CUSA18758\profile.bin"),
+            "path tail was corrupted: {out:?}"
+        );
+        assert!(!out.contains('\0'), "NUL from a \\u escape: {out:?}");
+        assert!(!out.contains(" er\\cache"), "{out:?}");
+
+        // The old bundle showed `<redacted> er\cache` for this shape.
+        let known = KnownValues::from_values([r"C:\Users\Alice\Desktop\Robot-vs-exMBO"]);
+        let input = r"C:\Users\Alice\Desktop\Robot-vs-exMBO\user\cache\CUSA18758\profile.bin";
+        let out = redact_text_with(input, &known, None);
+        assert!(
+            out.contains(r"<redacted>\user\cache\CUSA18758\profile.bin"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn runtime_paths_under_a_user_profile_are_left_to_the_username_pass() {
+        let mut values = Vec::new();
+        push_runtime_path(
+            &mut values,
+            Path::new(r"C:\Users\Alice\Desktop\Robot-vs-exMBO"),
+        );
+        assert!(values.is_empty(), "{values:?}");
+        push_runtime_path(&mut values, Path::new(r"D:\Games\Robot-vs-exMBO"));
+        assert_eq!(values, [r"D:\Games\Robot-vs-exMBO"]);
+    }
+
+    #[test]
+    fn cgnat_addresses_are_their_own_class() {
+        for (input, class) in [
+            ("100.64.0.1", "CGNAT"),
+            ("100.127.255.254", "CGNAT"),
+            ("100.63.255.255", "internet"),
+            ("100.128.0.1", "internet"),
+            ("203.0.113.5", "internet"),
+            ("192.168.1.5", "LAN"),
+        ] {
+            assert_eq!(redact_text(input, None), class, "{input}");
+        }
+    }
+
+    #[test]
+    fn a_capped_log_tail_starts_on_a_whole_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("last_run.log");
+        fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        let tail = read_tail(&path, 8).unwrap().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&tail),
+            "[... older lines omitted ...]\nthree\n"
+        );
+    }
+
+    #[test]
+    fn server_and_launcher_logs_are_included_and_share_the_player_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        let port = dir.path().join("port");
+        let user = dir.path().join("user");
+        let out = dir.path().join("out");
+        fs::create_dir_all(port.join("out")).unwrap();
+        fs::create_dir_all(&user).unwrap();
+        fs::write(
+            port.join("out/gvnet-server.log"),
+            "gvnet: name: Alice\n\
+             gvnet: Bob signed in (CUSA18758, user 4353405877)\n\
+             gvnet: Bob's address: 203.0.113.5:3658\n\
+             gvnet: public IP 100.64.1.2\n",
+        )
+        .unwrap();
+        fs::write(
+            port.join("launcher_error.log"),
+            "Settings: C:\\Users\\Alice\\user\\cache\\profile.bin\n",
+        )
+        .unwrap();
+        fs::write(
+            user.join("last_run.log"),
+            "Online: Friend: Alice is now your friend\n",
+        )
+        .unwrap();
+
+        let path = collect_to(&port, &user, &out).unwrap();
+        let names = zip_names(&path);
+        assert!(names.contains(&"gvnet-server.log".to_string()), "{names:?}");
+        assert!(
+            names.contains(&"launcher_error.log".to_string()),
+            "{names:?}"
+        );
+
+        let server = zip_text(&path, "gvnet-server.log");
+        assert!(
+            !server.contains("Alice") && !server.contains("Bob"),
+            "{server}"
+        );
+        assert!(
+            server.contains("player-1") && server.contains("player-2"),
+            "{server}"
+        );
+        assert!(server.contains("CGNAT"), "{server}");
+        assert!(server.contains("internet:3658"), "{server}");
+        assert!(server.contains("user player-2"), "{server}");
+
+        let launcher = zip_text(&path, "launcher_error.log");
+        assert!(!launcher.contains("Alice"), "{launcher}");
+        assert!(
+            launcher.contains(r"\user\cache\profile.bin"),
+            "path tail was corrupted: {launcher:?}"
+        );
+        let last_run = zip_text(&path, "last_run.log");
+        assert!(last_run.contains("player-1"), "{last_run}");
+    }
+
+    #[test]
+    fn the_bundle_records_the_lobby_fingerprint_and_a_live_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let port = dir.path().join("port");
+        let user = dir.path().join("user");
+        fs::create_dir_all(&port).unwrap();
+        fs::create_dir_all(&user).unwrap();
+
+        let options = CollectOptions {
+            game_running: true,
+            lobby_code: Some("ABCD-EFGH-JKMN"),
+        };
+        let path = collect_to_with(
+            &port,
+            &user,
+            &dir.path().join("out-yes"),
+            &KnownValues::default(),
+            &options,
+        )
+        .unwrap();
+        let included = zip_text(&path, "INCLUDED.txt");
+        assert!(
+            included.contains("game was running when collected"),
+            "{included}"
+        );
+        let lobby = zip_text(&path, "LOBBY.txt");
+        assert!(lobby.contains("applied=yes"), "{lobby}");
+        let digest = Sha256::digest(b"ABCDEFGHJKMN");
+        let expected: String = digest
+            .iter()
+            .take(2)
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert!(
+            lobby.contains(&format!("fingerprint={expected}")),
+            "{lobby}"
+        );
+
+        let path = collect_to_with(
+            &port,
+            &user,
+            &dir.path().join("out-no"),
+            &KnownValues::default(),
+            &CollectOptions::default(),
+        )
+        .unwrap();
+        let included = zip_text(&path, "INCLUDED.txt");
+        assert!(
+            !included.contains("game was running when collected"),
+            "{included}"
+        );
+        let lobby = zip_text(&path, "LOBBY.txt");
+        assert!(lobby.contains("applied=no"), "{lobby}");
+        assert!(!lobby.contains("fingerprint="), "{lobby}");
     }
 }

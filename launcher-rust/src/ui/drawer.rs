@@ -88,6 +88,7 @@ pub fn view(state: &State, page: Page) -> Element<'_, Message> {
     .align_y(Center);
     // The scrollbar takes its own lane beside the page instead of covering its right edge.
     let body = scrollable(pages::view(state, page))
+        .id(crate::ui::nav::SCROLL_ID)
         .spacing(SCROLLBAR_GAP)
         .height(Fill);
     let page = container(column![header, body].spacing(18))
@@ -118,9 +119,12 @@ pub fn view(state: &State, page: Page) -> Element<'_, Message> {
 /// Save, at the right of the header: active only while the window differs from the files. The
 /// state is worked out on each draw (`persist::dirty` compares two small maps, without I/O).
 fn save_button(state: &State) -> Element<'_, Message> {
-    button(text(tr(&state.lang, "Save")).font(HEADING_SMALL).size(14))
-        .padding([8, 22])
-        .style(button_play)
-        .on_press_maybe(dirty(state).then_some(Message::Save))
-        .into()
+    crate::ui::nav::tag(
+        &crate::ui::nav::action_id("save"),
+        button(text(tr(&state.lang, "Save")).font(HEADING_SMALL).size(14))
+            .padding([8, 22])
+            .style(button_play)
+            .on_press_maybe(dirty(state).then_some(Message::Save))
+            .into(),
+    )
 }

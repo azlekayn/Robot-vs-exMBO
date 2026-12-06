@@ -1,12 +1,15 @@
 //! Embeds `assets/robot-vs-exmbo.ico` into the Windows executable, so Explorer, the taskbar and a
 //! shortcut to the exe show the Robot vs exMBO icon (R92). Nothing happens on other systems.
-//! It also forwards the release tag (`EXMBO_RELEASE_TAG`) into the binary.
+//! It also forwards the release tag (`EXMBO_RELEASE_TAG`) and the build commit
+//! (`EXMBO_BUILD_COMMIT`) into the binary, for the run log's header.
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=EXMBO_RELEASE_TAG");
-    if let Ok(tag) = std::env::var("EXMBO_RELEASE_TAG") {
-        if !tag.is_empty() {
-            println!("cargo:rustc-env=EXMBO_RELEASE_TAG={tag}");
+    for name in ["EXMBO_RELEASE_TAG", "EXMBO_BUILD_COMMIT"] {
+        println!("cargo:rerun-if-env-changed={name}");
+        if let Ok(value) = std::env::var(name) {
+            if !value.is_empty() {
+                println!("cargo:rustc-env={name}={value}");
+            }
         }
     }
     println!("cargo:rerun-if-changed=build.rs");

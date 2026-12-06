@@ -12,6 +12,7 @@
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/renderdoc.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
+#include "video_core/renderer_vulkan/vk_device_lost.h"
 #include "sanctuary_overlay.h"
 #include "sanctuary_settings.h"
 #include "sanctuary_graphics.h"
@@ -457,6 +458,10 @@ Frame* Presenter::PrepareLastFrame() {
         }
         if (result == vk::Result::eTimeout) {
             continue;
+        }
+        // sanctuary: report the reset and stop with a code of its own (vk_device_lost.h).
+        if (result == vk::Result::eErrorDeviceLost) {
+            ReportDeviceLost(instance, "vkWaitForFences (last frame)");
         }
         ASSERT_MSG(result != vk::Result::eErrorDeviceLost,
                    "Device lost during waiting for a frame");
@@ -1117,6 +1122,10 @@ Frame* Presenter::GetRenderFrame() {
 
     // Wait for the presentation to be finished so all frame resources are free
     while (wait() != vk::Result::eSuccess) {
+        // sanctuary: report the reset and stop with a code of its own (vk_device_lost.h).
+        if (result == vk::Result::eErrorDeviceLost) {
+            ReportDeviceLost(instance, "vkWaitForFences (free frame)");
+        }
         ASSERT_MSG(result != vk::Result::eErrorDeviceLost,
                    "Device lost during waiting for a frame");
         // Retry if the waiting times out

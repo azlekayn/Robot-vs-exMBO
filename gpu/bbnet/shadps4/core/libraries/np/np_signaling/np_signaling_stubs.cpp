@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/libraries/np/np_signaling/np_signaling_stubs.h"
+#include "core/libraries/np/np_signaling/np_signaling_state.h"
 
 namespace Libraries::Np::NpSignaling::Stubs {
 
@@ -46,6 +47,20 @@ u16 ConfiguredPort() {
 
 u32 AdvertisedAddr() {
     return g_transport.advertised_addr ? g_transport.advertised_addr() : 0;
+}
+
+u16 AdvertisedPort() {
+    u32 addr = 0;
+    u16 port = 0;
+    GetExternalEndpoint(&addr, &port);
+    return port;
+}
+
+bool EndpointRegistered() {
+    u32 addr = 0;
+    u16 port = 0;
+    GetExternalEndpoint(&addr, &port);
+    return addr != 0 && port != 0;
 }
 
 bool EnsureTransport() {

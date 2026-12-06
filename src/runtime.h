@@ -179,6 +179,8 @@ void runtime_exvs_report(void);
 /* Mouse clicks on game menus (runtime_menu_pointer.c): buttons to add to player 1's pad. */
 uint32_t runtime_menu_pointer(uint64_t now, uint32_t gamepad, float moved, int wheel);
 int runtime_menu_pointer_active(void);
+/* 1 while the title screen is up (runtime_menu_pointer.c). */
+int runtime_menu_pointer_title(void);
 /* A scripted pointer (EXMBO_PAD_FILE mx= my= mclick mrclick mwheel=) at x, y of the 1920x1080
  * picture, its buttons and wheel notches (up positive); on=0 gives the pointer back to the mouse. */
 void runtime_menu_pointer_script(int on, float x, float y, int down, int right, int wheel);

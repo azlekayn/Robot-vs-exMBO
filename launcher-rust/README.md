@@ -69,7 +69,10 @@ CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc cargo build --r
   defaults to the port folder. The AppImage sets it to `~/.local/share/exmbo`.
 - `EXMBO_CONFIG`: another `exmbo.ini`.
 - `EXMBO_RELEASE_TAG`: read at build time, not at run time: the release tag the binary is
-  (for example `v0.1.0`). Without it the binary is the version of `Cargo.toml`.
+  (for example `v0.1.0`). Without it the binary is the version of `Cargo.toml`, or the first line
+  of a `version.txt` beside the launcher when the package ships one.
+- `EXMBO_BUILD_COMMIT`: read at build time; the run log's header shows it as `(commit ...)`.
+  Without it a packaged `BUILD-INFO.txt`'s `Source commit:` line is used.
 
 The old `SANCTUARY_*` variable names are still accepted: at start-up each one is copied to its
 `EXMBO_*` name (a new name you set wins), with one deprecation note. A settings file from before

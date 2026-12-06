@@ -66,12 +66,16 @@ pub fn button_view(state: &State) -> Element<'_, Message> {
     // Faded with the rest of the Home behind a wide drawer (ruling R79).
     let opacity = home_interactive_opacity(state);
     let label = text(format!("{} ▾", native_name(&state.lang))).size(12);
-    let pressed = button(label)
-        .padding([3, 10])
-        .style(move |theme, status| faded_button(button_flat(theme, status), opacity))
-        .on_press_maybe(enabled.then_some(Message::Lang(LangMessage::Toggle)));
+    let pressed = crate::ui::nav::tag(
+        &crate::ui::nav::action_id("language"),
+        button(label)
+            .padding([3, 10])
+            .style(move |theme, status| faded_button(button_flat(theme, status), opacity))
+            .on_press_maybe(enabled.then_some(Message::Lang(LangMessage::Toggle)))
+            .into(),
+    );
     if !enabled {
-        return pressed.into();
+        return pressed;
     }
     mouse_area(pressed)
         .on_enter(Message::Lang(LangMessage::Enter))
@@ -103,13 +107,15 @@ pub fn menu(state: &State) -> Element<'_, Message> {
             } else {
                 name.to_string()
             };
-            list = list.push(
+            list = list.push(crate::ui::nav::tag_line(
+                &format!("lang:{code}"),
                 button(text(label).size(12.5))
                     .width(Fill)
                     .padding([5, 12])
                     .style(button_flat)
-                    .on_press(Message::Lang(LangMessage::Pick(code.to_string()))),
-            );
+                    .on_press(Message::Lang(LangMessage::Pick(code.to_string())))
+                    .into(),
+            ));
         }
     }
     let card = container(list).padding(10).style(container_card);

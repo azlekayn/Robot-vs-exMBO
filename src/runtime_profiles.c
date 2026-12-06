@@ -301,7 +301,7 @@ static void open_list(int seat) {
         else if (atoi(scripted)>=0 && atoi(scripted)<n) resolve(seat,prompt.ids[atoi(scripted)]);
         return;
     }
-    if (!exmbogpu_choice_begin(title,items,NULL,n+1,0)) {
+    if (!exmbogpu_choice_begin(title,items,NULL,n+1,0,0)) {
         /* No window to ask in: the first free profile, else a new one. */
         char id[ID_SIZE];
         if (n) resolve(seat,prompt.ids[0]);

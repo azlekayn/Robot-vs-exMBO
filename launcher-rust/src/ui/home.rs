@@ -719,18 +719,24 @@ fn play_row(state: &State, enabled: bool, opacity: f32) -> Element<'_, Message> 
             (enabled && !copying).then_some(Message::Play),
         )
     };
-    let play = button(text(label).font(HEADING).size(PLAY_SIZE))
-        .padding(PLAY_PADDING)
-        .style(move |theme, status| faded_button(button_play(theme, status), opacity))
-        .on_press_maybe(press);
+    let play = crate::ui::nav::tag(
+        &crate::ui::nav::action_id("play"),
+        button(text(label).font(HEADING).size(PLAY_SIZE))
+            .padding(PLAY_PADDING)
+            .style(move |theme, status| faded_button(button_play(theme, status), opacity))
+            .on_press_maybe(press)
+            .into(),
+    );
     let mut line = row![].spacing(12).align_y(Center);
     if running {
-        line = line.push(
+        line = line.push(crate::ui::nav::tag(
+            &crate::ui::nav::action_id("stop"),
             button(text(tr(lang, "Stop").to_uppercase()).size(14))
                 .padding([14, 22])
                 .style(move |theme, status| faded_button(button_flat(theme, status), opacity))
-                .on_press_maybe(enabled.then_some(Message::Stop)),
-        );
+                .on_press_maybe(enabled.then_some(Message::Stop))
+                .into(),
+        ));
     }
     line.push(play).into()
 }

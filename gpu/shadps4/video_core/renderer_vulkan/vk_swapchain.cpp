@@ -10,6 +10,7 @@
 #include "sanctuary_settings.h"
 #include "imgui/renderer/imgui_core.h"
 #include "sdl_window.h"
+#include "video_core/renderer_vulkan/vk_device_lost.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
 
@@ -120,6 +121,10 @@ bool Swapchain::AcquireNextImage() {
         needs_recreation = true;
         break;
     default:
+        // sanctuary: a lost device here used to reach UNREACHABLE; report it instead.
+        if (result == vk::Result::eErrorDeviceLost) {
+            ReportDeviceLost(instance, "vkAcquireNextImageKHR");
+        }
         LOG_CRITICAL(Render_Vulkan, "Swapchain acquire returned unknown result {}",
                      vk::to_string(result));
         UNREACHABLE();
@@ -141,6 +146,9 @@ bool Swapchain::Present() {
     auto result = instance.GetPresentQueue().presentKHR(present_info);
     if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR) {
         needs_recreation = true;
+    } else if (result == vk::Result::eErrorDeviceLost) {
+        // sanctuary: report the reset and stop with a code of its own (vk_device_lost.h).
+        ReportDeviceLost(instance, "vkQueuePresentKHR");
     } else {
         ASSERT_MSG(result == vk::Result::eSuccess, "Swapchain presentation failed: {}",
                    vk::to_string(result));

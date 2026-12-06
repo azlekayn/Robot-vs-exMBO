@@ -41,17 +41,28 @@ UDP 3658 only, to this PC's LAN address, with a one-hour lease renewed every thi
 normal Stop or launcher exit deletes them: the launcher asks the bundled server to stop through its
 loopback status port and waits briefly before any force-kill, which would leave a mapping until
 the lease ends. Joiners map nothing. The
-launcher shows whether the router accepted the mapping; if it says no router or refused, forward
-those ports yourself. Unchecking the toggle, or setting `EXMBO_UPNP=0` (or the legacy
-`SANCTUARY_UPNP=0`), disables it. This switch is the host server's only; the game module's own
-UPnP client is disabled by design and `run.py` forces it off on every launch path, so
-`gvnet-server`'s mapper is the only one. The Windows firewall rule is still required: UPnP only
-changes the router, not the local firewall.
+launcher shows whether the router accepted the mapping. If it says the server is not running,
+press **Host** again; if it says no router, that the router refused, or that you are behind
+carrier-grade NAT, see **If you cannot host** below. Unchecking the toggle, or setting
+`EXMBO_UPNP=0` (or the legacy `SANCTUARY_UPNP=0`), disables it. This switch is the host server's
+only; the game module's own UPnP client is disabled by design and `run.py` forces it off on every
+launch path, so `gvnet-server`'s mapper is the only one. The Windows firewall rule is still
+required: UPnP only changes the router, not the local firewall.
 
 A mapping makes the ports reachable from the internet while it exists. Every internet peer still
 has to present the host's registered 16-character room code; the server never publishes the code
 or the host's address. Remove the mapping by stopping the server normally, and check the router
 after a crash.
+
+### If you cannot host
+
+1. Press **Host** again with **Open ports automatically (UPnP)** on; the launcher retries the map.
+2. No UPnP, or the router refused: forward the matching port (TCP, default 31333), the next port
+   (UDP, default 31334) and UDP 3658 to this PC, then host again.
+3. Carrier-grade NAT (the launcher says the router's WAN address is private): forwarding cannot
+   work. Let another player host, or use a VPN such as Tailscale.
+4. Only one player needs to host. In a 2v2 the relay covers a pair that still cannot connect
+   directly, so do not spend the session on router settings — note the message and move on.
 
 ## Cleanup
 
@@ -146,17 +157,18 @@ Do not use a build until the reviewer clears it and the user OKs sending it.
    - Internet room-code join against a Linux host: choose **Network > Online play > Join**, enter
      the host's address, and enter the 16-character code in the pop-up; no LAN discovery is
      expected.
-   - Add a third player if the mode allows.
-4. For diagnostics, set `EXMBO_NET_DIAGNOSTICS=1` for the run, play, exit normally, then copy
-   the newest `user/net-diag/*.jsonl`. The directory/file are owner-only. The diag contains salted
-   aliases and counters only; it never contains the room code, `EXMBO_SHADNET_TOKEN`, the
-   password or a bearer token. Do not paste those into a report or filename.
-5. Send back: ZIP SHA-256, per-row result, `.\firewall.ps1 -Action Status`, the diag JSONL, the client log,
-   and the Linux host's server log for the internet test. **Review the client and server logs
-   before sharing them:** they contain your NPID, token length and host addresses. Redact the NPID,
-   addresses and MACs; never include a room code or token.
-6. If the module hash check fails, the rule is on Public, or the diag file is not owner-only, stop
-   and report; do not work around it.
+   - Add players up to four for a 2v2.
+4. For diagnostics, use **Advanced → Collect logs**: once while the game is running if something
+   is stuck, and once after closing the game. The zip includes the client log, the launcher log
+   and, on the host, the server log; player names are hidden, and the account name is removed from
+   file paths; an invite-code fingerprint is included instead of the code. It also records whether
+   it was collected while the game was running. Review it before sharing; do not add a room code,
+   token or password.
+5. Send back: ZIP SHA-256, per-row result, `.\firewall.ps1 -Action Status`, and the Collect logs
+   zips from every player (the host's too). **Look the zips over before posting** and never add a
+   room code or token to the report.
+6. If the module hash check fails, the rule is on Public, or **Collect logs** cannot produce a
+   zip, stop and report; do not work around it.
 
 A Wine run is a smoke test only; it is not native evidence, and its `accept` inheritance differs
 from Windows (the handle-inheritance test can false-fail under Wine).

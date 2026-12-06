@@ -57,12 +57,12 @@ fn kept_lines() -> String {
     out
 }
 
-fn flat<'a>(label: String, message: Option<LogMessage>) -> Element<'a, Message> {
+fn flat<'a>(id: &str, label: String, message: Option<LogMessage>) -> Element<'a, Message> {
     let mut b = button(text(label)).style(theme::button_flat);
     if let Some(message) = message {
         b = b.on_press(Message::Log(message));
     }
-    b.into()
+    crate::ui::nav::tag(&crate::ui::nav::action_id(id), b.into())
 }
 
 pub fn view(state: &State) -> Element<'_, Message> {
@@ -70,9 +70,13 @@ pub fn view(state: &State) -> Element<'_, Message> {
     let has_text = !state.log.is_empty();
     let on = |message| has_text.then_some(message);
     let header = row![
-        flat(tr(lang, "Copy"), on(LogMessage::Copy)),
-        flat(tr(lang, "Clear"), on(LogMessage::Clear)),
-        flat(tr(lang, "Open last_run.log"), Some(LogMessage::OpenLastRun)),
+        flat("log-copy", tr(lang, "Copy"), on(LogMessage::Copy)),
+        flat("log-clear", tr(lang, "Clear"), on(LogMessage::Clear)),
+        flat(
+            "log-open",
+            tr(lang, "Open last_run.log"),
+            Some(LogMessage::OpenLastRun)
+        ),
         text(tr_fmt(lang, "{} lines kept", &[&kept_lines()])).style(theme::text_muted),
     ]
     .spacing(6)

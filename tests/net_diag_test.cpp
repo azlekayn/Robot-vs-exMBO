@@ -1786,6 +1786,20 @@ int BattleTeardownEnd() {
     if (!sanctuary_net_diag_start(dir, "NetDiagTeardownEnd", "TEST00000", "online")) {
         return Fail("diagnostics did not start (is EXMBO_NET_DIAGNOSTICS=1 set?)");
     }
+    // The writer hashes the session modules before its first drain. That is one-time startup
+    // work; wait for it instead of racing it with a fixed sleep (a large libexmbonet.so makes
+    // the hash take seconds on a slow CPU). A real battle starts after boot, so this matches
+    // the shipped timeline.
+    {
+        const auto ready_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (!sanctuary_net_diag_test_writer_ready() &&
+               std::chrono::steady_clock::now() < ready_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (!sanctuary_net_diag_test_writer_ready()) {
+            return Fail("the writer did not finish its startup session record");
+        }
+    }
     constexpr uint32_t kPeer = 0x0100007f;
     constexpr uint16_t kPort = 0x8f89;
     EstablishPeer(kPeer, kPort);
@@ -1809,14 +1823,42 @@ int BattleTeardownEnd() {
         frame.recv_age_us = 900;
         sanctuary_net_diag_input_frame(&frame);
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    // Let the writer consume the frames into the flight ring before detaching. This is the
+    // actual predicate the old fixed sleep approximated.
+    {
+        const auto drain_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (sanctuary_net_diag_input_backlog_for_test() != 0 &&
+               std::chrono::steady_clock::now() < drain_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (sanctuary_net_diag_input_backlog_for_test() != 0) {
+            return Fail("the writer did not drain the input frames");
+        }
+    }
     // The last established peer detaches. This must close the battle immediately, long before
     // the 5 s idle timer (and before an abrupt process exit can pre-empt any flush).
     sanctuary_net_diag_peer_event("signaling", "p2p_teardown", kPeer, kPort,
                                   "\"state\":\"inactive\"");
+    // Wait for the teardown flush itself, not for shutdown: poll the real counter with a
+    // deadline well below the 5 s idle close. The old fixed 400 ms sleep only raced the
+    // writer and could pass even when the capture was only written during shutdown.
+    {
+        const auto flush_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        SanctuaryNetDiagStats mid{};
+        do {
+            sanctuary_net_diag_stats(&mid);
+            if (mid.input_end_captures == 1) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } while (std::chrono::steady_clock::now() < flush_deadline);
+        if (mid.input_end_captures != 1) {
+            return Fail("p2p_teardown did not flush the end capture before shutdown");
+        }
+    }
     // With no established peer left, a later high-rate sample must not reopen the battle.
     sanctuary_net_diag_peer_sample(kPeer, kPort, 60, 6000, 59, 5900, 1.5, 1, 4000, 1000);
-    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
     sanctuary_net_diag_shutdown();
     SanctuaryNetDiagStats stats{};
     sanctuary_net_diag_stats(&stats);
@@ -1846,6 +1888,117 @@ int BattleTeardownEnd() {
     }
     std::printf("battle-teardown-end-ok end_captures=%llu\n",
                 (unsigned long long)stats.input_end_captures);
+    return 0;
+}
+
+// Deterministic ordering regression: keep the writer asleep across an entire battle. Start and
+// End are then in the control mailbox together when the writer wakes. The old drain applied
+// both before touching the input ring, so the teardown flush saw an empty ring, wrote no
+// capture, and the queued frames were dropped by generation. This used to depend on a slow
+// module hash delaying the writer; the stall makes it independent of disk and CPU speed.
+int BattleTeardownDelayedWriter() {
+    SetEnv("EXMBO_NET_DIAG_INPUT_BASELINE", "0");
+    const char* dir = std::getenv("EXMBO_USER_DIR");
+    if (!dir || !*dir) {
+        return Fail("EXMBO_USER_DIR is required");
+    }
+    if (!sanctuary_net_diag_start(dir, "NetDiagTeardownDelayed", "TEST00000", "online")) {
+        return Fail("diagnostics did not start (is EXMBO_NET_DIAGNOSTICS=1 set?)");
+    }
+    {
+        const auto ready_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (!sanctuary_net_diag_test_writer_ready() &&
+               std::chrono::steady_clock::now() < ready_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (!sanctuary_net_diag_test_writer_ready()) {
+            return Fail("the writer did not finish its startup session record");
+        }
+    }
+    // Hold the writer inside WriteBatch while the whole battle starts, records frames and
+    // ends. A normal event wakes it so the stall is actually entered.
+    sanctuary_net_diag_test_stall_writer(1200);
+    sanctuary_net_diag_event("test", "stall", "\"armed\":true");
+    {
+        const auto enter_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!sanctuary_net_diag_test_writer_stall_entered() &&
+               std::chrono::steady_clock::now() < enter_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (!sanctuary_net_diag_test_writer_stall_entered()) {
+            return Fail("the test writer stall was not entered");
+        }
+    }
+    constexpr uint32_t kPeer = 0x0100007f;
+    constexpr uint16_t kPort = 0x8f89;
+    EstablishPeer(kPeer, kPort);
+    sanctuary_net_diag_peer_sample(kPeer, kPort, 60, 6000, 59, 5900, 1.5, 1, 4000, 1000);
+    constexpr int kFrames = 45;
+    const uint64_t base =
+        uint64_t(std::chrono::steady_clock::now().time_since_epoch().count());
+    for (int i = 0; i < kFrames; ++i) {
+        SanctuaryNetDiagInputFrame frame{};
+        frame.ts_ns = base + uint64_t(i) * 1000000000ull / 60ull;
+        frame.tick = uint64_t(i);
+        frame.serial_gen = 101 + i;
+        frame.serial_recv = 100 + i;
+        frame.serial_con = 99 + i;
+        frame.d_frames = 1;
+        frame.players = 2;
+        frame.player = i % 2;
+        frame.pad_us = 1000;
+        frame.gen_us = 10;
+        frame.consume_us = 5;
+        frame.send_age_us = 4000;
+        frame.recv_age_us = 900;
+        sanctuary_net_diag_input_frame(&frame);
+    }
+    sanctuary_net_diag_peer_event("signaling", "p2p_teardown", kPeer, kPort,
+                                  "\"state\":\"inactive\"");
+    // The 1.2 s stall ends here; the writer must drain the closing generation before the End.
+    {
+        const auto flush_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        SanctuaryNetDiagStats mid{};
+        do {
+            sanctuary_net_diag_stats(&mid);
+            if (mid.input_end_captures == 1) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } while (std::chrono::steady_clock::now() < flush_deadline);
+        if (mid.input_end_captures != 1) {
+            return Fail("the delayed teardown did not flush an end capture");
+        }
+    }
+    sanctuary_net_diag_shutdown();
+    SanctuaryNetDiagStats stats{};
+    sanctuary_net_diag_stats(&stats);
+    if (stats.input_end_captures != 1) {
+        return Fail("the delayed teardown did not leave exactly one end capture");
+    }
+    if (stats.input_detail_frames < uint64_t(kFrames)) {
+        return Fail("the delayed teardown dropped the queued frames");
+    }
+    const std::string text = NewestJsonl(dir);
+    const std::string needle = "\"name\":\"battle_end\",\"reason\":\"teardown\"";
+    const size_t pos = text.find(needle);
+    if (pos == std::string::npos) {
+        return Fail("the delayed teardown flushed no teardown capture");
+    }
+    long long frames = -1;
+    const size_t fpos = text.find("\"frames\":", pos);
+    if (fpos != std::string::npos) {
+        (void)std::sscanf(text.c_str() + fpos, "\"frames\":%lld", &frames);
+    }
+    if (frames < kFrames) {
+        return Fail("the delayed teardown capture did not include the queued frames");
+    }
+    if (text.find("\"name\":\"battle_end\",\"reason\":\"timeout\"") != std::string::npos) {
+        return Fail("the delayed teardown waited for the idle timeout");
+    }
+    std::printf("battle-teardown-delayed-writer-ok end_captures=%llu frames=%lld detail=%llu\n",
+                (unsigned long long)stats.input_end_captures, frames,
+                (unsigned long long)stats.input_detail_frames);
     return 0;
 }
 
@@ -2210,6 +2363,9 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::strcmp(argv[1], "--battle-teardown-end") == 0) {
         return BattleTeardownEnd();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--battle-teardown-delayed-writer") == 0) {
+        return BattleTeardownDelayedWriter();
     }
     if (argc > 1 && std::strcmp(argv[1], "--hook-serial-stall") == 0) {
         return HookSerialStall();

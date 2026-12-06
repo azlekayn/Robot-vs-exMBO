@@ -297,6 +297,10 @@ fn players_section<'a>(state: &State, lang: &str) -> Element<'a, Message> {
     for (i, profile) in state.profiles.iter().enumerate() {
         let id = profile.id.clone();
         let mut field = text_input(&format!("Player {}", profile.id), &profile.name)
+            .id(iced::widget::Id::from(format!(
+                "text:profile:{}",
+                profile.id
+            )))
             .padding([6, 10])
             .width(SELECT_MIN)
             .style(theme::text_input_dark);

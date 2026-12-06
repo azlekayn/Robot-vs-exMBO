@@ -19,6 +19,36 @@ static int aim_style;
 int exmbogpu_mouse_aim_style(void) { return aim_style; }
 static int aim_sensitivity=100;
 int exmbogpu_mouse_aim_sensitivity(void) { return aim_sensitivity; }
+static int mouse_click=1;
+int exmbogpu_mouse_click(void) { return mouse_click; }
+/* Menu pointer (runtime_menu_pointer.c): the pad polls it only for scripted pointer input. */
+int runtime_menu_pointer_active(void) { return 0; }
+uint32_t runtime_menu_pointer(uint64_t now, uint32_t gamepad, float moved, int wheel) {
+    (void)now; (void)moved; (void)wheel; return gamepad;
+}
+void runtime_menu_pointer_script(int on, float x, float y, int down, int right, int wheel) {
+    (void)on; (void)x; (void)y; (void)down; (void)right; (void)wheel;
+}
+void runtime_menu_pointer_report(void) {}
+static int title_test;
+int runtime_menu_pointer_title(void) { return title_test; }
+/* The overlay's choice box (gpu/exmbogpu.h), stubbed for the title-prompt state machine. */
+static char choice_title_seen[128];
+static char choice_items_seen[2][64];
+static int choice_count_seen, choice_begin_calls, choice_wait_release_seen;
+static int choice_result=-1;
+int exmbogpu_choice_begin(const char *title, const char *const *items, const char *const *images,
+                          int count, int focus, int wait_release) {
+    (void)images; (void)focus;
+    ++choice_begin_calls;
+    choice_count_seen=count; choice_wait_release_seen=wait_release;
+    snprintf(choice_title_seen,sizeof(choice_title_seen),"%s",title ? title : "");
+    for (int i=0;i<count && i<2;++i)
+        snprintf(choice_items_seen[i],sizeof(choice_items_seen[i]),"%s",items[i] ? items[i] : "");
+    return 1;
+}
+int exmbogpu_choice_poll(void) { return choice_result; }
+void exmbogpu_choice_end(void) {}
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *name) {
     (void)table; (void)count; (void)name;
     return 0;
@@ -86,6 +116,31 @@ int main(void) {
     assert(pressed_by(&mouse,WHEEL_UP)==BTN_L1 && pressed_by(&mouse,WHEEL_DOWN)==BTN_R1);
     assert(pressed_by(&mouse,MOUSE_BACK)==BTN_L2 && pressed_by(&mouse,MOUSE_FORWARD)==BTN_R2);
     assert(apply_button_map(&pad_map,"cross=Mouse Left",false)==0); /* the gamepad map has no mouse */
+
+    /* Menu-less mouse clicks: left is Cross, right is Circle, and neither is left for the key
+     * map (the launcher's defaults bind them to Square/Triangle). Off, the key map keeps them;
+     * a focus click presses nothing. A known game menu keeps its own hit-tested pointer. */
+    PadData click={0};
+    assert(mouse_click_buttons(&click,SDL_BUTTON_LMASK|SDL_BUTTON_RMASK,1,false)==0);
+    assert(click.buttons==(BTN_CROSS|BTN_CIRCLE));
+    /* The launcher's square=Mouse Left entry sees no mouse left after the mapping, so the same
+     * click does not also press Square. */
+    ButtonMap click_map=key_map;
+    assert(apply_button_map(&click_map,"square=Mouse Left",true)==1);
+    click=(PadData){0};
+    bool no_keys[SDL_SCANCODE_COUNT]={0};
+    const bool no_wheel_click[2]={false,false};
+    const SDL_MouseButtonFlags left_mask=mouse_click_buttons(&click,SDL_BUTTON_LMASK,1,false);
+    uint32_t also_pressed=0;
+    for (size_t i=0;i<click_map.count;++i)
+        if (source_down(click_map.entries[i].source,no_keys,left_mask,no_wheel_click)) also_pressed|=click_map.entries[i].ps;
+    assert(also_pressed==0 && click.buttons==BTN_CROSS);
+    click=(PadData){0};
+    assert(mouse_click_buttons(&click,SDL_BUTTON_LMASK,0,false)==SDL_BUTTON_LMASK && !click.buttons);
+    click=(PadData){0};
+    assert(mouse_click_buttons(&click,SDL_BUTTON_LMASK,-1,false)==0 && !click.buttons);
+    click=(PadData){0};
+    assert(mouse_click_buttons(&click,SDL_BUTTON_LMASK,1,true)==SDL_BUTTON_LMASK && !click.buttons);
 
     /* Sources: mouse masks, wheel pulses, and keys only inside the scancode range. */
     bool held[SDL_SCANCODE_COUNT]={0};
@@ -179,6 +234,141 @@ int main(void) {
     assert(item.right_x==128+31);
     aim_sensitivity=100;
     aim_style=0;
+
+    /* The title-screen quit prompt: the Circle/B that opens it is consumed, the choice box
+     * holds every button while it is open, and B everywhere else stays the game's. */
+    title_test=1; choice_result=-1; title_prompt=0; title_circle_down=0; hold_after_capture=0;
+    choice_begin_calls=0; choice_wait_release_seen=0; choice_title_seen[0]=0; choice_items_seen[0][0]=0;
+    setenv("EXMBO_LANGUAGE","1",1);
+    PadData title={0};
+    assert(title_prompt_step(&title,title_test,1)==TITLE_STEP_NONE); /* no press yet */
+    title.buttons=BTN_CIRCLE;
+    assert(title_prompt_step(&title,title_test,1)==TITLE_STEP_HANDLED);
+    assert(title_prompt==1 && title.buttons==0 && hold_after_capture==1);
+    assert(choice_begin_calls==1 && choice_count_seen==2 && choice_wait_release_seen==1);
+    assert(!strcmp(choice_title_seen,"Quit Robot vs exMBO?"));
+    assert(!strcmp(choice_items_seen[0],"Yes") && !strcmp(choice_items_seen[1],"No"));
+    title.buttons=BTN_CROSS; /* every button is held while the box is up */
+    assert(title_prompt_step(&title,1,1)==TITLE_STEP_HANDLED && title.buttons==0);
+    choice_result=1; /* No */
+    assert(title_prompt_step(&title,1,1)==TITLE_STEP_HANDLED);
+    assert(title_prompt==0 && title.buttons==0);
+    title.buttons=BTN_CIRCLE; /* the same held B is not a new press */
+    assert(title_prompt_step(&title,1,1)==TITLE_STEP_NONE && title_prompt==0);
+    assert(title.buttons==BTN_CIRCLE); /* outside the prompt, B is the game's */
+    title.buttons=0; assert(title_prompt_step(&title,1,1)==TITLE_STEP_NONE);
+    hold_after_capture=0; /* what sample() does once a released pad is seen */
+    title.buttons=BTN_CIRCLE; assert(title_prompt_step(&title,1,1)==TITLE_STEP_HANDLED);
+    choice_result=0; title.buttons=0; /* Yes */
+    assert(title_prompt_step(&title,1,1)==TITLE_STEP_QUIT);
+    /* B in every other screen is not consumed and does not open the prompt. */
+    title_prompt=0; title_circle_down=0; hold_after_capture=0; title_test=0;
+    title.buttons=BTN_CIRCLE;
+    assert(title_prompt_step(&title,title_test,1)==TITLE_STEP_NONE);
+    assert(title_prompt==0 && title.buttons==BTN_CIRCLE && hold_after_capture==0);
+    /* A B already held when the title appears is not a new press. */
+    title_test=1;
+    assert(title_prompt_step(&title,title_test,1)==TITLE_STEP_NONE && title_prompt==0);
+    title.buttons=0; assert(title_prompt_step(&title,title_test,1)==TITLE_STEP_NONE);
+    title.buttons=BTN_CIRCLE; assert(title_prompt_step(&title,title_test,1)==TITLE_STEP_HANDLED);
+    /* The B that closed another dialog is still held: it does not open the prompt. */
+    choice_result=1; title.buttons=0; assert(title_prompt_step(&title,1,1)==TITLE_STEP_HANDLED);
+    title_prompt=0; title_circle_down=0; hold_after_capture=1; title.buttons=BTN_CIRCLE;
+    assert(title_prompt_step(&title,1,1)==TITLE_STEP_NONE && title_prompt==0);
+    assert(title.buttons==BTN_CIRCLE && hold_after_capture==1);
+    /* pt-BR follows the overlay's EXMBO_LANGUAGE rule (7/17). */
+    title_prompt=0; title_circle_down=0; hold_after_capture=0; title.buttons=0;
+    setenv("EXMBO_LANGUAGE","17",1);
+    assert(title_prompt_step(&title,1,1)==TITLE_STEP_NONE);
+    title.buttons=BTN_CIRCLE;
+    assert(title_prompt_step(&title,1,1)==TITLE_STEP_HANDLED);
+    assert(!strcmp(choice_title_seen,"Sair do Robot vs exMBO?"));
+    assert(!strcmp(choice_items_seen[0],"Sim") && !strcmp(choice_items_seen[1],"Não"));
+    choice_result=1; title.buttons=0; assert(title_prompt_step(&title,1,1)==TITLE_STEP_HANDLED);
+    unsetenv("EXMBO_LANGUAGE");
+    title_prompt=0; title_circle_down=0; hold_after_capture=0; title_test=0;
+
+    /* The wait-for-release decision: gamepad Circle yes, a right-click no, a keyboard Circle
+     * only when its key is one of the box's cancel keys (Esc/Backspace). */
+    PadData release={0}; release.buttons=BTN_CIRCLE;
+    mouse_circle_pressed=false;
+    assert(circle_needs_release(&release,0)==1);          /* gamepad */
+    assert(circle_needs_release(&release,BTN_CIRCLE)==0); /* default LShift */
+    mouse_circle_pressed=true;
+    assert(circle_needs_release(&release,BTN_CIRCLE)==0); /* right click */
+    mouse_circle_pressed=false;
+    ButtonMap saved=key_map;
+    assert(apply_button_map(&key_map,"circle=Escape",true)==1);
+    assert(circle_needs_release(&release,BTN_CIRCLE)==1);
+    key_map=saved;
+
+    /* Stick dead zone and hysteresis: a stick resting near the edge must not chatter, and the
+     * configured percentage is a radial distance, not one axis. */
+    bool engaged=false;
+    assert(exmbo_parse_deadzone(NULL)==0 && exmbo_parse_deadzone("")==0);
+    assert(exmbo_parse_deadzone("0")==0 && exmbo_parse_deadzone("12")==12);
+    assert(exmbo_parse_deadzone("50")==50);
+    assert(exmbo_parse_deadzone("-1")==-1 && exmbo_parse_deadzone("51")==-1 &&
+           exmbo_parse_deadzone("12x")==-1);
+    assert(!exmbo_stick_engaged(0,0,10,&engaged));
+    assert(!exmbo_stick_engaged(1000,1000,10,&engaged));      /* ~4 %: inside */
+    assert(exmbo_stick_engaged(3600,0,10,&engaged));          /* ~11 %: leaves */
+    assert(exmbo_stick_engaged(3300,0,10,&engaged));          /* ~10 %: still out */
+    assert(exmbo_stick_engaged(3000,0,10,&engaged));          /* ~9 %: still out */
+    assert(!exmbo_stick_engaged(2500,0,10,&engaged));         /* ~7.6 %: release */
+    assert(!exmbo_stick_engaged(3200,0,10,&engaged));         /* ~9.7 %: below enter */
+    assert(exmbo_stick_engaged(3600,0,10,&engaged));          /* a real push re-enters */
+    /* The same distance diagonally is still outside (radial, not per-axis). */
+    bool diagonal=false;
+    assert(exmbo_stick_engaged(2600,2600,10,&diagonal));
+
+    /* Direction edges used by EXMBO_INPUT_EDGE_LOG, with the same release gap. */
+    bool dirs[4]={false,false,false,false};
+    assert(exmbo_stick_directions(0,0,10,dirs)==0);
+    assert(exmbo_stick_directions(0,-4000,10,dirs)==EXMBO_DIR_UP);
+    assert(exmbo_stick_directions(0,-3000,10,dirs)==EXMBO_DIR_UP);   /* 9 %: held */
+    assert(exmbo_stick_directions(0,-2000,10,dirs)==0);              /* 6 %: released */
+    assert(exmbo_stick_directions(4000,0,10,dirs)==EXMBO_DIR_RIGHT);
+    assert(exmbo_stick_directions(0,4000,10,dirs)==EXMBO_DIR_DOWN);
+    assert(exmbo_stick_directions(-4000,0,10,dirs)==EXMBO_DIR_LEFT);
+    assert(exmbo_stick_directions(4000,-4000,10,dirs)==(EXMBO_DIR_UP|EXMBO_DIR_RIGHT));
+    /* The per-edge log prints a direction only when its whole travel stayed in the drift band. */
+    assert(exmbo_stick_is_drift(exmbo_stick_magnitude_sq(1000,0),EXMBO_STICK_DRIFT_LIMIT));
+    assert(exmbo_stick_is_drift(exmbo_stick_magnitude_sq(2500,1500),EXMBO_STICK_DRIFT_LIMIT));
+    assert(!exmbo_stick_is_drift(exmbo_stick_magnitude_sq(10000,0),EXMBO_STICK_DRIFT_LIMIT));
+    /* Privacy: only the mouse, the wheel and the menu pointer get per-edge lines. A player's
+     * pad presses and keyboard keys are counted in the exit summary, never printed one by one. */
+    assert(edge_per_edge(EDGE_MOUSE) && edge_per_edge(EDGE_WHEEL) && edge_per_edge(EDGE_MENU));
+    assert(!edge_per_edge(EDGE_PAD) && !edge_per_edge(EDGE_KEY) && !edge_per_edge(EDGE_INJECT));
+
+    /* L2/R2: a trigger resting around the old fixed 30 threshold does not repeat. */
+    bool trigger=false;
+    assert(!exmbo_trigger_button(39,&trigger));
+    assert(exmbo_trigger_button(40,&trigger));
+    assert(exmbo_trigger_button(30,&trigger));   /* hysteresis: still pressed */
+    assert(exmbo_trigger_button(21,&trigger));
+    assert(!exmbo_trigger_button(20,&trigger));
+    assert(!exmbo_trigger_button(39,&trigger));  /* below press again */
+
+    /* The pointer's wheel and hover decisions. */
+    assert(!exmbo_wheel_adjusts(true,-1,2));       /* the notch that enters the row */
+    assert(exmbo_wheel_adjusts(true,2,2));         /* already resting on the slider */
+    assert(!exmbo_wheel_adjusts(false,2,2));       /* a list is not a slider */
+    assert(exmbo_hover_item(true,3)==-1);          /* hover only focuses a list */
+    assert(exmbo_hover_item(false,3)==3);
+    assert(!exmbo_menu_pointer_activates(false,true)); /* a wheel alone does not wake it */
+    assert(exmbo_menu_pointer_activates(true,false));
+    assert(exmbo_menu_pointer_activates(true,true));
+
+    /* One physical pad reported twice: the Flydigi names, a path, and a harmless pair. */
+    assert(exmbo_same_pad("Flydigi Vader 5 Pro","/dev/hidraw17","Flydigi Vader 5 Pro",
+                          "Flydigi_Vader_5_Pro","/dev/input/event24","Generic X-Box pad"));
+    assert(exmbo_same_pad("","/dev/input/event24","Generic X-Box pad",
+                          "","/dev/input/event24","Generic X-Box pad"));
+    assert(!exmbo_same_pad("pad A","/dev/input/event1","Controller A",
+                           "pad B","/dev/input/event2","Controller B"));
+    assert(!exmbo_same_pad("","/dev/input/event1","Pad",
+                           "","/dev/input/event2","Pad")); /* too short to guess */
 
     puts("PASS: pad and key maps");
 }

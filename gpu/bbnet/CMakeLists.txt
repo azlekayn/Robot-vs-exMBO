@@ -199,3 +199,9 @@ endif()
 # --exclude-libs, so the built .so/.dll carries the version string the package smoke test checks.
 target_sources(exmbonet PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/net_deps_build_info.cpp")
 target_link_options(exmbonet PRIVATE "-Wl,--undefined=sanctuary_net_deps_openssl_version")
+
+
+# Test-only network hooks: a release build compiles the environment-driven pair block out.
+if (TARGET exmbonet AND EXMBO_TEST_NET)
+    target_compile_definitions(exmbonet PRIVATE EXMBO_TEST_NET)
+endif()

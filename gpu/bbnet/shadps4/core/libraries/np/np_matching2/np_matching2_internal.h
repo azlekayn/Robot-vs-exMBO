@@ -3,18 +3,23 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "common/types.h"
 #include "core/libraries/kernel/threads.h"
+#include "core/libraries/network/p2p_handshake_policy.h"
+#include "core/libraries/network/p2p_relay_policy.h"
 #include "core/libraries/np/np_matching2/np_matching2.h"
 #include "core/libraries/np/np_types.h"
 
@@ -30,6 +35,53 @@ class SearchRoomReply;
 
 namespace Libraries::Np::NpMatching2 {
 
+/* PeerInfo::status values shared by the handshake worker and the HLE paths. */
+inline constexpr s32 kMatching2ConnInactive = 0;
+inline constexpr s32 kMatching2ConnPending = 1;
+inline constexpr s32 kMatching2ConnActive = 2;
+
+// Link reports (0x23) and relay assignments (0x24) share the matching2 UDP channel and magic.
+// Kept here (not in the signaling TU) so the pass/handler derivation can be unit-tested without
+// linking the emulator. The values live with the shared wire classifier so the P2P internal
+// channel and the NpSignaling receive thread route them consistently.
+inline constexpr u8 kLinkReportType = P2PRelayPolicy::kMatching2LinkReportType;
+inline constexpr u8 kRelayAssignType = P2PRelayPolicy::kMatching2RelayAssignType;
+
+#pragma pack(push, 1)
+struct LinkReportHeader {
+    u8 magic[4] = {'S', 'H', 'A', 'D'};
+    u8 type = kLinkReportType;
+    u8 version = 1;
+    u16 from_member_id = 0;
+    u64 room_id = 0;
+    u16 generation = 0;
+    u16 count = 0;
+};
+struct LinkReportEntry {
+    u16 member_id = 0;
+    u8 active = 0;
+    u8 reserved = 0;
+    u32 rtt_ms = 0;
+};
+struct RelayAssignPacket {
+    u8 magic[4] = {'S', 'H', 'A', 'D'};
+    u8 type = kRelayAssignType;
+    u8 version = 1;
+    // The destination that made the choice; it must be the UDP source when the relay receives
+    // the assignment, and the relay must be the UDP source when the sender receives it.
+    u16 assigner = 0;
+    u16 src_member = 0;
+    u16 dst_member = 0;
+    u16 relay_member = 0;
+    u64 room_id = 0;
+    u16 ttl_seconds = 0;
+    u16 reserved = 0;
+};
+#pragma pack(pop)
+static_assert(sizeof(LinkReportHeader) == 20);
+static_assert(sizeof(LinkReportEntry) == 8);
+static_assert(sizeof(RelayAssignPacket) == 26);
+
 struct PeerInfo {
     u32 addr = 0;
     u16 port = 0;
@@ -38,15 +90,52 @@ struct PeerInfo {
     s32 status = 0;
     Libraries::Np::OrbisNpOnlineId online_id{};
     bool handshake_started = false;
+    // True only after a *started* handshake was given its full budget and expired. A fresh peer
+    // (status Inactive by default, never attempted) and a pair whose handshake never starts are
+    // false, so the relay never pre-empts a direct attempt that has not had its chance. Cleared
+    // when StartMatching2PeerHandshake enters Pending.
+    bool handshake_expired = false;
     bool sent_check = false;
     bool sent_established = false;
     // The first Offer/Accept already tried to learn this peer's observed endpoint.
     bool endpoint_learned = false;
     u64 nonce = 0;
     u32 ping_us = 0;
-    std::chrono::steady_clock::time_point last_send{};
     std::chrono::steady_clock::time_point last_check_send{};
+    // Pacing for the handshake worker, in milliseconds from a monotonic epoch (0 = unset).
+    // `handshake_started_ms` is fixed when the peer enters pending and is never refreshed by a
+    // retry, so a pair that never completes expires after P2PHandshakePolicy::kTimeoutMs instead
+    // of parking the game in "synchronizing" forever.
+    std::int64_t handshake_started_ms = 0;
+    // The last Offer/Check attempt, successful or not: paces retries even when the endpoint
+    // cannot be resolved and nothing was actually sent.
+    std::int64_t last_attempt_ms = 0;
+    // The last blocking RequestSignalingInfos request for this member.
+    std::int64_t last_resolve_ms = 0;
+    // Throttles the "unresolved endpoint" warning; the playtest of 2026-12-06 had 6 339 copies of
+    // one line hide everything else.
+    std::int64_t last_unresolved_log_ms = 0;
+    u32 unresolved_suppressed = 0;
+    // The standard-P2P-port candidate was already tried (and logged) for this member.
+    bool standard_port_tried = false;
 };
+
+/* Marks a peer as attempting the direct handshake.
+ *
+ * `new_attempt` is true when the caller is starting a fresh budget: the first attempt, or traffic
+ * from a peer this side had already given up on. A Check that merely keeps an in-progress
+ * handshake alive passes false and keeps the old clock, so a half-open pair cannot retry forever.
+ * Either way the peer is no longer "expired" — a new attempt must wait its own 3 s relay grace
+ * instead of letting the flag from the previous attempt start the relay immediately. Shared by
+ * StartMatching2PeerHandshake and HandleMatching2HandshakePacket. */
+inline void BeginMatching2PeerAttempt(PeerInfo& peer, std::int64_t now_ms, bool new_attempt) {
+    peer.handshake_started = true;
+    peer.handshake_expired = false;
+    if (new_attempt) {
+        peer.handshake_started_ms = now_ms;
+        peer.unresolved_suppressed = 0;
+    }
+}
 
 struct MemberBinCache {
     OrbisNpMatching2AttributeId id = 0;
@@ -67,6 +156,32 @@ struct MemberCache {
     u32 addr = 0;
     u16 port = 0;
     std::map<OrbisNpMatching2AttributeId, MemberBinCache> bins;
+};
+
+// A member's view of the room's direct links, exchanged so a destination can pick a relay for a
+// member it cannot reach. Bound to the room it was received in; reports expire after 10 s.
+struct PeerLinkReport {
+    u64 room_id = 0;
+    u16 generation = 0;
+    std::int64_t received_ms = 0;
+    std::map<u16, bool> active;
+    std::map<u16, u32> rtt_ms;
+};
+
+// Outbound: send traffic for dst_member through relay_member (installed by the destination's
+// assignment, delivered through the relay).
+struct RelayRule {
+    u16 dst_member = 0;
+    u16 relay_member = 0;
+    std::int64_t expires_ms = 0;
+};
+
+// Inbound/forward permission for one pair and one relay, refreshed by the destination.
+struct RelayGrant {
+    u16 src_member = 0;
+    u16 dst_member = 0;
+    u16 relay_member = 0;
+    std::int64_t expires_ms = 0;
 };
 
 struct RoomCache {
@@ -233,6 +348,15 @@ inline void* FillEmptyWorldInfoListPayload(CallbackPayload& p) {
 }
 
 struct ContextObject {
+    /* Guards peers and room_cache (and the room_id/my_member_id they are keyed by). The matching2
+     * handshake worker iterates peers while reply handling, member events and leave/teardown insert
+     * and erase; without this lock the worker's iterator followed a freed tree node and crashed in
+     * std::__tree_is_left_child at exmbonet.dll+0x169507 (rc9 online sessions). Recursive because
+     * worker helpers called from the scan take it again. Lock order: ContextManager::m_mutex may be
+     * held before this one (Reset/Create/Destroy), never the reverse; do not hold it across a
+     * blocking network request. */
+    mutable std::recursive_mutex mutex;
+
     OrbisNpMatching2ContextId ctx_id = 0;
     bool started = false;
     bool stop_pending = false;
@@ -255,6 +379,18 @@ struct ContextObject {
     OrbisNpMatching2Flags flag_attr = 0;
 
     std::map<OrbisNpMatching2RoomMemberId, PeerInfo> peers;
+
+    // Relay state. All of it is room-scoped and mutated only under this context's mutex; the
+    // worker copies what it needs and calls the transport after the lock is dropped.
+    std::map<u16, PeerLinkReport> link_reports;
+    std::map<u16, RelayRule> relay_rules;   // outbound, keyed by destination member
+    std::map<u32, RelayGrant> relay_grants; // inbound/forward, keyed (src<<16)|dst
+    std::map<u16, P2PRelayPolicy::RateWindow> relay_assign_rates;
+    std::map<u16, P2PRelayPolicy::RateWindow> relay_link_rates;
+    u64 relay_room_id = 0;
+    // Bumped whenever the room or the member snapshot changes; a pass captures it and the
+    // transport refuses an older snapshot that raced a leave/re-join.
+    u64 relay_roster_hash = 0;
 
     std::map<OrbisNpMatching2RoomId, RoomCache> room_cache;
 
@@ -280,6 +416,7 @@ struct ContextObject {
     void* signaling_callback_arg = nullptr;
 
     void Reset() {
+        std::lock_guard<std::recursive_mutex> lock(mutex);
         ctx_id = 0;
         started = false;
         stop_pending = false;
@@ -299,6 +436,15 @@ struct ContextObject {
         flag_attr = 0;
         peers.clear();
         room_cache.clear();
+        // A destroyed session must authorise nothing: drop all relay state and advance the
+        // generation so a snapshot built before the teardown cannot be installed afterwards.
+        link_reports.clear();
+        relay_rules.clear();
+        relay_grants.clear();
+        relay_assign_rates.clear();
+        relay_link_rates.clear();
+        relay_room_id = 0;
+        relay_roster_hash = 0;
         request_payload.Reset();
         request_payload_override = nullptr;
         room_event_payload.Reset();
@@ -320,6 +466,435 @@ struct ContextObject {
         signaling_callback_arg = nullptr;
     }
 };
+
+/* Peer states the matching2 handshake worker acts on, copied out under ContextObject::mutex. */
+struct Matching2DuePeer {
+    OrbisNpMatching2RoomMemberId member_id = 0;
+    PeerInfo peer;
+    bool timed_out = false;
+};
+
+struct Matching2PeerScan {
+    OrbisNpMatching2RoomId room_id = 0;
+    std::vector<Matching2DuePeer> due;
+};
+
+/* The handshake worker's peer pass: reads ctx.room_id and room_cache, walks peers and marks
+ * timed-out peers inactive, all under the context lock, and returns the work to do after the lock
+ * is dropped (sends and events must not run under it). Kept here so the unresolved-endpoint /
+ * teardown race has a direct regression test. */
+inline Matching2PeerScan ScanMatching2Peers(ContextObject& ctx, std::int64_t now_ms) {
+    Matching2PeerScan scan;
+    std::lock_guard<std::recursive_mutex> lock(ctx.mutex);
+    scan.room_id = ctx.room_id;
+    if (scan.room_id == 0 || ctx.room_cache.find(scan.room_id) == ctx.room_cache.end()) {
+        return scan;
+    }
+    // The expiry budget is anchored on entering pending (P2PHandshakePolicy::kTimeoutMs), not on
+    // the last send: an attempt that "succeeds" locally while nothing comes back used to refresh
+    // the old clock, so a dead pair never expired and the game sat in "synchronizing" for as long
+    // as the room existed. Marking the timeout here keeps the write under the context lock; the
+    // DEAD event and the sends happen after it is dropped.
+    for (auto& [member_id, peer] : ctx.peers) {
+        if (peer.status != kMatching2ConnPending || !peer.handshake_started) {
+            continue;
+        }
+        const auto action = P2PHandshakePolicy::Decide(
+            P2PHandshakePolicy::PeerState::kPending, peer.handshake_started, now_ms,
+            peer.handshake_started_ms, peer.last_attempt_ms);
+        if (action == P2PHandshakePolicy::Action::kExpire) {
+            peer.status = kMatching2ConnInactive;
+            peer.handshake_started = false;
+            peer.handshake_expired = true;
+            peer.handshake_started_ms = 0;
+            // A learned endpoint that never produced a direct link expires with the handshake
+            // budget: fall back to the server's current endpoint rather than dialling a dead
+            // NAT mapping forever (0003 review, stale learned endpoint).
+            peer.endpoint_learned = false;
+            if (const auto member_it = ctx.room_cache[scan.room_id].members.find(member_id);
+                member_it != ctx.room_cache[scan.room_id].members.end() &&
+                member_it->second.addr != 0 && member_it->second.port != 0) {
+                peer.addr = member_it->second.addr;
+                peer.port = member_it->second.port;
+            }
+            scan.due.push_back({member_id, peer, true});
+            continue;
+        }
+        if (action == P2PHandshakePolicy::Action::kRetry) {
+            scan.due.push_back({member_id, peer, false});
+        }
+    }
+    return scan;
+}
+
+/* One assignment packet (and its destination) queued by the relay pass. The pass sends these
+ * after dropping the context lock; keeping the bytes typed here lets the derivation be tested
+ * without the emulator's net code. */
+struct RelayPassSend {
+    u32 addr = 0;
+    u16 port = 0;
+    std::vector<u8> bytes;
+};
+
+struct RelayPassSelected {
+    u64 room_id = 0;
+    u16 dst = 0;
+    u16 relay = 0;
+};
+
+/* Everything the relay pass derives from the room/peer/link-report maps. Filling it also applies
+ * the pass-owned state transitions (TTL prune, inbound-grant retirement/refresh, relay selection,
+ * outbound-rule erase). `bump_epoch` is reported rather than applied so this header stays free of
+ * the transport (and can be linked into the lightweight tests). */
+struct RelaySnapshot {
+    std::vector<P2PRelayPolicy::MemberEntry> members;
+    std::vector<P2PRelayPolicy::RuleEntry> rules;
+    std::vector<P2PRelayPolicy::GrantEntry> grants;
+    std::vector<RelayPassSend> sends;
+    std::vector<RelayPassSelected> selected;
+    std::vector<std::pair<u64, u16>> released;
+    bool configure = false;
+    bool clear_transport = false;
+    bool bump_epoch = false;
+    u16 self_member = 0;
+    u64 room_id = 0;
+};
+
+/* The relay pass derivation. Takes ContextObject::mutex itself (like ScanMatching2Peers); the
+ * caller sends `sends`, bumps the epoch when asked, and configures/clears the transport after it
+ * returns. Kept next to ScanMatching2Peers so the glue between the tested policy and the tested
+ * transport core has a direct regression test. */
+inline RelaySnapshot BuildRelaySnapshot(ContextObject& ctx, std::int64_t now_ms,
+                                        bool relay_enabled) {
+    RelaySnapshot snap;
+    std::lock_guard<std::recursive_mutex> lock(ctx.mutex);
+    bool room_valid = ctx.room_id != 0;
+    const RoomCache* room = nullptr;
+    if (room_valid) {
+        const auto room_it = ctx.room_cache.find(ctx.room_id);
+        room_valid = room_it != ctx.room_cache.end();
+        if (room_valid) {
+            room = &room_it->second;
+        }
+    }
+    if (!room_valid) {
+        if (!ctx.relay_rules.empty() || !ctx.relay_grants.empty() ||
+            !ctx.link_reports.empty()) {
+            ctx.relay_rules.clear();
+            ctx.relay_grants.clear();
+            ctx.link_reports.clear();
+            ctx.relay_assign_rates.clear();
+            ctx.relay_link_rates.clear();
+            ctx.relay_room_id = 0;
+            ctx.relay_roster_hash = 0;
+            snap.clear_transport = true;
+        }
+        return snap;
+    }
+    if (ctx.relay_room_id != ctx.room_id) {
+        // A different room: reports are keyed by member id only, so nothing from the old room
+        // may be reused.
+        ctx.link_reports.clear();
+        ctx.relay_rules.clear();
+        ctx.relay_grants.clear();
+        ctx.relay_assign_rates.clear();
+        ctx.relay_link_rates.clear();
+        ctx.relay_room_id = ctx.room_id;
+        ctx.relay_roster_hash = 0;
+    }
+
+    const bool can_relay = ctx.my_member_id != 0;
+    for (auto it = ctx.relay_rules.begin(); it != ctx.relay_rules.end();) {
+        it = it->second.expires_ms <= now_ms ? ctx.relay_rules.erase(it) : std::next(it);
+    }
+    for (auto it = ctx.relay_grants.begin(); it != ctx.relay_grants.end();) {
+        it = it->second.expires_ms <= now_ms ? ctx.relay_grants.erase(it) : std::next(it);
+    }
+    for (auto it = ctx.link_reports.begin(); it != ctx.link_reports.end();) {
+        it = (it->second.room_id != ctx.room_id || now_ms - it->second.received_ms > 10'000)
+                 ? ctx.link_reports.erase(it)
+                 : std::next(it);
+    }
+
+    if (!relay_enabled || !can_relay) {
+        if (!ctx.relay_rules.empty() || !ctx.relay_grants.empty()) {
+            ctx.relay_rules.clear();
+            ctx.relay_grants.clear();
+            ctx.link_reports.clear();
+            ctx.relay_assign_rates.clear();
+            ctx.relay_link_rates.clear();
+            snap.clear_transport = true;
+        }
+        return snap;
+    }
+
+    // Link report for every established peer.
+    LinkReportHeader report{};
+    report.from_member_id = static_cast<u16>(ctx.my_member_id);
+    report.room_id = ctx.room_id;
+    report.generation = static_cast<u16>(now_ms / 1000);
+    std::array<LinkReportEntry, P2PRelayPolicy::kMaxLinkEntries> entries{};
+    u16 entry_count = 0;
+    for (const auto& [id, peer] : ctx.peers) {
+        if (id == 0 || id == ctx.my_member_id ||
+            entry_count >= P2PRelayPolicy::kMaxLinkEntries) {
+            continue;
+        }
+        LinkReportEntry& entry = entries[entry_count++];
+        entry.member_id = static_cast<u16>(id);
+        entry.active = peer.status == kMatching2ConnActive ? 1 : 0;
+        entry.rtt_ms = peer.ping_us / 1000;
+    }
+    report.count = entry_count;
+    std::vector<u8> report_bytes(sizeof(report) + entry_count * sizeof(LinkReportEntry));
+    std::memcpy(report_bytes.data(), &report, sizeof(report));
+    if (entry_count != 0) {
+        std::memcpy(report_bytes.data() + sizeof(report), entries.data(),
+                    entry_count * sizeof(LinkReportEntry));
+    }
+    for (auto& [id, peer] : ctx.peers) {
+        if (id == 0 || id == ctx.my_member_id || peer.status != kMatching2ConnActive ||
+            peer.addr == 0 || peer.port == 0) {
+            continue;
+        }
+        snap.sends.push_back(RelayPassSend{peer.addr, peer.port, report_bytes});
+    }
+
+    // Roster for the transport and selection input.
+    for (const auto& [id, member] : room->members) {
+        if (id == 0 || snap.members.size() >= 32) {
+            continue;
+        }
+        u32 addr = member.addr;
+        u16 port = member.port;
+        bool active = id == ctx.my_member_id;
+        if (const auto peer_it = ctx.peers.find(id); peer_it != ctx.peers.end()) {
+            if (peer_it->second.addr != 0 && peer_it->second.port != 0) {
+                addr = peer_it->second.addr;
+                port = peer_it->second.port;
+            }
+            active = active || peer_it->second.status == kMatching2ConnActive;
+        }
+        snap.members.push_back(
+            P2PRelayPolicy::MemberEntry{static_cast<u16>(id), addr, port, active});
+    }
+    // Any membership/endpoint/link change invalidates snapshots in flight.
+    u64 roster_hash = 1469598103934665603ull;
+    for (const auto& member : snap.members) {
+        roster_hash = (roster_hash ^ (member.id * 0x9E3779B97F4A7C15ull)) * 1099511628211ull;
+        roster_hash = (roster_hash ^ member.addr_nbo) * 1099511628211ull;
+        roster_hash = (roster_hash ^ member.port_nbo) * 1099511628211ull;
+        roster_hash = (roster_hash ^ (member.active ? 1u : 0u)) * 1099511628211ull;
+    }
+    if (roster_hash != ctx.relay_roster_hash) {
+        ctx.relay_roster_hash = roster_hash;
+        snap.bump_epoch = true;
+    }
+
+    // Rebuild this client's inbound grants (dst == self); forward grants (dst != self) are the
+    // relay role and stay until they expire.
+    std::map<u16, u16> previous_inbound;
+    for (auto it = ctx.relay_grants.begin(); it != ctx.relay_grants.end();) {
+        if (it->second.dst_member != ctx.my_member_id) {
+            ++it;
+            continue;
+        }
+        const auto src_peer = ctx.peers.find(it->second.src_member);
+        const bool src_active =
+            src_peer != ctx.peers.end() && src_peer->second.status == kMatching2ConnActive;
+        previous_inbound[it->second.src_member] = it->second.relay_member;
+        if (!src_active) {
+            it = ctx.relay_grants.erase(it);
+            continue;
+        }
+        // The destination sees the link up. Asymmetric case (destination active, source not
+        // yet): the source may still be relaying, so keep the grant alive. Only once the
+        // source's own report says it also has the link is the grant retired, after a short
+        // grace for frames still in flight.
+        bool src_sees_self_active = false;
+        const auto report_it = ctx.link_reports.find(it->second.src_member);
+        if (report_it != ctx.link_reports.end() && report_it->second.room_id == ctx.room_id) {
+            const auto link_it =
+                report_it->second.active.find(static_cast<u16>(ctx.my_member_id));
+            src_sees_self_active =
+                link_it != report_it->second.active.end() && link_it->second;
+        }
+        if (src_sees_self_active) {
+            it->second.expires_ms = std::min(it->second.expires_ms, now_ms + 1000);
+        } else {
+            it->second.expires_ms = now_ms + P2PRelayPolicy::kGrantTtlMs;
+        }
+        ++it;
+    }
+
+    constexpr std::int64_t kRelayGraceMs = 3000;
+    for (const auto& [id, peer] : ctx.peers) {
+        if (id == 0 || id == ctx.my_member_id || peer.status == kMatching2ConnActive) {
+            continue;
+        }
+        // Relay only after the direct handshake is known dead or has been pending for the whole
+        // grace. A fresh peer (never attempted) is not expired, so it is not relayed yet.
+        if (!P2PRelayPolicy::PastRelayGrace(
+                peer.handshake_expired, peer.status == kMatching2ConnPending,
+                peer.handshake_started, peer.handshake_started_ms, now_ms, kRelayGraceMs)) {
+            continue;
+        }
+        u32 dst_addr = peer.addr;
+        u16 dst_port = peer.port;
+        if (dst_addr == 0 || dst_port == 0) {
+            const auto member_it = room->members.find(id);
+            if (member_it == room->members.end()) {
+                continue;
+            }
+            dst_addr = member_it->second.addr;
+            dst_port = member_it->second.port;
+        }
+        if (dst_addr == 0 || dst_port == 0) {
+            continue;
+        }
+        std::array<P2PRelayPolicy::Candidate, 16> candidates{};
+        size_t candidate_count = 0;
+        for (const auto& [candidate_id, candidate] : ctx.peers) {
+            if (candidate_id == id || candidate_id == ctx.my_member_id ||
+                candidate.status != kMatching2ConnActive || candidate.addr == 0 ||
+                candidate.port == 0 || candidate_count >= candidates.size()) {
+                continue;
+            }
+            const auto report_it = ctx.link_reports.find(candidate_id);
+            if (report_it == ctx.link_reports.end() ||
+                report_it->second.room_id != ctx.room_id) {
+                continue;
+            }
+            const auto link_it = report_it->second.active.find(id);
+            if (link_it == report_it->second.active.end() || !link_it->second) {
+                continue;
+            }
+            const auto rtt_it = report_it->second.rtt_ms.find(id);
+            candidates[candidate_count++] = P2PRelayPolicy::Candidate{
+                static_cast<u16>(candidate_id), true, candidate.ping_us / 1000, true,
+                rtt_it != report_it->second.rtt_ms.end() ? rtt_it->second : 0};
+        }
+        const u16 relay = P2PRelayPolicy::ChooseRelay(candidates.data(), candidate_count);
+        if (relay == 0) {
+            continue;
+        }
+        const u32 key =
+            (static_cast<u32>(id) << 16) | static_cast<u32>(ctx.my_member_id);
+        ctx.relay_grants[key] =
+            RelayGrant{static_cast<u16>(id), static_cast<u16>(ctx.my_member_id), relay,
+                       now_ms + P2PRelayPolicy::kGrantTtlMs};
+        const auto previous = previous_inbound.find(static_cast<u16>(id));
+        if (previous == previous_inbound.end() || previous->second != relay) {
+            snap.selected.push_back(
+                RelayPassSelected{ctx.room_id, static_cast<u16>(id), relay});
+        }
+        // Assignment to the relay; it forwards to the source.
+        const auto relay_peer = ctx.peers.find(relay);
+        if (relay_peer == ctx.peers.end() || relay_peer->second.addr == 0 ||
+            relay_peer->second.port == 0) {
+            continue;
+        }
+        RelayAssignPacket assign{};
+        assign.assigner = static_cast<u16>(ctx.my_member_id);
+        assign.src_member = static_cast<u16>(id);
+        assign.dst_member = static_cast<u16>(ctx.my_member_id);
+        assign.relay_member = relay;
+        assign.room_id = ctx.room_id;
+        assign.ttl_seconds = 30;
+        std::vector<u8> bytes(sizeof(assign));
+        std::memcpy(bytes.data(), &assign, sizeof(assign));
+        // The destination's grant for the relay.
+        snap.sends.push_back(
+            RelayPassSend{relay_peer->second.addr, relay_peer->second.port, bytes});
+        // The same assignment, addressed to the room host, which forwards it to the source.
+        const u16 host_member = static_cast<u16>(room->signaling_main_member);
+        if (host_member != 0 && host_member != ctx.my_member_id && host_member != relay) {
+            const auto host_peer = ctx.peers.find(host_member);
+            if (host_peer != ctx.peers.end() && host_peer->second.addr != 0 &&
+                host_peer->second.port != 0) {
+                snap.sends.push_back(RelayPassSend{host_peer->second.addr,
+                                                   host_peer->second.port, std::move(bytes)});
+            }
+        }
+    }
+    // A rule must disappear as soon as this side has a direct link.
+    for (auto it = ctx.relay_rules.begin(); it != ctx.relay_rules.end();) {
+        const auto dst_peer = ctx.peers.find(it->first);
+        if (dst_peer != ctx.peers.end() &&
+            dst_peer->second.status == kMatching2ConnActive) {
+            it = ctx.relay_rules.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (const auto& [src, relay] : previous_inbound) {
+        (void)relay;
+        if (ctx.relay_grants.count((static_cast<u32>(src) << 16) |
+                                   static_cast<u32>(ctx.my_member_id)) == 0) {
+            snap.released.emplace_back(ctx.room_id, src);
+        }
+    }
+
+    for (const auto& [key, grant] : ctx.relay_grants) {
+        (void)key;
+        snap.grants.push_back(P2PRelayPolicy::GrantEntry{grant.src_member, grant.dst_member,
+                                                         grant.relay_member});
+    }
+    for (const auto& [dst, rule] : ctx.relay_rules) {
+        (void)dst;
+        snap.rules.push_back(
+            P2PRelayPolicy::RuleEntry{rule.dst_member, rule.relay_member});
+    }
+    snap.self_member = static_cast<u16>(ctx.my_member_id);
+    snap.room_id = ctx.room_id;
+    snap.configure = true;
+    return snap;
+}
+
+/* The assignment handler's derivation: the same booleans DecideAssign consumes, built from the
+ * room/peer maps. Kept separate from the handler so a wrong peer lookup is a test failure rather
+ * than a compile-only risk. `rate_ok` is computed by the caller (it owns the rate window). */
+inline P2PRelayPolicy::AssignView BuildRelayAssignView(const ContextObject& ctx,
+                                                       const RoomCache& room,
+                                                       const RelayAssignPacket& packet,
+                                                       u16 from_member,
+                                                       std::int64_t now_ms, bool rate_ok) {
+    P2PRelayPolicy::AssignView view{};
+    const auto peer_it = ctx.peers.find(from_member);
+    view.from_active =
+        peer_it != ctx.peers.end() && peer_it->second.status == kMatching2ConnActive;
+
+    const auto src_it = ctx.peers.find(packet.src_member);
+    const auto dst_it = ctx.peers.find(packet.dst_member);
+    view.src_active = src_it != ctx.peers.end() &&
+                      src_it->second.status == kMatching2ConnActive &&
+                      src_it->second.addr != 0 && src_it->second.port != 0;
+    view.dst_known = dst_it != ctx.peers.end() && dst_it->second.addr != 0 &&
+                     dst_it->second.port != 0;
+    view.self_link_to_dst_active =
+        dst_it != ctx.peers.end() && dst_it->second.status == kMatching2ConnActive;
+    view.past_grace =
+        dst_it == ctx.peers.end() ||
+        P2PRelayPolicy::PastRelayGrace(dst_it->second.handshake_expired,
+                                       dst_it->second.status == kMatching2ConnPending,
+                                       dst_it->second.handshake_started,
+                                       dst_it->second.handshake_started_ms, now_ms, 3000);
+    view.host_has_src_link = view.src_active;
+    const auto relay_it = ctx.peers.find(packet.relay_member);
+    view.self_link_to_relay_active =
+        relay_it != ctx.peers.end() && relay_it->second.status == kMatching2ConnActive &&
+        relay_it->second.addr != 0 && relay_it->second.port != 0;
+
+    view.self_member = static_cast<u16>(ctx.my_member_id);
+    view.host_member = static_cast<u16>(room.signaling_main_member);
+    view.from_member = from_member;
+    view.src_member = packet.src_member;
+    view.dst_member = packet.dst_member;
+    view.relay_member = packet.relay_member;
+    view.assigner = packet.assigner;
+    view.rate_ok = rate_ok;
+    return view;
+}
 
 struct RequestCallbackInfo {
     OrbisNpMatching2RequestCallback callback = nullptr;

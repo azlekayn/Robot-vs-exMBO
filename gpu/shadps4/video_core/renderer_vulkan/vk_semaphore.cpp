@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <limits>
+#include "video_core/renderer_vulkan/vk_device_lost.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
 
@@ -62,7 +63,16 @@ void Semaphore::Wait(u64 tick) {
         .pValues = &tick,
     };
 
-    while (instance.GetDevice().waitSemaphores(&wait_info, WAIT_TIMEOUT) != vk::Result::eSuccess) {
+    while (true) {
+        const vk::Result result = instance.GetDevice().waitSemaphores(&wait_info, WAIT_TIMEOUT);
+        if (result == vk::Result::eSuccess) {
+            break;
+        }
+        // sanctuary: eErrorDeviceLost used to spin here forever (a lost device never signals);
+        // report the reset and stop with a code of its own (vk_device_lost.h).
+        if (result == vk::Result::eErrorDeviceLost) {
+            ReportDeviceLost(instance, "vkWaitSemaphores");
+        }
     }
     Refresh();
 }

@@ -7,6 +7,7 @@
 #include <inttypes.h>
 #include "runtime.h"
 #include "cpu_check.h"
+#include "crash_handler.h"
 #include "env_compat.h"
 #include "isa_rewrite.h"
 #include "gpu/exmbogpu.h"
@@ -212,6 +213,7 @@ static void dump_threads(void) {
 }
 static DWORD WINAPI watchdog_thread(LPVOID unused) {
     (void)unused;
+    exmbo_crash_thread_guard();
     Sleep(watchdog_seconds*1000u);
     fputs("STOP: watchdog timeout; thread stacks:\n",stderr);
     dump_threads();
@@ -221,6 +223,7 @@ static DWORD WINAPI watchdog_thread(LPVOID unused) {
  * log once, for the bug report; the game goes on. Knack opens the pad early, so the reads count. */
 static DWORD WINAPI start_watch_thread(LPVOID unused) {
     (void)unused;
+    exmbo_crash_thread_guard();
     Sleep(90000);
     if (runtime_pad_opened) return 0;
     fputs("Start: the game has not read the pad after 90 s (black screen?); thread stacks for the bug report:\n",stderr);
@@ -240,6 +243,7 @@ static void profile_fault_site(uintptr_t rip) {
 }
 static DWORD WINAPI profiler_thread(LPVOID unused) {
     (void)unused;
+    exmbo_crash_thread_guard();
     enum { SLOTS=8192, TOP=15 };
     static struct { uintptr_t key; uint32_t count; } table[SLOTS];
     const DWORD pid=GetCurrentProcessId(), self=GetCurrentThreadId();
@@ -301,12 +305,18 @@ static void report_exit_caller(void) {
 }
 static int fatal_reported;
 static LONG fatal_exception(EXCEPTION_POINTERS *info) {
-    if (__atomic_exchange_n(&fatal_reported,1,__ATOMIC_ACQ_REL)) { Sleep(INFINITE); }
+    if (__atomic_exchange_n(&fatal_reported,1,__ATOMIC_ACQ_REL)) {
+        /* A second fault while the first report is being written: do not wait forever. */
+        TerminateProcess(GetCurrentProcess(),3);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     const EXCEPTION_RECORD *record=info->ExceptionRecord;
     const CONTEXT *c=info->ContextRecord;
     char where[MAX_PATH+64];
     describe_address(where,sizeof(where),(uintptr_t)c->Rip);
-    if (record->ExceptionCode==EXCEPTION_ACCESS_VIOLATION && record->NumberParameters>=2)
+    if (record->ExceptionCode==EXCEPTION_STACK_OVERFLOW)
+        fprintf(stderr,"Crash: stack overflow at %s (thread %lu)\n",where,GetCurrentThreadId());
+    else if (record->ExceptionCode==EXCEPTION_ACCESS_VIOLATION && record->NumberParameters>=2)
         fprintf(stderr,"Fault: %s access to %p at %s (thread %lu)\n",
                 record->ExceptionInformation[0]==1 ? "write" : record->ExceptionInformation[0]==8 ? "execute" : "read",
                 (void *)record->ExceptionInformation[1],where,GetCurrentThreadId());
@@ -327,7 +337,11 @@ static LONG fatal_exception(EXCEPTION_POINTERS *info) {
     }
     if (isa_table) isa_rewrite_report(isa_table,stderr);
     fflush(NULL);
-    TerminateProcess(GetCurrentProcess(),3);
+    /* A stack overflow is reported with its NTSTATUS value, so run.py can map it and the crash
+     * dialog shows 0xC00000FD rather than a bare 3. Other handled faults keep exit 3 (the
+     * Fault:/Crash: line names the type). */
+    TerminateProcess(GetCurrentProcess(),
+                     record->ExceptionCode==EXCEPTION_STACK_OVERFLOW ? 0xC00000FDu : 3u);
     return EXCEPTION_CONTINUE_SEARCH;
 }
 /* CONTEXT <-> IsaRegs (gpr in x86 numbering). */
@@ -767,6 +781,11 @@ static int cpu_supported(char *missing, size_t size) {
 
 int main(int argc, char **argv) {
     exmbo_env_compat();
+    /* Crash exits that are not faults: std::terminate, abort and (Windows) stack overflow. The
+     * reports go to stderr; the launcher copies last_run.log to last_crash.log after a failure. */
+    exmbo_crash_install();
+    exmbo_install_terminate_handler();
+    exmbo_crash_thread_guard();
 #ifndef _WIN32
     /* EXMBO_DEBUGGABLE=1 (development): any process of this user may read this one's memory
      * (tools that inspect the game's data while it runs). */
@@ -891,7 +910,13 @@ int main(int argc, char **argv) {
     CloseHandle(CreateThread(NULL,0,start_watch_thread,NULL,0,NULL));
 #else
     page_size = (size_t)sysconf(_SC_PAGESIZE);
-    struct sigaction sa = {0}; sa.sa_sigaction = fault; sa.sa_flags = SA_SIGINFO;
+    /* A SIGSEGV on an exhausted stack still needs a stack to report from. */
+    static char fault_stack[64 * 1024] __attribute__((aligned(16)));
+    stack_t alternate = {0};
+    alternate.ss_sp = fault_stack;
+    alternate.ss_size = sizeof(fault_stack);
+    sigaltstack(&alternate, NULL);
+    struct sigaction sa = {0}; sa.sa_sigaction = fault; sa.sa_flags = SA_SIGINFO|SA_ONSTACK;
     sigemptyset(&sa.sa_mask);
     sigaction(SIGSEGV, &sa, NULL); sigaction(SIGILL, &sa, NULL); sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGTRAP, &sa, NULL); /* int3 ISA sites */

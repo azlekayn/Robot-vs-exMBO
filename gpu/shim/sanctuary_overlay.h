@@ -63,8 +63,10 @@ void SetTextEntry(bool active, const std::string& prompt, const std::string& tex
 /// The game's save list: shown until the player chooses (arrows/D-pad, Enter/Cross) or
 /// cancels (Esc/Circle). `pictures`: one per item (empty = none), drawn beside its text.
 /// PollChoice: -1 while open, -2 cancelled, else the chosen index.
+/// wait_release: the input that opened the list (Circle/B or Esc/Backspace) is still held;
+/// swallow its queued press until that source is released.
 void BeginChoice(const std::string& title, const std::vector<std::string>& items,
-                 std::vector<SanctuaryPng::Image> pictures, int focus);
+                 std::vector<SanctuaryPng::Image> pictures, int focus, bool wait_release = false);
 int PollChoice();
 /// Only this gamepad (SDL joystick id) and the keyboard answer the open list, and the game's
 /// input is not held for it (0: any input; every BeginChoice starts at 0).

@@ -25,6 +25,122 @@ from typing import Any, Iterable
 
 STALL_MS_DEFAULT = 25.0
 FRAME_EDGES = [4.0, 8.0, 12.0, 16.7, 20.0, 25.0, 33.3, 50.0, 66.7, 100.0]
+# A rematch can pause the match-rate peer samples for a few seconds without the writer's 5 s idle
+# close firing, which used to merge both battles. A silence longer than this splits them.
+BATTLE_GAP_MS_DEFAULT = 3000.0
+
+
+def _battle_activity(record: dict[str, Any]) -> bool:
+    """Whether a record belongs to an open battle (not session/startup chatter)."""
+    if record.get("type") in ("p2p_peer", "frame"):
+        return True
+    return record.get("cat") == "input" and record.get("name") in (
+        "frame", "aggregate", "baseline", "battle_end", "stall")
+
+
+def battle_segments(records: list[dict[str, Any]], t0: int,
+                    gap_ms: float = BATTLE_GAP_MS_DEFAULT) -> list[dict[str, Any]]:
+    """The separate battles in a session, for the JSON result and the text report.
+
+    The writer emits ``event`` records with ``cat=battle``, ``name=start``/``end``. A start
+    while a battle is open (a rematch that never saw an end) closes the previous one at that
+    point. A gap longer than ``gap_ms`` between match-rate records is the fallback boundary for a
+    rematch the writer merged into one battle; the new battle starts at the record after the
+    gap. Records outside any battle (sign-in, menus) are not counted.
+    """
+    battles: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    last_activity: int | None = None
+    gap_ns = int(gap_ms * 1_000_000)
+
+    def rel(ts: int | None) -> float | None:
+        return None if ts is None else (ts - t0) / 1_000_000.0
+
+    def open_battle(ts: int | None) -> dict[str, Any]:
+        return {
+            "start_ts": ts,
+            "end_ts": None,
+            "reason": None,
+            "records": 0,
+            "peers": set(),
+            "p2p_windows": 0,
+            "p2p_tx_pkts": 0,
+            "p2p_rx_pkts": 0,
+            "frame_windows": 0,
+            "input_frames": 0,
+            "input_samples": 0,
+            "stalls": 0,
+            "serial_stalls": 0,
+        }
+
+    def close(reason: str, ts: int | None) -> None:
+        nonlocal current, last_activity
+        if current is None:
+            return
+        end = ts if ts is not None else last_activity
+        current["end_ts"] = end
+        current["reason"] = reason
+        current["peers"] = len(current["peers"])
+        current["start_ms"] = rel(current["start_ts"])
+        current["end_ms"] = rel(end)
+        if current["start_ts"] is not None and end is not None:
+            current["duration_ms"] = (end - current["start_ts"]) / 1_000_000.0
+        else:
+            current["duration_ms"] = None
+        current.pop("start_ts", None)
+        current.pop("end_ts", None)
+        battles.append(current)
+        current = None
+        last_activity = None
+
+    def count(record: dict[str, Any]) -> None:
+        if current is None:
+            return
+        current["records"] += 1
+        kind = record.get("type")
+        if kind == "p2p_peer":
+            current["p2p_windows"] += 1
+            current["peers"].add(str(record.get("peer", "?")))
+            current["p2p_tx_pkts"] += int(record.get("tx_pkts") or 0)
+            current["p2p_rx_pkts"] += int(record.get("rx_pkts") or 0)
+        elif kind == "frame":
+            current["frame_windows"] += 1
+        elif record.get("cat") == "input":
+            name = record.get("name")
+            if name == "frame":
+                current["input_frames"] += 1
+            elif name == "aggregate":
+                current["input_samples"] += int(record.get("samples") or 0)
+                current["stalls"] += int(record.get("stalls") or 0)
+                for player in record.get("players") or []:
+                    if isinstance(player, dict):
+                        current["serial_stalls"] += int(player.get("serial_stalls") or 0)
+
+    for record in records:
+        is_event = record.get("type") == "event" and record.get("cat") == "battle"
+        name = record.get("name")
+        ts = record.get("ts_ns")
+        if ts is not None and not isinstance(ts, int):
+            ts = None
+        if is_event and name == "start":
+            if current is not None:
+                close("next_start", ts)
+            current = open_battle(ts)
+            last_activity = ts
+            continue
+        if is_event and name == "end":
+            close(str(record.get("reason") or "battle_end"), ts)
+            continue
+        if current is None or not _battle_activity(record) or ts is None:
+            continue
+        if last_activity is not None and ts - last_activity > gap_ns:
+            close("gap", last_activity)
+            current = open_battle(ts)
+        last_activity = ts
+        count(record)
+    close("session_end", last_activity)
+    return battles
+
 
 
 def read_records(path: str) -> tuple[list[dict[str, Any]], int]:
@@ -170,6 +286,7 @@ def analyze(path: str, as_json: bool, print_timeline: bool,
         "peers": {},
         "frames": {},
         "input": {},
+        "battles": [],
     }
     if not records:
         return result
@@ -180,6 +297,7 @@ def analyze(path: str, as_json: bool, print_timeline: bool,
     result["session_end"] = session_end
 
     t0 = next((r.get("ts_ns") for r in records if isinstance(r.get("ts_ns"), int)), 0)
+    result["battles"] = battle_segments(records, t0)
 
     def rel_ms(record: dict[str, Any]) -> float | None:
         ts = record.get("ts_ns")
@@ -453,6 +571,17 @@ def analyze(path: str, as_json: bool, print_timeline: bool,
                 f"warning: session_end.lines_written={written} but file has {len(records)} records; "
                 "the file may have been truncated after session_end or the accounting is stale"
             )
+
+    print("\nbattles:")
+    if not result["battles"]:
+        print("  (none; no battle/start event in this trace)")
+    for index, battle in enumerate(result["battles"], 1):
+        print(
+            f"  #{index} {fmt(battle['start_ms'], 1)}..{fmt(battle['end_ms'], 1)} ms "
+            f"({fmt(battle['duration_ms'], 1)} ms) end={battle['reason']} "
+            f"peers={battle['peers']} p2p={battle['p2p_windows']}w "
+            f"input_frames={battle['input_frames']} stalls={battle['stalls']}"
+        )
 
     print("\ntimeline:")
     if not by_key:

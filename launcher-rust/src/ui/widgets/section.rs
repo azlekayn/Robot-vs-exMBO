@@ -65,9 +65,12 @@ pub fn section_fold<'a>(
             background: Some(Background::Color(palette::LINE)),
             ..container::Style::default()
         });
-    column![toggle, rule]
-        .spacing(4)
-        .padding([12, 0])
-        .align_x(if rtl { Right } else { Left })
-        .into()
+    crate::ui::nav::tag_line(
+        &format!("section:{name}"),
+        column![toggle, rule]
+            .spacing(4)
+            .padding([12, 0])
+            .align_x(if rtl { Right } else { Left })
+            .into(),
+    )
 }

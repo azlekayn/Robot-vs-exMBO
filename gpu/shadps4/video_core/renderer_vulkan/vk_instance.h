@@ -30,7 +30,11 @@ public:
     ~Instance();
 
     /// Returns a formatted string for the driver version
-    std::string GetDriverVersionName();
+    [[nodiscard]] std::string GetDriverVersionName() const;
+
+    /// sanctuary: the card, its vendor and driver, the Vulkan version and the video memory in one
+    /// line. Printed at start (A2: always, whatever the log filter) and in the device-lost report.
+    [[nodiscard]] std::string DescribeDevice() const;
 
     /// Gets a compatibility format if the format is not supported.
     [[nodiscard]] vk::Format GetSupportedFormat(vk::Format format,

@@ -445,7 +445,7 @@ echo "Wine: $wine_version ($wine_digest)"
 echo "DLL:  $dll_sha"
 
 # ---- W0: a guest fiber created on one thread runs on another -----------------------------
-if wine_run "$win_bin" fiber-cross-thread-test.exe >"$run/W0.log" 2>&1; then
+if wine_exec "$win_bin" fiber-cross-thread-test.exe >"$run/W0.log" 2>&1; then
     grep -q 'fiber-cross-thread-ok' "$run/W0.log" || { cat "$run/W0.log"; fail "W0 did not report ok"; }
     record W0 PASS "fiber created on one thread runs on another"
 else

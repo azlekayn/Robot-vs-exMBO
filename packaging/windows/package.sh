@@ -143,6 +143,8 @@ cp -r assets/glyphs "$dest/assets/"
 cp -r data "$dest/"
 cp -r scripts patches "$dest/"
 cp run.py LICENSE README.md COMO_JOGAR.md PORT-STATUS.md THIRD-PARTY-NOTICES.txt packaging/windows/README-Windows.txt "$dest/"
+# The release the log header shows (the launcher reads it when it was built without a tag).
+cp version.txt "$dest/"
 # The CA bundle is MPL-2.0; ship the licence text and provenance with the package.
 mkdir -p "$dest/LICENSES"
 cp packaging/windows/licenses/MPL-2.0.txt "$dest/LICENSES/MPL-2.0.txt"

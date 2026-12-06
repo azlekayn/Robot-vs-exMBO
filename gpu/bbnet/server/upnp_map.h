@@ -14,6 +14,10 @@ namespace UpnpMap {
 // is the router lease and `renew_seconds` refreshes it; the production defaults are one hour and
 // thirty minutes. A short lease is used only by the lifetime test. `allow_documentation` is for
 // tests only: a TEST-NET address is accepted as the IGD's external IP.
+//
+// The mapper retries a failed discovery/mapping while hosting: 5 s, 15 s, 60 s, then every
+// 5 minutes, so a router that comes back (or a probe that raced the network) recovers without a
+// server restart. A successful mapping refreshes the public IP and resets the backoff.
 void Start(int tcp_port, int udp_port, int p2p_port, unsigned lease_seconds = 3600,
            unsigned renew_seconds = 1800, bool allow_documentation = false);
 
@@ -25,9 +29,25 @@ void Stop();
 // status thread.
 const char* StateName();
 
+// Seconds until the next retry after a failed attempt (0 while mapping, renewing or stopped).
+unsigned RetryInSeconds();
+
 // The IGD's external IPv4 as reported by GetExternalIPAddress on the same IGD handle the mapper
 // uses, or an empty string when it is not known yet. Safe from the game/HTTP threads.
 std::string ExternalIp();
+
+// The class of the IGD's external address (or of an IPv4 literal): "public", "private", "cgnat"
+// or "unknown". Used by /status so the launcher can tell a router problem from carrier-grade NAT.
+const char* AddressClass(const std::string& text);
+const char* ExternalAddressClass();
+
+// The retry schedule: attempt 0 gives 5 s, 1 gives 15 s, 2 gives 60 s, later ones 300 s. Exposed
+// for the predicate test so the policy is checked without a router.
+unsigned RetryDelaySeconds(unsigned attempt);
+
+// The renewal interval: `renew_seconds`, clamped to half the lease so a mapping is always
+// refreshed before it expires. Exposed for the predicate test.
+unsigned RenewIntervalSeconds(unsigned lease_seconds, unsigned renew_seconds);
 
 #ifdef GVNET_TEST
 // Test-only: publish an IGD result without a real router, so the predicate binary can check that

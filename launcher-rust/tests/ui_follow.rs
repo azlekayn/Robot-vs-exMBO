@@ -471,6 +471,7 @@ fn the_game_exit_lists_the_new_backup() {
         Message::Game(GameMessage::Exited(Exit {
             code: 0,
             hint: None,
+            status: None,
         })),
     );
     settle(&mut state, task);

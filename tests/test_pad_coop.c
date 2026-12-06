@@ -27,12 +27,20 @@ int exmbogpu_mouse_prompt_distance(void) { return 0; }
 void exmbogpu_mouse_pause_key(void) {}
 int exmbogpu_mouse_aim_style(void) { return 0; }
 int exmbogpu_mouse_aim_sensitivity(void) { return 100; }
+int exmbogpu_mouse_click(void) { return 0; }
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *name) {
     (void)table; (void)count; (void)name;
     return 0;
 }
 /* Menu pointer (runtime_menu_pointer.c): the pad polls it only for scripted pointer input. */
 int runtime_menu_pointer_active(void) { return 0; }
+int runtime_menu_pointer_title(void) { return 0; }
+int exmbogpu_choice_begin(const char *title, const char *const *items, const char *const *images,
+                          int count, int focus, int wait_release) {
+    (void)title; (void)items; (void)images; (void)count; (void)focus; (void)wait_release; return 0;
+}
+int exmbogpu_choice_poll(void) { return -1; }
+void exmbogpu_choice_end(void) {}
 uint32_t runtime_menu_pointer(uint64_t now, uint32_t gamepad, float moved, int wheel) {
     (void)now; (void)moved; (void)wheel; return gamepad;
 }

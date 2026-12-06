@@ -14,6 +14,7 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <time.h>
 #include <errno.h>
 #ifdef _WIN32
@@ -52,7 +53,6 @@ static uint64_t pool_size_bytes(void) {
  * ponytail: [0x400000, SYSTEM_MIN) stays unreserved (the host exe and heaps live there); a fixed
  * map below SYSTEM_MIN stops, reserve more if a game needs it. */
 #define SYSTEM_MIN UINT64_C(0x0400000000)
-#define LIMIT 4096
 #define INVALID ((int32_t)UINT32_C(0x80020016))
 #define NO_MEMORY ((int32_t)UINT32_C(0x8002000c))
 #define ACCESS ((int32_t)UINT32_C(0x8002000d))
@@ -61,6 +61,102 @@ static uint64_t pool_size_bytes(void) {
 #define MAP_NO_OVERWRITE 0x80
 enum { KIND_RESERVED=1, KIND_DIRECT, KIND_FLEXIBLE };
 typedef struct { uint64_t start, size; int type, used; } Block;
+/* Direct-memory allocations live in a table that grows with the guest. It used to be a fixed
+ * 4096-entry array: MBON fills a 1 MiB block pool sized from sceKernelGetDirectMemorySize(), so
+ * with ~70 blocks already live the 4096th slot was the real limit and AllocateDirectMemory began
+ * returning NO_SPACE while ~1 GiB of the 5056 MiB pool was still free. The game then retried the
+ * same allocation forever and never reached video init (black 0x0 window, issue #1). */
+static Block *blocks; static size_t block_count, block_capacity;
+static int block_grow(size_t need) {
+    if (need <= block_capacity) return 0;
+    if (need > SIZE_MAX / sizeof(*blocks)) return -1;
+    size_t capacity = block_capacity ? block_capacity : 256;
+    while (capacity < need) {
+        if (capacity > SIZE_MAX / 2) { capacity = need; break; }
+        capacity *= 2;
+    }
+    if (capacity > SIZE_MAX / sizeof(*blocks)) return -1;
+    Block *next = realloc(blocks, capacity * sizeof(*next));
+    if (!next) return -1;
+    memset(next + block_capacity, 0, (capacity - block_capacity) * sizeof(*next));
+    blocks = next; block_capacity = capacity;
+    return 0;
+}
+/* An unused slot, or a new one at the end; -1 only when the host is out of memory or the index
+ * would not fit the int handles used by the allocator. */
+static int block_new(void) {
+    for (size_t i = 0; i < block_count; ++i) if (!blocks[i].used) return (int)i;
+    if (block_count >= (size_t)INT_MAX || block_grow(block_count + 1)) return -1;
+    return (int)block_count++;
+}
+/* Memory diagnostics: the first EXMBO_MEM_DIAG direct-memory HLE calls (default 512, 0 disables
+ * everything including the failure lines) print their arguments and result, and failures keep
+ * printing after that (bounded). The counters are atomic: guest threads call the HLE concurrently
+ * and a data race could lose lines or reset the budget. The host line is printed once, outside the
+ * region lock. */
+static pthread_once_t mem_diag_once = PTHREAD_ONCE_INIT;
+static atomic_int mem_diag_enabled;
+static atomic_int mem_diag_left;
+static atomic_int mem_diag_fail_left;
+static void mem_diag_host(const char *why);
+static void mem_diag_init(void) {
+    const char *env = getenv("EXMBO_MEM_DIAG");
+    long n = env ? strtol(env, NULL, 10) : 512;
+    if (n < 0) n = 0;
+    if (n > 1000000) n = 1000000;
+    atomic_store_explicit(&mem_diag_enabled, n > 0, memory_order_relaxed);
+    atomic_store_explicit(&mem_diag_left, (int)n, memory_order_relaxed);
+    atomic_store_explicit(&mem_diag_fail_left, 64, memory_order_relaxed);
+    if (n > 0) mem_diag_host("creating the guest memory pool");
+}
+static int mem_diag_on(void) {
+    pthread_once(&mem_diag_once, mem_diag_init);
+    return atomic_load_explicit(&mem_diag_enabled, memory_order_relaxed);
+}
+static int mem_diag_take(void) {
+    if (!mem_diag_on()) return 0;
+    int n = atomic_load_explicit(&mem_diag_left, memory_order_relaxed);
+    while (n > 0)
+        if (atomic_compare_exchange_weak_explicit(&mem_diag_left, &n, n - 1,
+                memory_order_relaxed, memory_order_relaxed)) return 1;
+    return 0;
+}
+static int mem_diag_log(int failed) {
+    if (mem_diag_take()) return 1;
+    if (!failed || !mem_diag_on()) return 0;
+    int n = atomic_load_explicit(&mem_diag_fail_left, memory_order_relaxed);
+    while (n > 0)
+        if (atomic_compare_exchange_weak_explicit(&mem_diag_fail_left, &n, n - 1,
+                memory_order_relaxed, memory_order_relaxed)) return 1;
+    return 0;
+}
+static void mem_diag_host(const char *why) {
+#ifdef _WIN32
+    MEMORYSTATUSEX m; memset(&m, 0, sizeof(m)); m.dwLength = sizeof(m);
+    if (GlobalMemoryStatusEx(&m))
+        printf("MEM host: %s: RAM total=%" PRIu64 " MiB avail=%" PRIu64 " MiB, commit limit=%" PRIu64
+               " MiB avail=%" PRIu64 " MiB\n", why, m.ullTotalPhys >> 20, m.ullAvailPhys >> 20,
+               m.ullTotalPageFile >> 20, m.ullAvailPageFile >> 20);
+    else
+        printf("MEM host: %s: GlobalMemoryStatusEx failed, error %lu\n", why, GetLastError());
+#else
+    uint64_t total=0, avail=0, commit_limit=0, committed=0;
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (f) {
+        char line[128];
+        while (fgets(line, sizeof(line), f)) {
+            unsigned long long kb;
+            if (sscanf(line, "MemTotal: %llu kB", &kb) == 1) total = kb;
+            else if (sscanf(line, "MemAvailable: %llu kB", &kb) == 1) avail = kb;
+            else if (sscanf(line, "CommitLimit: %llu kB", &kb) == 1) commit_limit = kb;
+            else if (sscanf(line, "Committed_AS: %llu kB", &kb) == 1) committed = kb;
+        }
+        fclose(f);
+    }
+    printf("MEM host: %s: RAM total=%" PRIu64 " MiB avail=%" PRIu64 " MiB, commit limit=%" PRIu64
+           " MiB committed=%" PRIu64 " MiB\n", why, total >> 10, avail >> 10, commit_limit >> 10, committed >> 10);
+#endif
+}
 /* name: the one given to sceKernelMapNamed*Memory, returned by sceKernelVirtualQuery. MBON keeps each
  * flexible block's size there and frees the block with munmap(address, strtol(name)): without the
  * name it unmapped 0 bytes and its heap kept growing until direct memory ran out (guest fault 0x93cd1). */
@@ -90,7 +186,6 @@ static void write_unlock(void) {
 }
 static void read_lock(void) { if (!exclusive_depth) pthread_rwlock_rdlock(&lock); }
 static void read_unlock(void) { if (!exclusive_depth) pthread_rwlock_unlock(&lock); }
-static Block blocks[LIMIT];
 static Vma *vmas; static size_t vma_count, vma_capacity;
 #ifndef _WIN32
 static int pool_fd=-1;
@@ -443,14 +538,14 @@ static int32_t place(void **inout, uint64_t size, int prot, int flags, uint64_t 
     return 0;
 }
 static int block_type(uint64_t phys) {
-    for (int i=0;i<LIMIT;++i)
+    for (size_t i=0;i<block_count;++i)
         if (blocks[i].used && phys>=blocks[i].start && phys-blocks[i].start<blocks[i].size) return blocks[i].type;
     return -1;
 }
 static int direct_range_allocated(uint64_t phys, uint64_t size) {
     for (uint64_t at=phys; at<phys+size;) {
         int found=0;
-        for (int i=0;i<LIMIT;++i) if (blocks[i].used && at>=blocks[i].start && at-blocks[i].start<blocks[i].size) {
+        for (size_t i=0;i<block_count;++i) if (blocks[i].used && at>=blocks[i].start && at-blocks[i].start<blocks[i].size) {
             at=blocks[i].start+blocks[i].size; found=1; break;
         }
         if (!found) return 0;
@@ -468,19 +563,18 @@ uint64_t runtime_memory_flexible_available(void) {
 static ABI int32_t direct_allocate(int64_t low, int64_t high, uint64_t size,
                                   uint64_t alignment, int type, int64_t *out) {
     if (!alignment) alignment = PAGE;
+    int32_t rc = 0; int64_t got = 0;
     if (!out || low < 0 || high < 0 || !size || size % PAGE || !valid_alignment(alignment) || type < 0 || type > 10)
-        return INVALID;
+        { rc = INVALID; goto done; }
     uint64_t end = (uint64_t)high < POOL_SIZE ? (uint64_t)high : POOL_SIZE;
-    if ((uint64_t)low >= end || size > end - (uint64_t)low) return NO_SPACE;
+    if ((uint64_t)low >= end || size > end - (uint64_t)low) { rc = NO_SPACE; goto done; }
     write_lock();
-    if (pool()) { write_unlock(); return NO_MEMORY; }
+    if (pool()) { write_unlock(); rc = NO_MEMORY; goto done; }
     uint64_t start = align_up((uint64_t)low, alignment);
-    int slot = -1;
-    for (int i=0; i<LIMIT; ++i) if (!blocks[i].used) { slot=i; break; }
     for (;;) {
-        if (slot<0 || start > end || size > end-start) { write_unlock(); return NO_SPACE; }
+        if (start > end || size > end-start) { write_unlock(); rc = NO_SPACE; goto done; }
         int overlap = 0;
-        for (int i=0; i<LIMIT; ++i) {
+        for (size_t i=0; i<block_count; ++i) {
             Block b = blocks[i];
             if (b.used && start < b.start+b.size && b.start < start+size) {
                 start = align_up(b.start+b.size, alignment); overlap = 1; break;
@@ -488,7 +582,9 @@ static ABI int32_t direct_allocate(int64_t low, int64_t high, uint64_t size,
         }
         if (!overlap) break;
     }
-    blocks[slot] = (Block){start, size, type, 1}; *out = (int64_t)start;
+    int slot = block_new();
+    if (slot < 0) { write_unlock(); rc = NO_MEMORY; goto done; }
+    blocks[slot] = (Block){start, size, type, 1}; *out = (int64_t)start; got = (int64_t)start;
     ++allocations; live_bytes += size;
     write_unlock();
     if (dmem_trace()) {
@@ -496,7 +592,11 @@ static ABI int32_t direct_allocate(int64_t low, int64_t high, uint64_t size,
         printf("DMEM alloc 0x%" PRIx64 " +0x%" PRIx64 " type=%d live=%" PRIu64 "M from%s\n", start, size, type, live_bytes>>20, chain);
     } else
     printf("Runtime: direct allocation offset=0x%" PRIx64 ", size=%" PRIu64 " bytes, type=%d\n", start, size, type);
-    return 0;
+done:
+    if (mem_diag_log(rc != 0))
+        printf("MEM alloc low=0x%" PRIx64 " high=0x%" PRIx64 " size=%" PRIu64 " align=%" PRIu64
+               " type=%d -> rc=%#x out=0x%" PRIx64 "\n", (uint64_t)low, (uint64_t)high, size, alignment, type, (unsigned)rc, (uint64_t)got);
+    return rc;
 }
 static int by_start(const void *a, const void *b) {
     uint64_t x=((const Block *)a)->start, y=((const Block *)b)->start;
@@ -505,24 +605,33 @@ static int by_start(const void *a, const void *b) {
 /* The largest free aligned direct-memory range in [low,high): its start and size. */
 static ABI int32_t direct_available(int64_t low, int64_t high, uint64_t alignment, int64_t *start_out, uint64_t *size_out) {
     if (!alignment) alignment = PAGE;
-    if (!start_out || !size_out || low < 0 || high <= low || !valid_alignment(alignment)) return INVALID;
+    int32_t rc = 0; int64_t best_start=0; uint64_t best_size=0;
+    if (!start_out || !size_out || low < 0 || high <= low || !valid_alignment(alignment)) { rc = INVALID; goto done; }
     uint64_t end = (uint64_t)high < POOL_SIZE ? (uint64_t)high : POOL_SIZE;
-    static Block used[LIMIT]; /* under the write lock */
     write_lock();
-    int n=0;
-    for (int i=0;i<LIMIT;++i) if (blocks[i].used) used[n++]=blocks[i];
-    qsort(used,(size_t)n,sizeof(*used),by_start);
-    uint64_t best_start=0, best_size=0, at=(uint64_t)low;
-    for (int i=0;i<=n;++i) {
+    size_t n=0;
+    Block *used = block_count ? malloc(block_count*sizeof(*used)) : NULL;
+    if (block_count && !used) { write_unlock(); rc = NO_MEMORY; goto done; }
+    for (size_t i=0;i<block_count;++i) if (blocks[i].used) used[n++]=blocks[i];
+    if (n) qsort(used,n,sizeof(*used),by_start);
+    uint64_t at=(uint64_t)low;
+    for (size_t i=0;i<=n;++i) {
         uint64_t gap_end = i<n ? (used[i].start<end ? used[i].start : end) : end;
         uint64_t s=align_up(at,alignment);
         if (gap_end > s && gap_end-s > best_size) { best_start=s; best_size=gap_end-s; }
         if (i<n && used[i].start+used[i].size > at) at=used[i].start+used[i].size;
     }
     write_unlock();
-    if (!best_size) return NO_MEMORY;
+    free(used);
+    if (!best_size) { rc = NO_MEMORY; goto done; }
     *start_out=(int64_t)best_start; *size_out=best_size;
-    return 0;
+done:
+    /* "no free gap" is a normal answer, not a failure worth spending the failure budget on. */
+    if (mem_diag_log(rc != 0 && rc != NO_MEMORY))
+        printf("MEM available low=0x%" PRIx64 " high=0x%" PRIx64 " align=%" PRIu64
+               " -> rc=%#x start=0x%" PRIx64 " size=%" PRIu64 "\n",
+               (uint64_t)low, (uint64_t)high, alignment, (unsigned)rc, (uint64_t)best_start, best_size);
+    return rc;
 }
 static int32_t map_direct_locked(void **out, uint64_t size, int prot, int flags, int64_t physical, uint64_t alignment) {
     if (!alignment) alignment=PAGE;
@@ -535,14 +644,19 @@ static int32_t map_direct_locked(void **out, uint64_t size, int prot, int flags,
 }
 static int mem_debug(void); /* EXMBO_MEM_DEBUG=1: every virtual-memory request, with hints */
 static ABI int32_t direct_map(void **out, uint64_t size, int prot, int flags, int64_t physical, uint64_t alignment) {
+    void *hint = out ? *out : NULL; /* the caller's hint, before the mapping can replace it */
     if (mem_debug()) printf("MEM direct_map hint=%p size=%" PRIu64 " prot=0x%x flags=0x%x phys=%" PRIx64 " align=%" PRIx64 "\n",
-                            out ? *out : NULL, size, prot, flags, (uint64_t)physical, alignment);
+                            hint, size, prot, flags, (uint64_t)physical, alignment);
     write_lock();
     int32_t result=map_direct_locked(out,size,prot,flags,physical,alignment);
     write_unlock();
     flush_hooks();
     if (!result) printf("Runtime: mapped direct memory %p, size=%" PRIu64 ", prot=0x%x\n", *out, size, prot);
     else if (mem_debug()) printf("MEM direct_map FAILED %#x\n", (unsigned)result);
+    if (mem_diag_log(result != 0))
+        printf("MEM map hint=%p out_ptr=%p size=%" PRIu64 " prot=0x%x flags=0x%x phys=0x%" PRIx64
+               " align=%" PRIu64 " -> rc=%#x mapped=%p\n", hint, (void *)out, size, prot, flags,
+               (uint64_t)physical, alignment, (unsigned)result, result ? NULL : *out);
     return result;
 }
 /* The name of the mappings in [start,end) (a new mapping: one region, or the pieces it was split into). */
@@ -592,14 +706,30 @@ static ABI int32_t direct_unmap(void *address, uint64_t size) {
     return result;
 }
 static ABI int32_t direct_release(uint64_t start, uint64_t size) {
+    int32_t result = 0;
     if (dmem_trace()) {
         char chain[256]; guest_chain(__builtin_frame_address(0),chain,sizeof(chain));
         printf("DMEM release 0x%" PRIx64 " +0x%" PRIx64 " from%s\n", start, size, chain);
     }
-    if (start % PAGE || size % PAGE) return INVALID;
-    if (!size) return 0;
+    if (start % PAGE || size % PAGE) { result = INVALID; goto done; }
+    if (!size) goto done;
     write_lock();
-    if (!direct_range_allocated(start,size)) { write_unlock(); return INVALID; }
+    if (!direct_range_allocated(start,size)) { write_unlock(); result = INVALID; goto done; }
+    /* A release can need one new table slot per block whose tail survives (the right fragment).
+     * Reserve all of them before mutating anything: on host OOM the release is refused as a whole
+     * (the guest can retry) instead of leaving a half-applied range or exiting under the region
+     * lock, which could deadlock an atexit handler calling back into runtime memory. */
+    size_t extras=0;
+    for (size_t i=0; i<block_count; ++i)
+        if (blocks[i].used && blocks[i].start<start+size && start<blocks[i].start+blocks[i].size &&
+            blocks[i].start+blocks[i].size>start+size) ++extras;
+    if (extras > (size_t)INT_MAX || block_count > (size_t)INT_MAX-extras ||
+        (extras && block_grow(block_count+extras))) {
+        write_unlock();
+        fprintf(stderr,"Runtime: out of host memory growing the direct memory block table; "
+                       "release of %" PRIu64 " bytes at 0x%" PRIx64 " not applied\n", size, start);
+        result = NO_MEMORY; goto done;
+    }
     /* Mappings of released physical pages disappear with them. */
     for (size_t i=0; i<vma_count;) {
         Vma v=vmas[i];
@@ -612,21 +742,32 @@ static ABI int32_t direct_release(uint64_t start, uint64_t size) {
         }
         ++i;
     }
-    for (int i=0; i<LIMIT; ++i) {
-        Block *b=&blocks[i];
-        if (!b->used || b->start>=start+size || start>=b->start+b->size) continue;
-        uint64_t a=b->start>start ? b->start : start, e=b->start+b->size<start+size ? b->start+b->size : start+size;
-        Block left=*b, right=*b;
-        left.size=a-b->start; right.start=e; right.size=b->start+b->size-e;
-        b->used=0;
-        if (left.size) *b=left;
-        if (right.size) for (int j=0;j<LIMIT;++j) if (!blocks[j].used) { blocks[j]=right; break; }
+    for (size_t i=0; i<block_count; ++i) {
+        if (!blocks[i].used || blocks[i].start>=start+size || start>=blocks[i].start+blocks[i].size) continue;
+        uint64_t bs=blocks[i].start, bsz=blocks[i].size;
+        uint64_t a=bs>start ? bs : start, e=bs+bsz<start+size ? bs+bsz : start+size;
+        Block left=blocks[i], right=blocks[i];
+        left.size=a-bs; right.start=e; right.size=bs+bsz-e;
+        /* Take the right fragment's slot before touching this entry; the pre-grow above makes
+         * this infallible, and the copies keep it safe if realloc moved the table. */
+        int j=-1;
+        if (right.size && (j=block_new())<0) {
+            write_unlock();
+            fprintf(stderr,"Runtime: direct memory block table exhausted during release\n");
+            result = NO_MEMORY; goto done;
+        }
+        blocks[i].used=0;
+        if (left.size) blocks[i]=left;
+        if (right.size) blocks[j]=right;
         live_bytes-=e-a;
     }
     host_discard(start,size); /* zero on reuse */
     write_unlock();
     flush_hooks();
-    return 0;
+done:
+    if (mem_diag_log(result != 0))
+        printf("MEM release start=0x%" PRIx64 " size=%" PRIu64 " -> rc=%#x\n", start, size, (unsigned)result);
+    return result;
 }
 static int32_t map_flexible_locked(void **inout, uint64_t size, int prot, int flags) {
     if (!inout || !size || size%PAGE || (prot & ~0x37)) return INVALID;
@@ -733,7 +874,7 @@ static ABI int32_t virtual_query(const void *address, int flags, VirtualQueryInf
 }
 static ABI int32_t direct_memory_type(uint64_t phys, int *type, void **start, void **end) {
     read_lock();
-    for (int i=0;i<LIMIT;++i) if (blocks[i].used && phys>=blocks[i].start && phys-blocks[i].start<blocks[i].size) {
+    for (size_t i=0;i<block_count;++i) if (blocks[i].used && phys>=blocks[i].start && phys-blocks[i].start<blocks[i].size) {
         if (type) *type=blocks[i].type;
         if (start) *start=(void *)(uintptr_t)blocks[i].start;
         if (end) *end=(void *)(uintptr_t)(blocks[i].start+blocks[i].size);
@@ -954,9 +1095,12 @@ int runtime_memory_is_mapped(uintptr_t address, uint64_t size) {
     return result;
 }
 void runtime_memory_report(void) {
+    read_lock();
     printf("Runtime: direct memory allocations=%zu, maps=%zu, live=%" PRIu64 ", budget=%" PRIu64 "\n",
            allocations, maps, live_bytes, POOL_SIZE);
+    printf("Runtime: direct memory block table entries=%zu (capacity %zu)\n", block_count, block_capacity);
     printf("Runtime: flexible maps=%zu, in use=%" PRIu64 ", protects=%zu, queries=%zu, regions=%zu\n",
            flexible_maps, flexible_bytes, protects, queries, vma_count);
+    read_unlock();
 }
 

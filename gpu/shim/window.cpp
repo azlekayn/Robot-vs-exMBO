@@ -7,6 +7,7 @@
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "sdl_window.h"
+#include "window_title.h"
 #include "sanctuary_overlay.h"
 #include "sanctuary_graphics.h"
 #include "sanctuary_settings.h"
@@ -28,8 +29,23 @@ void SetMenuPointer(bool on) {
     menu_pointer.store(on, std::memory_order_relaxed);
 }
 
+// sanctuary: the window's focus and the click that gave it focus. A click on an unfocused window
+// is a focus click in the game too (SDL_GetMouseState reads the pointer even then), so it must not
+// also press a game button: the window thread keeps it ignored until the buttons are released.
+// One atomic, so a reader never sees "focused" before the focus click is suppressed.
+enum ClickState : int { ClickUnfocused = 0, ClickReady = 1, ClickSuppressed = 2 };
+static std::atomic<int> click_state{ClickUnfocused};
+
+bool MouseClickReady() {
+    return click_state.load(std::memory_order_relaxed) == ClickReady;
+}
+
+// sanctuary: the cursor follows the last input in a game without mouse control (EXMBO_MOUSE_FREE):
+// a key or gamepad button hides it, the mouse brings it back.
+static std::atomic<bool> mouse_active{false};
+
 // sanctuary: EXMBO_MOUSE_FREE=1 (a game profile's) says the game has no mouse control: the window
-// never takes the mouse and the system cursor always shows (its menus may still be clicked).
+// never takes the mouse, and the cursor follows the last input (its menus may still be clicked).
 bool MouseFree() {
     static const bool free = [] {
         const char* value = std::getenv("EXMBO_MOUSE_FREE");
@@ -77,7 +93,9 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}
         SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED, "0");
     }
     SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, title);
+    const std::string window_title =
+        WindowTitleWithInstance(title, std::getenv("EXMBO_INSTANCE_LABEL"));
+    SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, window_title.c_str());
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, background ? -20000 : SDL_WINDOWPOS_CENTERED);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, background ? -20000 : SDL_WINDOWPOS_CENTERED);
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FOCUSABLE_BOOLEAN, !background);
@@ -86,7 +104,7 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_MAXIMIZED_BOOLEAN, too_large && !background);
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_VULKAN_BOOLEAN, true);
-    base_title = title;
+    base_title = window_title;
     window = SDL_CreateWindowWithProperties(props);
     SDL_DestroyProperties(props);
     ASSERT_MSG(window, "Failed to create window: {}", SDL_GetError());
@@ -97,6 +115,8 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}
             SDL_DestroySurface(icon);
         }
     }
+    click_state.store((SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) ? ClickReady : ClickUnfocused,
+                      std::memory_order_relaxed);
 
     const char* driver = SDL_GetCurrentVideoDriver();
     const SDL_PropertiesID wp = SDL_GetWindowProperties(window);
@@ -198,7 +218,48 @@ bool WindowSDL::PollEvents() {
         ApplyDisplayMode(mode);
     }
     SDL_Event event;
+    bool button_down = false;
+    // A pointer entering the window is not movement: the first motion event only records where it
+    // is, so the cursor does not appear at start just because the mouse was already over the window.
+    static float last_mouse_x = -1.0f, last_mouse_y = -1.0f;
     while (SDL_PollEvent(&event)) {
+        // The cursor follows the last input in a game the window never locks the mouse for: any
+        // key or pad button (and a real stick push) hides it, the mouse brings it back.
+        switch (event.type) {
+        case SDL_EVENT_MOUSE_MOTION: {
+            const bool moved = event.motion.xrel != 0 || event.motion.yrel != 0 ||
+                               (last_mouse_x >= 0 && (event.motion.x != last_mouse_x || event.motion.y != last_mouse_y));
+            last_mouse_x = event.motion.x;
+            last_mouse_y = event.motion.y;
+            if (moved) mouse_active.store(true, std::memory_order_relaxed);
+            break;
+        }
+        case SDL_EVENT_MOUSE_WHEEL:
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            mouse_active.store(true, std::memory_order_relaxed);
+            if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) button_down = true;
+            break;
+        case SDL_EVENT_KEY_DOWN:
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+            mouse_active.store(false, std::memory_order_relaxed);
+            break;
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+            if ((event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY ||
+                 event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTX || event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTY) &&
+                (event.gaxis.value > 16000 || event.gaxis.value < -16000)) {
+                mouse_active.store(false, std::memory_order_relaxed);
+            }
+            break;
+        case SDL_EVENT_WINDOW_FOCUS_GAINED:
+            click_state.store(ClickSuppressed, std::memory_order_relaxed);
+            break;
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+            click_state.store(ClickUnfocused, std::memory_order_relaxed);
+            break;
+        default:
+            break;
+        }
         if (text_active && (event.type == SDL_EVENT_TEXT_INPUT || event.type == SDL_EVENT_KEY_DOWN)) {
             std::scoped_lock lock{text_mutex};
             if (event.type == SDL_EVENT_TEXT_INPUT) {
@@ -252,10 +313,19 @@ bool WindowSDL::PollEvents() {
             break;
         }
     }
+    // A click that just gave the window focus is not a game press: it stays ignored until the
+    // buttons are released (a focus change without a click is not suppressed).
+    const SDL_MouseButtonFlags buttons = SDL_GetMouseState(NULL, NULL);
+    const SDL_MouseButtonFlags button_mask = SDL_BUTTON_LMASK | SDL_BUTTON_RMASK | SDL_BUTTON_MMASK |
+                                             SDL_BUTTON_X1MASK | SDL_BUTTON_X2MASK;
+    if (!(buttons & button_mask) && !button_down && click_state.load(std::memory_order_relaxed) == ClickSuppressed) {
+        click_state.store(ClickReady, std::memory_order_relaxed);
+    }
     // sanctuary: while the game has the mouse it stays in the window (relative mode: hidden, no edges,
     // so a click cannot land on another monitor); the menu, the save list, a text dialog,
     // another window or the game's pause menu (the pause key) get it back. Taken back, it starts
-    // at the window's centre; let go by the pause key, the system cursor shows.
+    // at the window's centre; let go by the pause key, the system cursor shows. A game without
+    // mouse control (EXMBO_MOUSE_FREE) starts with the cursor hidden: it follows the last input.
     const bool paused = mouse_paused.load(std::memory_order_relaxed) || menu_pointer.load(std::memory_order_relaxed);
     const bool lock = !MouseFree() && SanctuarySettings::Get().mouse_lock.load(std::memory_order_relaxed) && !text_active && !paused &&
                       !SanctuaryOverlay::CapturesInput() && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS);
@@ -263,7 +333,11 @@ bool WindowSDL::PollEvents() {
         if (lock) SDL_WarpMouseInWindow(window, width / 2.0f, height / 2.0f);
         if (SDL_SetWindowRelativeMouseMode(window, lock)) mouse_locked = lock;
     }
-    if (const bool show = (MouseFree() || paused) && !mouse_locked; show != cursor_shown) {
+    const bool show = MouseFree()
+                          ? (SanctuaryOverlay::CapturesInput() || mouse_paused.load(std::memory_order_relaxed) ||
+                             mouse_active.load(std::memory_order_relaxed))
+                          : (paused && !mouse_locked);
+    if (show != cursor_shown) {
         show ? SDL_ShowCursor() : SDL_HideCursor();
         cursor_shown = show;
     }

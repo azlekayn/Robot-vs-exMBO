@@ -102,6 +102,12 @@ cmake --build "$work/gvnet-build" --target gvnet-p2p-policy-test \
 "$work/gvnet-build/gvnet-p2p-policy-test" > "$work/gvnet-p2p-policy.log" 2>&1
 tail -2 "$work/gvnet-p2p-policy.log"
 
+echo "== S13: P2P bind address literal (EXMBO_P2P_BIND) =="
+cmake --build "$work/gvnet-build" --target gvnet-p2p-bind-test \
+    --parallel 2 >> "$work/gvnet-build.log" 2>&1
+"$work/gvnet-build/gvnet-p2p-bind-test" > "$work/gvnet-p2p-bind.log" 2>&1
+tail -2 "$work/gvnet-p2p-bind.log"
+
 echo "== S3: mixed-interface route trust (real netns) =="
 ROUTE_NETNS_WORK="$work/route-netns" bash tests/route-netns-test.sh
 

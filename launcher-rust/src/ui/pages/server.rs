@@ -32,6 +32,8 @@ pub enum ServerMessage {
     SelectJoinHost(String),
     GenerateCode,
     Copy(String),
+    /// Copy the Host mode invite code and explain the router state in the toast.
+    CopyInvite(String),
     JoinEntered(String),
     Join,
     JoinInvite(String),
@@ -79,6 +81,7 @@ fn action_maybe<'a>(label: &str, message: Option<Message>) -> Element<'a, Messag
 
 fn field<'a>(placeholder: &str, value: String, key: &'static str) -> Element<'a, Message> {
     text_input(placeholder, &value)
+        .id(iced::widget::Id::from(format!("text:{key}")))
         .on_input(move |text| Message::Set(key.into(), text.into()))
         .padding([6, 10])
         .width(Fill)
@@ -405,6 +408,7 @@ fn join_address(value: &str) -> Option<String> {
 
 fn port_field<'a>(value: String, key: &'static str) -> Element<'a, Message> {
     text_input("31333", &value)
+        .id(iced::widget::Id::from(format!("text:{key}")))
         .on_input(move |text| Message::Set(key.into(), text.into()))
         .padding([6, 10])
         .width(Fill)
@@ -920,39 +924,38 @@ pub fn player_name_row(state: &State, compact: bool) -> Element<'_, Message> {
 }
 
 /// One line for the Host page: did the router open the ports? The server reports this on
-/// `/status`; a missing field means an older server or one that has not started yet.
-fn upnp_status(state: &State) -> String {
+/// `/status`; a missing field means an older server or one that has not started yet. The same
+/// text is the toast after Copy invite code.
+pub fn host_status_text(state: &State) -> String {
     let lang = state.lang.as_str();
-    if !state.store.flag("upnp") {
-        return tr(
-            lang,
-            "Automatic port opening is off; forward the ports yourself if friends cannot join.",
-        );
-    }
-    if state.store.text("online_mode") != "host" {
-        return tr(lang, "Only Host mode opens ports.");
-    }
-    match state
-        .server
-        .probe
-        .snapshot()
-        .status
-        .as_ref()
-        .map(|status| status.upnp.as_str())
-        .unwrap_or_default()
-    {
-        "mapped" => tr(lang, "Ports opened on your router."),
-        "searching" => tr(lang, "Asking your router to open the ports…"),
-        "no_router" => tr(
-            lang,
-            "No UPnP router found; forward the ports yourself if friends cannot join.",
-        ),
-        "refused" => tr(
-            lang,
-            "Your router refused the port mapping; forward the ports yourself.",
-        ),
-        _ => tr(lang, "Port status appears while the server is running."),
-    }
+    let tcp = state
+        .store
+        .text("server_port")
+        .trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|port| *port != 0)
+        .unwrap_or(31333);
+    let udp = tcp.saturating_add(1);
+    let configured = state
+        .store
+        .text("public_ip")
+        .trim()
+        .parse::<std::net::Ipv4Addr>()
+        .ok();
+    let status = state.server.probe.snapshot().status;
+    let host_state = crate::core::server::classify_host(
+        hosting(state),
+        state.store.flag("upnp"),
+        status.as_ref(),
+        configured,
+    );
+    crate::core::server::host_status_message(lang, host_state, tcp, udp, 3658)
+}
+
+/// `host_status_text` as a muted line (the Host section under the UPnP switch).
+fn upnp_status(state: &State) -> String {
+    host_status_text(state)
 }
 
 /// Start/Stop/Restart for Local and Host. The same messages drive both panels.
@@ -1089,6 +1092,11 @@ pub fn host_invite_card(state: &State, compact: bool) -> Element<'_, Message> {
         if let Some(error) = &state.server.host_code_error {
             content = content.push(text(error.clone()).size(11).color(palette::WARN));
         }
+        content = content.push(
+            text(host_status_text(state))
+                .size(11)
+                .color(palette::MUTED),
+        );
         return content.into();
     };
 
@@ -1101,6 +1109,11 @@ pub fn host_invite_card(state: &State, compact: bool) -> Element<'_, Message> {
         if let Some(error) = &state.server.host_code_error {
             content = content.push(text(error.clone()).size(11).color(palette::WARN));
         }
+        content = content.push(
+            text(host_status_text(state))
+                .size(11)
+                .color(palette::MUTED),
+        );
         return content.into();
     }
 
@@ -1139,6 +1152,11 @@ pub fn host_invite_card(state: &State, compact: bool) -> Element<'_, Message> {
         if let Some(error) = &state.server.host_code_error {
             content = content.push(text(error.clone()).size(11).color(palette::WARN));
         }
+        content = content.push(
+            text(host_status_text(state))
+                .size(11)
+                .color(palette::MUTED),
+        );
         return content.into();
     }
 
@@ -1199,7 +1217,7 @@ pub fn host_invite_card(state: &State, compact: bool) -> Element<'_, Message> {
                         ),
                         action(
                             &tr(lang, "Copy invite code"),
-                            Message::Server(ServerMessage::Copy(copy)),
+                            Message::Server(ServerMessage::CopyInvite(copy)),
                         ),
                         action(
                             &tr(lang, "Regenerate"),
@@ -1226,6 +1244,13 @@ pub fn host_invite_card(state: &State, compact: bool) -> Element<'_, Message> {
     if let Some(error) = &state.server.host_code_error {
         content = content.push(text(error.clone()).size(11).color(palette::WARN));
     }
+    // The same state the Network Host section shows, next to the code the player is about to
+    // share: server down, router/UPnP failure, CGNAT, or ports open.
+    content = content.push(
+        text(host_status_text(state))
+            .size(11)
+            .color(palette::MUTED),
+    );
     content.into()
 }
 
@@ -1870,6 +1895,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
                         "XXXX-XXXX, A-…, exmbo:// or https://…/join/…",
                         &state.server.join_input,
                     )
+                    .id("text:join_with_code")
                     .on_input(|text| Message::Server(ServerMessage::JoinEntered(text)))
                     .padding([6, 10])
                     .width(Fill)
@@ -2162,6 +2188,12 @@ pub fn update(state: &mut State, message: ServerMessage) -> iced::Task<Message> 
             Err(error) => state.modal = Some(Modal::error(error)),
         },
         ServerMessage::Copy(text) => return iced::clipboard::write(text),
+        ServerMessage::CopyInvite(text) => {
+            // The toast is where a player who just copied the code learns whether the router
+            // opened the ports, or why internet friends will not reach them.
+            state.status = host_status_text(state);
+            return iced::clipboard::write(text);
+        }
         ServerMessage::JoinEntered(value) => {
             state.server.join_input = value;
         }

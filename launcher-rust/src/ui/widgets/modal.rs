@@ -162,9 +162,13 @@ pub fn modal<'a>(kind: ModalKind, title: &str, body: &str, lang: &str) -> Elemen
         _ => palette::TEXT,
     };
     let ok = || {
-        button(text(tr(lang, "OK")))
-            .style(theme::button_flat)
-            .on_press(Message::Modal(ModalMessage::Dismiss))
+        crate::ui::nav::tag(
+            &crate::ui::nav::action_id("modal-ok"),
+            button(text(tr(lang, "OK")))
+                .style(theme::button_flat)
+                .on_press(Message::Modal(ModalMessage::Dismiss))
+                .into(),
+        )
     };
     let mut content = column![
         text(title.to_string())
@@ -177,12 +181,20 @@ pub fn modal<'a>(kind: ModalKind, title: &str, body: &str, lang: &str) -> Elemen
     let buttons: Element<'a, Message> = match kind {
         ModalKind::Info | ModalKind::Error => row![ok()].spacing(8).into(),
         ModalKind::YesNo { yes, no } => row![
-            button(text(tr(lang, "Yes")))
-                .style(theme::button_play)
-                .on_press(yes),
-            button(text(tr(lang, "No")))
-                .style(theme::button_flat)
-                .on_press(no),
+            crate::ui::nav::tag(
+                &crate::ui::nav::action_id("modal-yes"),
+                button(text(tr(lang, "Yes")))
+                    .style(theme::button_play)
+                    .on_press(yes)
+                    .into(),
+            ),
+            crate::ui::nav::tag(
+                &crate::ui::nav::action_id("modal-no"),
+                button(text(tr(lang, "No")))
+                    .style(theme::button_flat)
+                    .on_press(no)
+                    .into(),
+            ),
         ]
         .spacing(8)
         .into(),
@@ -225,12 +237,15 @@ pub fn modal<'a>(kind: ModalKind, title: &str, body: &str, lang: &str) -> Elemen
             }
             content = content
                 .push(first_row)
-                .push(crate::ui::widgets::checkbox::toggle_row(
-                    is_rtl(lang),
-                    &tr(lang, "Custom port"),
-                    custom_port,
-                    Some(|on| Message::Modal(ModalMessage::PromptCustomPort(on))),
-                    None,
+                .push(crate::ui::nav::tag(
+                    &crate::ui::nav::action_id("modal-custom-port"),
+                    crate::ui::widgets::checkbox::toggle_row(
+                        is_rtl(lang),
+                        &tr(lang, "Custom port"),
+                        custom_port,
+                        Some(|on| Message::Modal(ModalMessage::PromptCustomPort(on))),
+                        None,
+                    ),
                 ))
                 .push(
                     text(tr(lang, "Invite code (20 characters)"))
@@ -255,31 +270,43 @@ pub fn modal<'a>(kind: ModalKind, title: &str, body: &str, lang: &str) -> Elemen
                 theme::button_flat
             };
             row![
-                button(text(tr(lang, "OK")))
-                    .style(ok_style)
-                    .on_press(Message::Modal(ModalMessage::PromptSubmit)),
-                button(text(tr(lang, "Cancel")))
-                    .style(cancel_style)
-                    .on_press(Message::Modal(ModalMessage::PromptCancel)),
+                crate::ui::nav::tag(
+                    &crate::ui::nav::action_id("modal-ok"),
+                    button(text(tr(lang, "OK")))
+                        .style(ok_style)
+                        .on_press(Message::Modal(ModalMessage::PromptSubmit))
+                        .into(),
+                ),
+                crate::ui::nav::tag(
+                    &crate::ui::nav::action_id("modal-cancel"),
+                    button(text(tr(lang, "Cancel")))
+                        .style(cancel_style)
+                        .on_press(Message::Modal(ModalMessage::PromptCancel))
+                        .into(),
+                ),
             ]
             .spacing(8)
             .into()
         }
         ModalKind::Choose { choices, cancel } => {
             let mut list = column![].spacing(6);
-            for (label, message) in choices {
-                list = list.push(
+            for (index, (label, message)) in choices.into_iter().enumerate() {
+                list = list.push(crate::ui::nav::tag_line(
+                    &format!("modal-choice:{index}"),
                     button(text(label))
                         .style(theme::button_flat)
                         .width(Fill)
-                        .on_press(message),
-                );
+                        .on_press(message)
+                        .into(),
+                ));
             }
-            list.push(
+            list.push(crate::ui::nav::tag(
+                &crate::ui::nav::action_id("modal-cancel"),
                 button(text(tr(lang, "Cancel")))
                     .style(theme::button_flat)
-                    .on_press(cancel),
-            )
+                    .on_press(cancel)
+                    .into(),
+            ))
             .into()
         }
     };

@@ -269,6 +269,9 @@ void sanctuary_net_diag_note_hook_gate(int gate);
 void sanctuary_net_diag_test_stall_writer(uint64_t ms);
 /* Test-only: true once the armed stall has been entered. */
 int sanctuary_net_diag_test_writer_stall_entered(void);
+/* Test-only: true once the one-time session record (module hashing) is written and the
+ * writer loop can drain input. */
+int sanctuary_net_diag_test_writer_ready(void);
 /* Test-only: fill the control mailbox with no-op entries (never applied). */
 void sanctuary_net_diag_test_fill_controls(int count);
 #endif

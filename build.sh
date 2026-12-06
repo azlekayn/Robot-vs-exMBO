@@ -121,7 +121,8 @@ else
     net_args=(-DEXMBO_NET=OFF)
 fi
 cmake -S gpu -B $OUT/gpu -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DEXMBO_PGO="$pgo" \
-    -DEXMBO_LTO="${EXMBO_LTO:-ON}" -DEXMBO_PGO_DIR="$PWD/pgo" "${net_args[@]}" > $OUT/gpu-configure.log 2>&1 || {
+    -DEXMBO_LTO="${EXMBO_LTO:-ON}" -DEXMBO_PGO_DIR="$PWD/pgo" \
+    -DEXMBO_TEST_NET="${EXMBO_TEST_NET:-OFF}" "${net_args[@]}" > $OUT/gpu-configure.log 2>&1 || {
     tail -40 $OUT/gpu-configure.log >&2
     echo 'CMake configure failed (full log: $OUT/gpu-configure.log)' >&2; exit 1
 }
@@ -186,9 +187,12 @@ for source in src/ngs2/*.cpp; do
     ngs2+=("$OUT/ngs2/$(basename "${source%.cpp}").o")
     "$CXX" -std=c++20 -O2 -g -Ithird_party/LibAtrac9/C/src -c "$source" -o "${ngs2[-1]}"
 done
+# std::terminate reports (crash_handler_cpp.cpp): compiled separately, linked only with the probe
+# (the runtime tests below link "${ngs2[@]}" and do not need the crash handler).
+"$CXX" -std=c++20 -O2 -g -Wall -Wextra -Werror -c src/crash_handler_cpp.cpp -o $OUT/crash_handler_cpp.o
 # isa_emulate runs inside guest code: no XMM/YMM.
 "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -mgeneral-regs-only -c src/isa_emulate.c -o $OUT/isa_emulate.o
-"$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -no-pie "${includes[@]}" -I. -Isrc src/probe.c "${runtime[@]}" src/cpu_check.c src/env_compat.c src/vulkan_smoke.c $OUT/isa_emulate.o src/isa_rewrite.c "${ngs2[@]}" $OUT/libatrac9.a -lstdc++ -lm "${gpu[@]}" "${libraries[@]}" -o $OUT/exmbo
+"$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -no-pie "${includes[@]}" -I. -Isrc src/probe.c src/crash_handler.c "${runtime[@]}" src/cpu_check.c src/env_compat.c src/vulkan_smoke.c $OUT/isa_emulate.o src/isa_rewrite.c "${ngs2[@]}" $OUT/crash_handler_cpp.o $OUT/libatrac9.a -lstdc++ -lm "${gpu[@]}" "${libraries[@]}" -o $OUT/exmbo
 echo "Built $PWD/$OUT/exmbo"
 # GPU check for run.sh (live_resolution=auto): links only the Vulkan loader.
 "$CC" -std=c11 -O2 -Wall -Wextra -Werror -Igpu/shadps4 -Isrc tools/gpu_capabilities.c src/env_compat.c "${libraries[@]}" -o $OUT/exmbo-gpu-capabilities
@@ -197,6 +201,14 @@ if [[ ${1:-} == --test ]]; then
     $OUT/pad-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_pad_coop.c "${libraries[@]}" -o $OUT/pad-coop-test
     $OUT/pad-coop-test
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_pad_index.c "${libraries[@]}" -o $OUT/pad-index-test
+    $OUT/pad-index-test
+    "$CXX" -std=c++20 -O2 -g -Wall -Wextra -Werror -Igpu/shim tests/test_window_title.cpp -o $OUT/window-title-test
+    $OUT/window-title-test
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_pad_map.c "${libraries[@]}" -lm -o $OUT/pad-map-test
+    $OUT/pad-map-test
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_title_quit.c "${libraries[@]}" -o $OUT/title-quit-test
+    $OUT/title-quit-test
     # Online-path regression tests: keep these before the video/audio decoder tests, which abort
     # the suite on this host (tests/test_videodec.c's H.264 fixture); a decoder failure must not
     # hide whether the NP/auth and sign-in-dialog contracts still link and pass.
@@ -206,10 +218,27 @@ if [[ ${1:-} == --test ]]; then
     $OUT/np-auth-test
     "$CXX" -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Isrc tests/test_matching2_pending.cpp -o $OUT/matching2-pending-test
     $OUT/matching2-pending-test
+    "$CXX" -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread \
+        -Igpu/bbnet -Igpu/bbnet/include -Igpu/bbnet/shadps4 -Igpu/shim -Igpu/shadps4 \
+        tests/test_matching2_peer_scan.cpp -o $OUT/matching2-peer-scan-test
+    $OUT/matching2-peer-scan-test
+    "$CXX" -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread \
+        -Igpu/bbnet -Igpu/bbnet/include -Igpu/bbnet/shadps4 -Igpu/shim -Igpu/shadps4 \
+        tests/test_matching2_relay_view.cpp -o $OUT/matching2-relay-view-test
+    $OUT/matching2-relay-view-test
+    "$CXX" -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread \
+        -Igpu/bbnet -Igpu/bbnet/include -Igpu/bbnet/shadps4 -Igpu/shim -Igpu/shadps4 \
+        tests/test_matching2_relay_dispatch.cpp -o $OUT/matching2-relay-dispatch-test
+    $OUT/matching2-relay-dispatch-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_runtime.c "${runtime[@]}" "${ngs2[@]}" $OUT/libatrac9.a -lstdc++ -lm "${gpu[@]}" "${libraries[@]}" -o $OUT/runtime-test
     $OUT/runtime-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -Isrc tests/test_file_mods.c -o $OUT/file-mods-test
     $OUT/file-mods-test
+    # Crash reports for non-fault exits: std::terminate, abort and the frame formatting.
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -I. -Isrc tests/test_crash_handler.c src/crash_handler.c -o $OUT/crash-handler-test
+    $OUT/crash-handler-test
+    "$CXX" -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Isrc tests/test_crash_terminate.cpp src/crash_handler_cpp.cpp src/crash_handler.c -o $OUT/crash-terminate-test
+    $OUT/crash-terminate-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -Isrc tests/test_app0_layers.c -o $OUT/app0-layers-test
     $OUT/app0-layers-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_sema.c "${runtime[@]}" "${ngs2[@]}" $OUT/libatrac9.a -lstdc++ -lm "${gpu[@]}" "${libraries[@]}" -o $OUT/sema-test

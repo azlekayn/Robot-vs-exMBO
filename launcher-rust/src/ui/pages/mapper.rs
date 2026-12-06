@@ -607,7 +607,7 @@ fn table_line<'a>(row: MapperRow, lang: &str) -> Element<'a, Message> {
             row.clear_enabled
                 .then(|| Message::Mapper(MapperMessage::Clear(row.key.to_string()))),
         );
-    layout![
+    let line: Element<'a, Message> = layout![
         text(row.label).width(Fill),
         text(row.assigned).width(Fill),
         container(configure).id(configure_id(row.key)),
@@ -615,7 +615,8 @@ fn table_line<'a>(row: MapperRow, lang: &str) -> Element<'a, Message> {
     ]
     .spacing(12)
     .align_y(Center)
-    .into()
+    .into();
+    crate::ui::nav::tag_line(&format!("mapper:{}", row.key), line)
 }
 
 /// The page (Python `MapperWindow.__init__`); the drawer's header has its title and note.
@@ -631,16 +632,24 @@ pub fn view(state: &State) -> Element<'_, Message> {
         .collect();
     let selected = mapper.choice.and_then(|index| labels.get(index).cloned());
     let options = labels.clone();
-    let choice = pick_list(labels, selected, move |label: String| {
-        let index = options.iter().position(|known| *known == label);
-        Message::Mapper(MapperMessage::Choose(index.unwrap_or_default()))
-    })
-    .width(Fill)
-    .text_size(SELECT_TEXT)
-    .style(theme::pick_list_dark);
-    let refresh = button(text(tr(lang, "Refresh")))
-        .style(theme::button_flat)
-        .on_press(Message::Mapper(MapperMessage::Refresh));
+    let choice = crate::ui::nav::tag_line(
+        &crate::ui::nav::action_id("mapper-device"),
+        pick_list(labels, selected, move |label: String| {
+            let index = options.iter().position(|known| *known == label);
+            Message::Mapper(MapperMessage::Choose(index.unwrap_or_default()))
+        })
+        .width(Fill)
+        .text_size(SELECT_TEXT)
+        .style(theme::pick_list_dark)
+        .into(),
+    );
+    let refresh = crate::ui::nav::tag(
+        &crate::ui::nav::action_id("mapper-refresh"),
+        button(text(tr(lang, "Refresh")))
+            .style(theme::button_flat)
+            .on_press(Message::Mapper(MapperMessage::Refresh))
+            .into(),
+    );
     let titles = layout![
         container(heading(tr(lang, "Game control"))).width(Fill),
         container(heading(tr(lang, "Assigned input"))).width(Fill),
@@ -653,17 +662,25 @@ pub fn view(state: &State) -> Element<'_, Message> {
         .fold(column![].spacing(6), |table, row| {
             table.push(table_line(row, lang))
         });
-    let cancel = button(text(tr(lang, "Cancel capture")))
-        .style(theme::button_flat)
-        .on_press_maybe(
-            mapper
-                .capture
-                .is_some()
-                .then_some(Message::Mapper(MapperMessage::CancelCapture)),
-        );
-    let close = button(text(tr(lang, "Close")))
-        .style(theme::button_flat)
-        .on_press(Message::Mapper(MapperMessage::Close));
+    let cancel = crate::ui::nav::tag(
+        &crate::ui::nav::action_id("mapper-cancel"),
+        button(text(tr(lang, "Cancel capture")))
+            .style(theme::button_flat)
+            .on_press_maybe(
+                mapper
+                    .capture
+                    .is_some()
+                    .then_some(Message::Mapper(MapperMessage::CancelCapture)),
+            )
+            .into(),
+    );
+    let close = crate::ui::nav::tag(
+        &crate::ui::nav::action_id("mapper-close"),
+        button(text(tr(lang, "Close")))
+            .style(theme::button_flat)
+            .on_press(Message::Mapper(MapperMessage::Close))
+            .into(),
+    );
     // Right to left the device row and the buttons are mirrored; the table is not, as the
     // Controls page's.
     let (device_row, buttons) = if state.rtl {

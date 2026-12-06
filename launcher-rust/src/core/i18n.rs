@@ -1870,6 +1870,62 @@ static UI_EXTRA: &[(&str, &[(&str, &str)])] = &[
             ("zh", "隐私详情会自动移除，但公开发布前请检查压缩包。"),
         ],
     ),
+    (
+        "The server is not running. Start hosting first.",
+        &[
+            ("pt", "O servidor não está em execução. Inicie a hospedagem primeiro."),
+            ("es", "El servidor no está en ejecución. Inicia el alojamiento primero."),
+            ("zh", "服务器未运行。请先开始主持。"),
+        ],
+    ),
+    (
+        "Automatic port opening is off. Forward TCP {} and UDP {} (plus the P2P port {}) to this PC, or turn on UPnP.",
+        &[
+            ("pt", "A abertura automática de portas está desligada. Encaminhe TCP {} e UDP {} (mais a porta P2P {}) para este PC, ou ative o UPnP."),
+            ("es", "La apertura automática de puertos está desactivada. Redirige TCP {} y UDP {} (más el puerto P2P {}) a este PC, o activa UPnP."),
+            ("zh", "自动端口映射已关闭。请将 TCP {} 和 UDP {}（以及 P2P 端口 {}）转发到此电脑，或开启 UPnP。"),
+        ],
+    ),
+    (
+        "Ports opened on your router. Your invite code works for internet friends.",
+        &[
+            ("pt", "Portas abertas no seu roteador. Seu código de convite funciona para amigos na internet."),
+            ("es", "Puertos abiertos en tu router. Tu código de invitación funciona para amigos en internet."),
+            ("zh", "已在路由器上打开端口。你的邀请码可供互联网好友使用。"),
+        ],
+    ),
+    (
+        "The router opened the ports but did not report a public IPv4 address. Set your public IP above or check the router's WAN status.",
+        &[
+            ("pt", "O roteador abriu as portas, mas não informou um IPv4 público. Defina seu IP público acima ou verifique o estado da WAN no roteador."),
+            ("es", "El router abrió los puertos pero no informó una IPv4 pública. Define tu IP pública arriba o revisa el estado WAN del router."),
+            ("zh", "路由器已打开端口，但没有报告公网 IPv4 地址。请在上方设置你的公网 IP，或检查路由器的 WAN 状态。"),
+        ],
+    ),
+    (
+        "Your connection is behind carrier-grade NAT: the router's WAN address is private, so hosting over the internet won't work. Let someone else host, or use a VPN such as Tailscale.",
+        &[
+            ("pt", "Sua conexão está atrás de NAT de operadora (CGNAT): o endereço WAN do roteador é privado, então hospedar pela internet não vai funcionar. Deixe outra pessoa hospedar ou use uma VPN como o Tailscale."),
+            ("es", "Tu conexión está detrás de NAT de operador (CGNAT): la dirección WAN del router es privada, así que alojar por internet no funcionará. Deja que otra persona aloje o usa una VPN como Tailscale."),
+            ("zh", "你的网络位于运营商级 NAT（CGNAT）之后：路由器的 WAN 地址是私有的，因此无法通过互联网主持。请让其他人主持，或使用 Tailscale 之类的 VPN。"),
+        ],
+    ),
+    (
+        "Your router didn't open the port: UPnP is unavailable. Enable UPnP on the router or forward TCP {} and UDP {} (plus the P2P port {}) to this PC.",
+        &[
+            ("pt", "Seu roteador não abriu a porta: o UPnP não está disponível. Ative o UPnP no roteador ou encaminhe TCP {} e UDP {} (mais a porta P2P {}) para este PC."),
+            ("es", "Tu router no abrió el puerto: UPnP no está disponible. Activa UPnP en el router o redirige TCP {} y UDP {} (más el puerto P2P {}) a este PC."),
+            ("zh", "路由器没有打开端口：UPnP 不可用。请在路由器上开启 UPnP，或将 TCP {} 和 UDP {}（以及 P2P 端口 {}）转发到此电脑。"),
+        ],
+    ),
+    (
+        "Your router refused to open the port. Enable UPnP on the router or forward TCP {} and UDP {} (plus the P2P port {}) to this PC.",
+        &[
+            ("pt", "Seu roteador recusou abrir a porta. Ative o UPnP no roteador ou encaminhe TCP {} e UDP {} (mais a porta P2P {}) para este PC."),
+            ("es", "Tu router rechazó abrir el puerto. Activa UPnP en el router o redirige TCP {} y UDP {} (más el puerto P2P {}) a este PC."),
+            ("zh", "路由器拒绝打开端口。请在路由器上开启 UPnP，或将 TCP {} 和 UDP {}（以及 P2P 端口 {}）转发到此电脑。"),
+        ],
+    ),
 ];
 
 fn ui_extra(lang: &str, en: &str) -> Option<&'static str> {
@@ -2204,5 +2260,29 @@ mod tests {
         }
         assert_eq!(tr_fmt("pt", "{} available", &["2.7.0"]), "2.7.0 disponível");
         assert_eq!(tr("pt", "Pre-release"), "Pré-lançamento");
+    }
+}
+
+#[cfg(test)]
+mod hosting_message_tests {
+    use super::*;
+
+    #[test]
+    fn the_hosting_messages_are_translated_to_portuguese() {
+        for en in [
+            "The server is not running. Start hosting first.",
+            "Automatic port opening is off. Forward TCP {} and UDP {} (plus the P2P port {}) to this PC, or turn on UPnP.",
+            "Ports opened on your router. Your invite code works for internet friends.",
+            "The router opened the ports but did not report a public IPv4 address. Set your public IP above or check the router's WAN status.",
+            "Your connection is behind carrier-grade NAT: the router's WAN address is private, so hosting over the internet won't work. Let someone else host, or use a VPN such as Tailscale.",
+            "Your router didn't open the port: UPnP is unavailable. Enable UPnP on the router or forward TCP {} and UDP {} (plus the P2P port {}) to this PC.",
+            "Your router refused to open the port. Enable UPnP on the router or forward TCP {} and UDP {} (plus the P2P port {}) to this PC.",
+        ] {
+            let pt = tr("pt", en);
+            assert_ne!(pt, en, "no pt for {en:?}");
+            assert!(!pt.is_empty());
+            // The formatting placeholders survive translation.
+            assert_eq!(pt.matches("{}").count(), en.matches("{}").count(), "{pt}");
+        }
     }
 }

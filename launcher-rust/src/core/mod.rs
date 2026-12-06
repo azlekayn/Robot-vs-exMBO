@@ -1,6 +1,7 @@
 //! Launcher logic with no UI dependency.
 
 pub mod catalog;
+pub mod build_info;
 pub mod control_profiles;
 pub mod controller_mappings;
 pub mod controls;

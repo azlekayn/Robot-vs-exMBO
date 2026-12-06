@@ -21,6 +21,7 @@
 #include "common/debug.h"
 #include "common/thread.h"
 #include "imgui/renderer/texture_manager.h"
+#include "video_core/renderer_vulkan/vk_device_lost.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "sanctuary_threads.h"
@@ -550,7 +551,12 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
 
     ImGui::Core::TextureManager::Submit();
     auto submit_result = instance.GetGraphicsQueue().submit(submit_info, info.fence);
-    ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
+    // sanctuary: a lost device is the driver resetting the card, not a library bug: name the GPU
+    // and the work that was submitted, then stop with a code of its own (vk_device_lost.h). Other
+    // results are ignored here exactly as before.
+    if (submit_result == vk::Result::eErrorDeviceLost) {
+        ReportDeviceLost(instance, "vkQueueSubmit");
+    }
 
     work_semaphore.Refresh();
     AllocateWorkerCommandBuffers();

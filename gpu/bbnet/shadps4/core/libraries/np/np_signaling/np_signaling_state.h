@@ -301,6 +301,13 @@ u32 CaptureCompiledSdkVersion();
 
 u32 ParseIpv4Nbo(const std::string& dotted);
 
+// The UDP endpoint the matching server reported for our own socket in its last STUN echo, in
+// network byte order. `out_port` stays 0 until an echo has been seen, i.e. until the server
+// knows a mapped port for us. Used by matching2 so a client never advertises an endpoint it does
+// not have (the playtest of 2026-12-06 had one player published at port 0 and every other client
+// stalled on it).
+void GetExternalEndpoint(u32* out_addr_nbo, u16* out_port_nbo);
+
 s32 GetConnectionInfoInternal(OrbisNpSignalingContextId ctx_id,
                               OrbisNpSignalingConnectionId conn_id, s32 info_code, void* out_a,
                               void* out_b);

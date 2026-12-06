@@ -1,7 +1,7 @@
 //! Starting the game, reading its merged output and stopping it.
 
 use super::i18n::tr;
-use super::log::{exit_hint, ExitHint, RunLog};
+use super::log::{exit_hint, parse_exit_status, ExitHint, RealExitCode, RunLog};
 use super::platform;
 use indexmap::IndexMap;
 use std::io::{BufRead, BufReader, Read};
@@ -23,12 +23,15 @@ pub enum GameEvent {
 }
 
 /// How the game ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Exit {
     /// The `returncode`: on Linux one killed by a signal N gives `-N`, as Python's.
     pub code: i32,
     /// The advice of the last output line that asked for one.
     pub hint: Option<ExitHint>,
+    /// The real Windows code run.py logged when the process status could not carry it
+    /// (`exit code 0xC0000005 (access violation)`).
+    pub status: Option<RealExitCode>,
 }
 
 /// Whether the game gets a process group of its own.
@@ -172,6 +175,7 @@ pub fn spawn_game(launch: Launch<'_>) -> Result<GameHandle, LaunchError> {
         let mut reader = BufReader::new(reader);
         let mut buf = Vec::new();
         let mut hint = None;
+        let mut status = None;
         loop {
             buf.clear();
             match reader.by_ref().take(MAX_CHUNK).read_until(b'\n', &mut buf) {
@@ -181,6 +185,7 @@ pub fn spawn_game(launch: Launch<'_>) -> Result<GameHandle, LaunchError> {
             let text = String::from_utf8_lossy(&buf).into_owned();
             run_log.write(&text);
             hint = exit_hint(&text).or(hint);
+            status = parse_exit_status(&text).or(status);
             let _ = tx.send(GameEvent::Output(text));
         }
         let status_code = child.wait().map(returncode).ok();
@@ -188,8 +193,8 @@ pub fn spawn_game(launch: Launch<'_>) -> Result<GameHandle, LaunchError> {
         let advice = hint
             .filter(|_| code != 0)
             .map(|hint| tr(&lang, hint.text_en()));
-        run_log.finish(status_code, advice.as_deref());
-        let _ = tx.send(GameEvent::Exited(Exit { code, hint }));
+        run_log.finish_with_status(status_code, advice.as_deref(), status.as_ref());
+        let _ = tx.send(GameEvent::Exited(Exit { code, hint, status }));
     });
     Ok(GameHandle {
         pid,

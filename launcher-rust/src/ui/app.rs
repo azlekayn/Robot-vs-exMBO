@@ -37,6 +37,7 @@ use crate::ui::follow::{follow, Cause};
 use crate::ui::home::{self, HomeFacts};
 use crate::ui::hover_menu::HoverMenu;
 use crate::ui::lang_menu::{self, LangMenu, LangMessage};
+use crate::ui::nav::{self, NavAction};
 use crate::ui::pages::advanced;
 use crate::ui::pages::control_center::{self, LivePad};
 use crate::ui::pages::controls::{self, ControlsMessage, ControlsView};
@@ -165,6 +166,8 @@ pub struct State {
     pub open_sections: Vec<&'static str>,
     /// SanctuaryPort: the exit code of the last start that ended in an error (crash report).
     pub crash_code: Option<i32>,
+    /// The real Windows code run.py logged for that crash (`0xC0000005 (access violation)`).
+    pub crash_status: Option<crate::core::log::RealExitCode>,
     /// Whether `settings.json` or the ini could not be read at start and nothing was saved since:
     /// only Save and PLAY write then (spec §6), not closing, opening the ini or Add to Steam.
     pub settings_unreadable: bool,
@@ -187,6 +190,8 @@ pub struct State {
     pub window_unconfirmed: Option<Instant>,
     /// Clock of the animations, advanced by `Tick` and by the messages that start them.
     pub now: Instant,
+    /// The gamepad/keyboard focus ring and the last measured widget bounds.
+    pub nav: nav::NavState,
 }
 
 impl State {
@@ -300,6 +305,7 @@ impl State {
             open_sections: Vec::new(),
             modal: None,
             crash_code: None,
+            crash_status: None,
             settings_unreadable: !unreadable.is_empty(),
             settings_file,
             setup: None,
@@ -315,6 +321,7 @@ impl State {
             window: None,
             window_unconfirmed: None,
             now,
+            nav: nav::NavState::default(),
         };
         // Every view the start reads, at once: the Mods page's lists too, as the Python launcher
         // reads them, so the first visit does not count as a change. Nothing is left to arrive
@@ -419,6 +426,16 @@ pub enum Message {
     ShaderCacheCleared(Result<(), String>),
     /// One read of `nav_pad`.
     NavPoll,
+    /// The focus ring: a pad button or a keyboard navigation key.
+    Nav(NavAction),
+    /// Measure the tagged rows of the current view (the focus ring's bounds).
+    NavSync,
+    /// What the bounds operation measured.
+    NavBounds(nav::NavLayout),
+    /// Whether a text input currently owns the keyboard.
+    NavTextFocus(bool),
+    /// Poll the focused widget, for text-input detection.
+    NavPollText,
     /// Bundle the net-diag sessions, run/crash logs and BUILD-INFO into one ZIP.
     CollectLogs,
     /// The bundle's path, or why it could not be written.
@@ -451,7 +468,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::CloseDrawer => return show_page(state, Page::Home),
         Message::NextPage => return show_page(state, state.page.next()),
         Message::PreviousPage => return show_page(state, state.page.previous()),
-        Message::Key(key, _modifiers, location) => {
+        Message::Key(key, modifiers, location) => {
             // A dialog takes no keys, so none reaches what lies under it: Esc only closes a
             // dialog that asks nothing (ruling R66).
             if let Some(open) = &state.modal {
@@ -462,8 +479,16 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                         | ModalKind::Choose { .. }
                         | ModalKind::Prompt { .. }
                 );
-                if dismissible && key == Key::Named(Named::Escape) {
-                    state.modal = None;
+                if key == Key::Named(Named::Escape) {
+                    // Esc closes an OK-only notice; a question still needs its Yes or No, as it
+                    // always has. B on a pad does answer it (nav::Back).
+                    if dismissible {
+                        state.modal = None;
+                    }
+                    return Task::none();
+                }
+                if let Some(action) = nav::modal_key(state, &key, modifiers) {
+                    return update(state, Message::Nav(action));
                 }
                 return Task::none();
             }
@@ -472,12 +497,23 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 splash::apply(state, SplashMessage::Skip);
                 return Task::none();
             }
-            // During the setup the keyboard only answers Enter.
+            // During the setup the ring and Enter answer the visible buttons; a folder field
+            // keeps its own keys.
             if state.setup.is_some() {
+                if let Some(action) = nav::key_action(state, &key, modifiers) {
+                    return update(state, Message::Nav(action));
+                }
+                if state.nav.text_focused {
+                    return Task::none();
+                }
                 return setup::key_pressed(state, &key);
             }
-            // The controller mapper takes the keys while it is open.
+            // The controller mapper takes the keys while it is open; the ring still moves on
+            // the arrows and Enter, so the mapping table is reachable without the mouse.
             if state.mapper.is_some() {
+                if let Some(action) = nav::key_action(state, &key, modifiers) {
+                    return update(state, Message::Nav(action));
+                }
                 return mapper::key_pressed(state, &key);
             }
             // Esc gives up on a pad remap of the Controls page.
@@ -489,11 +525,22 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             if state.controls.capturing.is_some() {
                 return controls::key_pressed(state, &key, location);
             }
+            // A text field keeps every key but Esc; the widget tree gets the event itself.
+            if state.nav.text_focused {
+                if let Some(action) = nav::key_action(state, &key, modifiers) {
+                    return update(state, Message::Nav(action));
+                }
+                return Task::none();
+            }
             // The keyboard picture shows the arrows: there they do not change the page.
             if controls::shows_keys(state)
                 && matches!(key, Key::Named(Named::ArrowLeft | Named::ArrowRight))
+                && state.nav.focus.is_none()
             {
                 return Task::none();
+            }
+            if let Some(action) = nav::key_action(state, &key, modifiers) {
+                return update(state, Message::Nav(action));
             }
             return match key_message(state, &key) {
                 Some(Message::Play) => Task::done(Message::Play),
@@ -818,6 +865,8 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.focused = focused;
             // As the Python's <FocusOut>: a key box of the Controls page gives up.
             if !focused {
+                state.nav.text_focused = false;
+                state.nav.focus = None;
                 return controls::update(state, ControlsMessage::CaptureTimeout);
             }
             // The player may have copied the game files in a file manager meanwhile: the setup
@@ -907,9 +956,13 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             let home = std::env::var("HOME")
                 .or_else(|_| std::env::var("USERPROFILE"))
                 .ok();
-            let url = crate::core::crash_report::issue_url(
+            let url = crate::core::crash_report::issue_url_text(
                 env!("CARGO_PKG_VERSION"),
-                state.crash_code.unwrap_or(-1),
+                &state
+                    .crash_status
+                    .as_ref()
+                    .map(|status| status.label())
+                    .unwrap_or_else(|| state.crash_code.unwrap_or(-1).to_string()),
                 &log,
                 home.as_deref(),
             );
@@ -931,6 +984,45 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             if let Some(step) = control_center::nav_poll(state) {
                 return update(state, step);
             }
+        }
+        Message::Nav(action) => {
+            // Any pad press skips the splash, as any key does.
+            if !state.splash.done {
+                splash::apply(state, SplashMessage::Skip);
+                return Task::none();
+            }
+            let mut tasks = Vec::new();
+            // A pad press is a deliberate move away from a text field (and closes the Steam
+            // keyboard that its focus opened).
+            if state.nav.text_focused {
+                state.nav.text_focused = false;
+                tasks.push(
+                    iced::advanced::widget::operate(
+                        iced::advanced::widget::operation::focusable::unfocus(),
+                    )
+                    .map(|()| Message::Noop),
+                );
+            }
+            tasks.push(nav::apply(state, action));
+            // Measure the new view once so the ring appears without waiting for the next poll.
+            tasks.push(nav::sync_bounds(state));
+            return Task::batch(tasks);
+        }
+        Message::NavSync => return nav::sync_bounds(state),
+        Message::NavBounds(layout) => {
+            if let Some(scroll) = nav::apply_layout(state, layout) {
+                return scroll;
+            }
+        }
+        Message::NavTextFocus(focused) => {
+            state.nav.text_focused = focused;
+            if state.nav.text_focused {
+                // The player clicked a field: the ring would compete with its caret.
+                state.nav.focus = None;
+            }
+        }
+        Message::NavPollText => {
+            return Task::batch([nav::sync_bounds(state), nav::text_focus()]);
         }
         Message::Noop => {}
     }
@@ -1130,6 +1222,7 @@ pub fn show_page(state: &mut State, page: Page) -> Task<Message> {
     }
     let now = Instant::now();
     state.now = now;
+    state.nav.focus = None;
     state.page = page;
     let open = page != Page::Home;
     // A drawer that opens comes in at its page's width; an open one slides to the new width.
@@ -1226,6 +1319,9 @@ pub fn view(state: &State) -> Element<'_, Message> {
             &open.text,
             &state.lang,
         ));
+    }
+    if let Some(ring) = nav::ring(state) {
+        window = window.push(ring);
     }
     window.into()
 }
@@ -1348,6 +1444,14 @@ pub fn subscription(state: &State) -> Subscription<Message> {
     } else {
         Subscription::none()
     };
+    // The pad is read only while the launcher is focused and visible (the game's start hides
+    // the window); the text-focus poll is cheap and only runs while something is on screen.
+    let gamepad = nav::subscription(state);
+    let nav_poll = if state.visible && !state.game.is_live() {
+        iced::time::every(Duration::from_millis(100)).map(|_| Message::NavPollText)
+    } else {
+        Subscription::none()
+    };
     Subscription::batch([
         keys,
         window_events,
@@ -1358,6 +1462,8 @@ pub fn subscription(state: &State) -> Subscription<Message> {
         mapper::subscription(state),
         nav_pad,
         room_code_focus,
+        gamepad,
+        nav_poll,
     ])
 }
 

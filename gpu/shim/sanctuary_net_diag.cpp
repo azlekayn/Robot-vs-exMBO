@@ -844,6 +844,9 @@ std::atomic<u64> g_write_failures{0};
 std::atomic<u64> g_cap_dropped{0};
 std::atomic<u64> g_max_queue_depth{0};
 std::atomic<bool> g_finalized{false};
+// True once the writer's one-time session record (module hashing) is on disk and the
+// writer loop can drain input. Test-only visibility; the shipped path never waits on it.
+std::atomic<bool> g_session_record_done{false};
 std::uintmax_t g_session_bytes = 0;
 bool g_session_capped = false;
 
@@ -1707,14 +1710,20 @@ void EmitHookCalls(u64 now) {
     }
 }
 
+void DrainInputRecords();
+
 void DrainControlQueue() {
-    std::deque<BattleControl> batch;
-    {
-        std::lock_guard lock(g_control_queue_mutex);
-        batch.swap(g_control_queue);
-        g_control_pending.store(false, std::memory_order_release);
-    }
-    for (const BattleControl& control : batch) {
+    for (;;) {
+        BattleControl control;
+        {
+            std::lock_guard lock(g_control_queue_mutex);
+            if (g_control_queue.empty()) {
+                g_control_pending.store(false, std::memory_order_release);
+                return;
+            }
+            control = g_control_queue.front();
+            g_control_queue.pop_front();
+        }
         // Generation tags are monotonic and published in the same order as the mailbox.
         // Frames tagged with a closed generation are dropped by DrainInputRecords, so a
         // frame that was still in the input ring when the battle closed cannot leak into the
@@ -1723,7 +1732,15 @@ void DrainControlQueue() {
         if (control.kind == InputRecord::Kind::BattleStart) {
             FlushInputAggregate();
             FlightBeginBattle(control.ts_ns);
+            // Frames can already sit in the ring when the writer was busy (startup module
+            // hashing, a disk stall). Apply them to this generation before the next control.
+            DrainInputRecords();
         } else if (control.kind == InputRecord::Kind::BattleEnd) {
+            // An End must not overtake frames that were recorded during the battle. When the
+            // writer drains Start and End in one pass (shutdown after a delayed start), the
+            // old order flushed an empty ring and then dropped every queued frame by
+            // generation. Drain the closing generation first.
+            DrainInputRecords();
             FlightEndBattle(control.ts_ns, control.reason);
             FlushInputAggregate();
             const u64 now = NowNs();
@@ -1943,6 +1960,13 @@ extern "C" void sanctuary_net_diag_test_stall_writer(uint64_t ms) {
 
 extern "C" int sanctuary_net_diag_test_writer_stall_entered(void) {
     return g_test_writer_stall_entered.load(std::memory_order_acquire) ? 1 : 0;
+}
+
+// Test-only: true once the writer's one-time session record (module hashing) is written and
+// the writer loop can drain input. Lets a test start its timeline after the startup work
+// instead of racing it with a fixed sleep.
+extern "C" int sanctuary_net_diag_test_writer_ready(void) {
+    return g_session_record_done.load(std::memory_order_acquire) ? 1 : 0;
 }
 
 extern "C" void sanctuary_net_diag_test_fill_controls(int count) {
@@ -2313,6 +2337,7 @@ void MaybeCloseIdleBattle() {
 
 void WriterMain() {
     WriteSessionRecord();
+    g_session_record_done.store(true, std::memory_order_release);
     auto last_frame = std::chrono::steady_clock::now();
     std::unique_lock lock(g_queue_mutex);
     for (;;) {
@@ -2384,6 +2409,7 @@ extern "C" int sanctuary_net_diag_start(const char* user_dir, const char* title,
     }
     g_started.store(true, std::memory_order_release);
     g_finalized.store(false, std::memory_order_release);
+    g_session_record_done.store(false, std::memory_order_release);
 
     const char* optin = std::getenv("EXMBO_NET_DIAGNOSTICS");
     if (!optin || std::strcmp(optin, "1") != 0) {
@@ -2514,6 +2540,16 @@ extern "C" int sanctuary_net_diag_start(const char* user_dir, const char* title,
     g_stop.store(false, std::memory_order_release);
     g_thread = std::thread(WriterMain);
     std::atexit(ShutdownThunk);
+#ifdef RD_TESTING
+    // Test builds only: do not let a test timeline race the one-time session record (module
+    // hashing) that runs on the writer thread. The shipped writer stays non-blocking so the
+    // game/network startup thread is never delayed.
+    const auto ready_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (!g_session_record_done.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < ready_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+#endif
     return 1;
 }
 

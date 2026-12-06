@@ -48,6 +48,7 @@
  * (Static analysis: ~/mbon-scratch/decomp2/FINDINGS.md of the port's notes.) */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "input_policy.h"
 #include "gpu/exmbogpu.h"
 #include <SDL3/SDL.h>
 #include <pthread.h>
@@ -80,6 +81,8 @@ typedef struct {
     Box row0; float row_step;        /* the first row's box, and the distance between rows */
     /* Dialogs */
     uint64_t dialog_vtable;
+    /* The title screen: SEQ::CSeqMenuTitleLogo, the same object on both 1.15 releases. */
+    uint64_t title_vtable;
     struct { uint64_t selector[3], slider[3], button[3], icon[2]; } parts; /* component vtables */
 } Game;
 
@@ -88,12 +91,12 @@ static const Game games[]={
      * tab and row reset to 0 on a tab change; the tabs do not wrap. */
     {"CUSA18683",0x801dced00,0x801dcf400,
      0x801246948,0x528,0x52c,6,{424,660,890,1110,1344,1580,1840},88,168,{4,6,1,5,8,8},{500,246,1180,318},88,
-     0x801246840,{{0x801246370,0x801246460,0x8012463f8},{0x801246620,0x801246690,0x801246598},
+     0x801246840,0x801205b50,{{0x801246370,0x801246460,0x8012463f8},{0x801246620,0x801246690,0x801246598},
                   {0x801246768,0x801246308,0x801246700},{0x8012464c8,0x801246530}}},
     /* The US release: the 1.15 eboot has the same code and objects at these sites. */
     {"CUSA18758",0x801dced00,0x801dcf400,
      0x801246948,0x528,0x52c,6,{424,660,890,1110,1344,1580,1840},88,168,{4,6,1,5,8,8},{500,246,1180,318},88,
-     0x801246840,{{0x801246370,0x801246460,0x8012463f8},{0x801246620,0x801246690,0x801246598},
+     0x801246840,0x801205b50,{{0x801246370,0x801246460,0x8012463f8},{0x801246620,0x801246690,0x801246598},
                   {0x801246768,0x801246308,0x801246700},{0x8012464c8,0x801246530}}},
 };
 
@@ -140,6 +143,15 @@ static struct {
     int phase; uint64_t until; uint32_t held; /* phase 0 idle, 1 pressing `held`, 2 gap */
     size_t clicks, presses;
 } mp={.target_tab=-1,.target_row=-1,.target_part=-1,.target_item=-1,.hover_a=-1,.hover_b=-1};
+static uint64_t title_screen; /* the live title task, 0 when not up */
+static int title_logged;
+
+/* Same opt-in switch as runtime_pad.c: stdout only, never the net-diag / Collect-logs files. */
+static int edge_log(void) {
+    static int on=-1;
+    if (on<0) { const char *e=getenv("EXMBO_INPUT_EDGE_LOG"); on=e && e[0]=='1'; }
+    return on;
+}
 
 static struct { bool on, down, right, moved; float x, y; int wheel; } script;
 void runtime_menu_pointer_script(int on, float x, float y, int down, int right, int wheel) {
@@ -177,6 +189,9 @@ static struct {
 static unsigned char *base;   /* the image, when the hooks are in */
 static bool hooked_menu, hooked_dialog;
 static size_t hooked_moves;
+/* The title task's vtable and constructor are checked once, at install. A build whose bytes do
+ * not match gets no title prompt (the rest of the pointer still works). */
+static int title_signature;
 
 static void post(uint64_t screen, enum ReqKind kind, int a, int b, uint64_t component) {
     pthread_mutex_lock(&req_lock);
@@ -330,7 +345,26 @@ static bool hook_site(unsigned char *image, size_t size, const HookSite *s, void
     memcpy(image+s->site+1,&rel,4);
     return true;
 }
+/* The title task is built by the `lea rax, [rip+...]` at image 0xd3a24, which names the vtable at
+ * 0x1205b50; its typeinfo pointer sits just before it and its first slot is CSeqMenuTitleLogo's
+ * destructor. All three are exact on both 1.15 releases (their .text and .rodata are identical).
+ * The live object is found by the same task-table scan as the main menu and dialogs. */
+static int title_signature_ok(const unsigned char *image, size_t size) {
+    const size_t lea=0xd3a24, vtable=0x1205b50, typeinfo=0x1205b48;
+    if (lea+7>size || vtable+8>size || typeinfo+8>size) return 0;
+    if (image[lea]!=0x48 || image[lea+1]!=0x8d || image[lea+2]!=0x05) return 0;
+    int32_t rel;
+    memcpy(&rel,image+lea+3,4);
+    if ((uint64_t)((int64_t)lea+7+rel)!=vtable) return 0;
+    const uint64_t base=(uint64_t)(uintptr_t)image;
+    uint64_t ti=0, slot=0;
+    memcpy(&ti,image+typeinfo,8);
+    memcpy(&slot,image+vtable,8);
+    return ti==base+0x1205c10 && slot==base+0xe6ec0;
+}
+
 int runtime_menu_pointer_install(unsigned char *image, size_t size, unsigned char *page, size_t page_size) {
+    title_signature=title_signature_ok(image,size);
     if (getenv("EXMBO_MENU_HOOKS") && !strcmp(getenv("EXMBO_MENU_HOOKS"),"0")) return 0;
     if (page_size<64) return 0;
     memset(page,0xcc,page_size);
@@ -343,9 +377,9 @@ int runtime_menu_pointer_install(unsigned char *image, size_t size, unsigned cha
 }
 
 /* ---------------------------------------------------------------- screens --- */
-/* The live main menu and the active dialog (0 when not up). */
-static void find_screens(const Game *g, uint64_t *menu, uint64_t *dialog) {
-    *menu=*dialog=0;
+/* The live main menu, active dialog and title task (0 when not up). */
+static void find_screens(const Game *g, uint64_t *menu, uint64_t *dialog, uint64_t *title) {
+    *menu=*dialog=*title=0;
     uint64_t table[MAX_TABLE];
     const size_t n=(size_t)(g->registry_end-g->registry)/8;
     if (n>MAX_TABLE || !guest_read(g->registry,table,n*8)) return;
@@ -356,7 +390,7 @@ static void find_screens(const Game *g, uint64_t *menu, uint64_t *dialog) {
         else if (vt==g->dialog_vtable) {
             uint8_t flags[2]; /* active, hidden */
             if (guest_read(table[i]+0x528,flags,2) && flags[0] && !flags[1]) *dialog=table[i];
-        }
+        } else if (title_signature && vt==g->title_vtable) *title=table[i];
     }
 }
 
@@ -537,6 +571,7 @@ static uint32_t dialog(const Game *g, uint64_t window, const Input *in, uint64_t
         const Part *p=hit>=0 ? &parts[hit] : NULL;
         const Box b=p ? part_box(p,dialog_top(parts,n)) : (Box){0};
         bool aim=false; /* the selection should go to hit/item */
+        int post_item=item;
         if (in->clicked && p) {
             clear_targets(); mp.target_part=hit; mp.target_item=item; ++mp.clicks; aim=true;
             /* A slider's right arrow (the last 70 px of its row) raises it; elsewhere a click focuses it. */
@@ -546,7 +581,11 @@ static uint32_t dialog(const Game *g, uint64_t window, const Input *in, uint64_t
             clear_targets(); ++mp.clicks;
             if (p && p->kind==PART_SLIDER) { mp.target_part=hit; mp.action=ACT_LEFT; mp.adjust=1; aim=true; } /* lowers it */
             else mp.action=ACT_CIRCLE; /* back */
-        } else if (in->wheel && p && p->kind==PART_SLIDER) {
+        } else if (in->wheel && p && p->kind==PART_SLIDER &&
+                   exmbo_wheel_adjusts(true,mp.hover_a,hit)) {
+            /* The wheel adjusts a SpinEdit (the room type, a volume) only once the pointer is
+             * already resting on it: a notch that arrives while the cursor enters the row, or a
+             * stray notch while the mouse is hidden, must not move a game setting. */
             if (mp.target_part!=hit || (mp.action!=ACT_LEFT && mp.action!=ACT_RIGHT)) { clear_targets(); mp.adjust=0; }
             mp.target_part=hit; aim=true;
             /* Notches the other way cancel those not yet played. */
@@ -555,9 +594,12 @@ static uint32_t dialog(const Game *g, uint64_t window, const Input *in, uint64_t
             if (!mp.adjust) mp.action=ACT_NONE;
         } else if (in->moved && p && mp.action==ACT_NONE && (hit!=mp.hover_a || item!=mp.hover_b)) { /* hover */
             mp.hover_a=hit; mp.hover_b=item; aim=true;
-            if (!hooked_dialog) { mp.target_part=hit; mp.target_item=item; mp.steps=0; }
+            /* Hovering a list focuses it for the help line; its value changes on a click, not
+             * because the pointer crossed the rows (a room setting must not toggle by itself). */
+            post_item=exmbo_hover_item(p->kind==PART_SELECTOR,item);
+            if (!hooked_dialog) { mp.target_part=hit; mp.target_item=post_item; mp.steps=0; }
         }
-        if (aim && hooked_dialog) post(window,REQ_FOCUS,hit,item,parts[hit].addr);
+        if (aim && hooked_dialog) post(window,REQ_FOCUS,hit,post_item,parts[hit].addr);
         return 0;
     }
     if (mp.action==ACT_CIRCLE) { clear_targets(); return BTN_CIRCLE; }
@@ -588,6 +630,7 @@ static uint32_t dialog(const Game *g, uint64_t window, const Input *in, uint64_t
 }
 
 int runtime_menu_pointer_active(void) { return mp.active; }
+int runtime_menu_pointer_title(void) { return title_screen!=0; }
 
 /* Buttons to add to player 1's pad at `now`. gamepad: buttons pressed on a gamepad this read;
  * moved: mouse movement since the last call, in px; wheel: notches since then (up positive). */
@@ -601,8 +644,14 @@ uint32_t runtime_menu_pointer(uint64_t now, uint32_t gamepad, float moved, int w
     }
     const Game *g=game;
     if (!g) return 0;
-    uint64_t menu, window;
-    find_screens(g,&menu,&window);
+    uint64_t menu, window, title;
+    find_screens(g,&menu,&window,&title);
+    /* A title task seen behind a live menu/dialog is not the screen in front. */
+    title_screen=(title && !menu && !window) ? title : 0;
+    if (title_screen && !title_logged) {
+        title_logged=1;
+        printf("Runtime: title screen detected (Circle/B opens the quit prompt)\n");
+    }
     const uint64_t screen=window ? window : menu; /* a dialog is in front */
     if (!screen) {
         if (mp.screen) { set_active(false); mp.phase=0; mp.held=0; }
@@ -612,14 +661,23 @@ uint32_t runtime_menu_pointer(uint64_t now, uint32_t gamepad, float moved, int w
     if (screen!=mp.screen) { mp.screen=screen; clear_targets(); mp.hover_a=mp.hover_b=-1; cancel_request(); }
     if (script.moved) { moved+=MOVE_PX; script.moved=false; }
     wheel+=script.wheel; script.wheel=0;
-    if (gamepad) set_active(false);
-    else if (moved>=MOVE_PX || wheel) set_active(true);
+    if (gamepad) {
+        set_active(false);
+    } else if (!mp.active && exmbo_menu_pointer_activates(moved>=MOVE_PX,wheel!=0)) {
+        set_active(true);
+        if (edge_log()) printf("Runtime: menu pointer active (movement %.0f px, wheel %d)\n",moved,wheel);
+    }
     const SDL_MouseButtonFlags buttons=script.on ? 0 : SDL_GetMouseState(NULL,NULL);
     const bool down=script.on ? script.down : (buttons & SDL_BUTTON_LMASK)!=0;
     const bool right=script.on ? script.right : (buttons & SDL_BUTTON_RMASK)!=0;
     Input in={.clicked=down && !mp.was_down, .right=right && !mp.was_right, .moved=moved>0, .wheel=wheel, .now=now};
     mp.was_down=down; mp.was_right=right;
-    if (!mp.active) return 0;
+    if (!mp.active) {
+        /* A wheel notch alone no longer wakes the pointer; say so once, so a stray notch in the
+         * reproduction log is accounted for instead of looking like a missing event. */
+        if (wheel && edge_log()) puts("Runtime: menu pointer idle; wheel notch ignored (no movement)");
+        return 0;
+    }
     in.have=pointer(&in.x,&in.y);
     if (!in.have) in.clicked=in.right=false, in.wheel=0;
 

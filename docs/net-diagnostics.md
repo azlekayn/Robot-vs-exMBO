@@ -31,7 +31,7 @@ chmod'd; missing ancestors are created by the process umask. The JSONL itself is
 | record | content |
 |---|---|
 | `session` | schema, session start time, a random session id, pid, platform/arch, param.sfo title/serial, mode, SHA-256 of probe/GPU/net module, and the measured writer-side `hash_ms` |
-| `event` | sign-in/out, matching context, room create/join/leave, room member join/leave, signaling P2P pending/established/teardown, module load |
+| `event` | sign-in/out, matching context, room create/join/leave, room member join/leave, signaling P2P pending/established/teardown, `signaling/unresolved_endpoint` (a member whose UDP endpoint the matching server has not published yet, throttled to one record per 5 s with the number of warnings folded in), `matching/unauthorized` (a request rejected because the session is not signed in), `signaling/relay_selected` (an unreachable member is now carried through a room peer; fields are the room/member/relay aliases and `basis=rtt`), `signaling/relay_released` (the pair went direct, lost its relay, or the relay was disabled), `signaling/relay_delivery` (first relayed frame from a member arrived), `signaling/relay_traffic` (first outbound game datagram wrapped for a relayed pair), module load |
 | `p2p_peer` | once per second per UDP peer: tx/rx packets and wire bytes, packets/s, inter-arrival jitter EWMA, gaps (> 100 ms), matching2 handshake RTT when available |
 | `frame` | once per second: presented-frame min/avg/max/p99, stalls over 25 ms, and the raw samples |
 | `input` | input-timing records: per-frame detail, per-second aggregates, baseline windows, captures and battle-end markers. Only counters and timings; never button, stick or controller contents. |

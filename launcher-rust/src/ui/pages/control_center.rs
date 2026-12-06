@@ -301,8 +301,8 @@ pub fn poll(state: &mut State) -> Option<Message> {
     let mut step = None;
     if live.device.is_some() {
         let fresh = live.read();
-        // No tab change while a remap waits (the press is its input) or the drift is measured.
-        if live.drift.is_none() {
+        // Gilrs handles navigation when it is available; SDL only keeps the gamepad view.
+        if !crate::ui::nav::pad_available() && live.drift.is_none() {
             step = shoulder_step(state, &fresh);
         }
         live.measure();
@@ -342,7 +342,12 @@ impl State {
 }
 
 fn nav_wanted(state: &State) -> bool {
-    state.focused
+    // Gilrs reads the pad for navigation now. SDL is still opened on Game > Players so the
+    // connected controllers can be listed with their profiles, and on every page when gilrs
+    // could not start (the old A/B/LB/RB fallback).
+    let listing = state.page == Page::Game;
+    (listing || !crate::ui::nav::pad_available())
+        && state.focused
         && state.visible
         && state.splash.done
         && state.setup.is_none()
@@ -426,7 +431,9 @@ pub fn nav_poll(state: &mut State) -> Option<Message> {
     let mut step = None;
     if nav.device.is_some() {
         let fresh = nav.read();
-        step = shoulder_step(state, &fresh);
+        if !crate::ui::nav::pad_available() {
+            step = shoulder_step(state, &fresh);
+        }
     } else {
         nav.scan += 1;
         if nav.scan >= SCAN_POLLS {
@@ -1135,6 +1142,7 @@ pub fn profile_section<'a>(state: &State, lang: &str) -> Element<'a, Message> {
     if naming {
         chooser = chooser.push(
             text_input(&tr(lang, "New profile name"), &view.profile_name)
+                .id("text:profile_name")
                 .on_input(|name| Message::Controls(ControlsMessage::ProfileName(name)))
                 .on_submit(Message::Controls(ControlsMessage::ProfileSave))
                 .width(180)
