@@ -7,11 +7,13 @@ unsigned char *runtime_image_base(void) { return NULL; }
 /* The settings menu of the GPU library restarts through probe.c, which tests do not link. */
 void runtime_restart(void) { abort(); }
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <sys/stat.h>
 #include <time.h>
 
 typedef int (ABI *Register)(GuestCallback);
@@ -399,6 +401,172 @@ static void direct_memory_many_blocks(void) {
     for (uint64_t i=0;i<count;++i) assert(release((uint64_t)block[i],piece)==0);
     free(block);
 }
+static void host_paths(void) {
+    /* A game on a network share reaches the runtime as \\?\UNC\host\share\..., where '/' is not
+     * a separator: every "%s/%s" join named nothing and the probe read no param.sfo (title and
+     * serial UNKNOWN). "\\"-rooted paths are rewritten; other paths keep their '/'. */
+    char extended[]="\\\\?\\UNC\\server\\share\\game/sce_sys/param.sfo";
+    runtime_host_path(extended);
+    assert(!strcmp(extended,"\\\\?\\UNC\\server\\share\\game\\sce_sys\\param.sfo"));
+    char unc[]="\\\\server\\share\\game/sce_sys";
+    runtime_host_path(unc);
+    assert(!strcmp(unc,"\\\\server\\share\\game\\sce_sys"));
+    char drive[]="C:/games/x";
+    runtime_host_path(drive);
+    assert(!strcmp(drive,"C:/games/x"));
+    char relative[]="user/temp0";
+    runtime_host_path(relative);
+    assert(!strcmp(relative,"user/temp0"));
+    char guest[]="/app0/sce_sys";
+    runtime_host_path(guest);
+    assert(!strcmp(guest,"/app0/sce_sys"));
+    runtime_host_path(NULL);
+    /* The root prefix make_dirs must not create: "/", "C:", UNC and extended forms. */
+    assert(runtime_host_root("/a/b")==1);
+    assert(runtime_host_root("a/b")==0);
+    assert(runtime_host_root("C:/a")==2);
+    assert(runtime_host_root("C:\\a")==2);
+    assert(runtime_host_root("\\\\server\\share\\a")==strlen("\\\\server\\share\\"));
+    assert(runtime_host_root("\\\\?\\C:\\a")==strlen("\\\\?\\C:\\"));
+    assert(runtime_host_root("\\\\?\\UNC\\server\\share\\a")==strlen("\\\\?\\UNC\\server\\share\\"));
+    /* A bare UNC root has no trailing separator: skip the whole path, do not walk into it. */
+    assert(runtime_host_root("\\\\server\\share")==strlen("\\\\server\\share"));
+    /* "UNC" may be spelled in any case, as Windows accepts it. */
+    assert(runtime_host_root("\\\\?\\unc\\server\\share\\a")==strlen("\\\\?\\unc\\server\\share\\"));
+    /* End to end through the mount table: a \\?\ mount host yields a native host path. */
+    assert(runtime_file_mount("/unc","\\\\?\\UNC\\server\\share\\game")==0);
+    char moved[256]="";
+    assert(runtime_file_translate("/unc/sce_sys/param.sfo",moved,sizeof moved)==0);
+    assert(!strcmp(moved,"\\\\?\\UNC\\server\\share\\game\\sce_sys\\param.sfo"));
+    runtime_file_unmount("/unc");
+}
+static int path_exists(const char *path) { struct stat st; return !stat(path,&st); }
+static void make_path(const char *path) {
+    char buffer[600]; snprintf(buffer,sizeof buffer,"%s",path);
+    for (char *p=buffer+1;*p;++p) if (*p=='/') { *p=0; mkdir(buffer,0755); *p='/'; }
+    mkdir(buffer,0755);
+}
+/* The guest structs of the save-data API: fixed ABI, mirrored here to call the HLE. */
+typedef struct { char data[10]; char pad[6]; } TestTitleId;
+typedef struct { char data[32]; } TestDirName;
+typedef struct { char data[16]; } TestMountPoint;
+typedef struct { int32_t user; int32_t pad; const TestTitleId *title; const TestDirName *dir;
+                 uint32_t unused; uint8_t reserved[32]; int32_t pad2; } TestDelete;
+typedef struct { int32_t user; int32_t pad; const TestTitleId *title; const TestDirName *dir;
+                 const void *fingerprint; uint64_t blocks; uint32_t mode; uint8_t reserved[32]; } TestMount1;
+typedef struct { TestMountPoint point; uint64_t required_blocks; uint32_t unused, status;
+                 uint8_t reserved[28]; int32_t pad; } TestMountResult;
+typedef struct { int32_t user; int32_t pad; const TestTitleId *title; const TestDirName *dir;
+                 uint32_t key, order; uint8_t reserved[32]; } TestSearchCond;
+typedef struct { uint32_t hits; int32_t pad; TestDirName *names; uint32_t names_capacity, set_count;
+                 void *params, *infos; uint8_t reserved[12]; int32_t pad2; } TestSearchResult;
+_Static_assert(sizeof(TestTitleId)==16 && sizeof(TestDelete)==64,"guest save-data layouts");
+_Static_assert(sizeof(TestMount1)==80 && sizeof(TestMountResult)==64,"guest mount layouts");
+_Static_assert(sizeof(TestSearchCond)==64 && sizeof(TestSearchResult)==56,"guest search layouts");
+typedef int32_t (ABI *SaveInitFn)(const void *);
+typedef int32_t (ABI *SaveDeleteFn)(const TestDelete *);
+typedef int32_t (ABI *SaveMountFn)(const TestMount1 *, TestMountResult *);
+typedef int32_t (ABI *SaveUmountFn)(const TestMountPoint *);
+typedef int32_t (ABI *SaveSearchFn)(const TestSearchCond *, TestSearchResult *);
+static void guest_paths(void) {
+    /* A guest path may not walk up with either separator: each becomes host syntax. ':' is
+     * host syntax only on Windows (a drive letter / NTFS stream); PS4/FreeBSD allows it. */
+    char out_path[256]="";
+    assert(runtime_file_mount("/gp","\\\\?\\UNC\\server\\share\\game")==0);
+    assert(runtime_file_translate("/gp/../x",out_path,sizeof out_path)==EACCES);
+    assert(runtime_file_translate("/gp/..\\..\\x",out_path,sizeof out_path)==EACCES);
+    assert(runtime_file_translate("/gp/a\\..\\b",out_path,sizeof out_path)==EACCES);
+#ifdef _WIN32
+    assert(runtime_file_translate("/gp/a:b",out_path,sizeof out_path)==EACCES);
+#else
+    assert(runtime_file_translate("/gp/a:b",out_path,sizeof out_path)==0);
+#endif
+    assert(runtime_file_translate("/gp/a.b",out_path,sizeof out_path)==0);
+    assert(runtime_file_translate("/gp/a..b",out_path,sizeof out_path)==0);
+    runtime_file_unmount("/gp");
+}
+static void savedata_paths(void) {
+    const char *tmpdir=getenv("TMPDIR");
+    if (!tmpdir || !*tmpdir) tmpdir=".";
+    char home_template[600], escape_template[600];
+    snprintf(home_template,sizeof home_template,"%s/unc-save-XXXXXX",tmpdir);
+    snprintf(escape_template,sizeof escape_template,"%s/unc-escape-XXXXXX",tmpdir);
+    char *home=mkdtemp(home_template), *outside=mkdtemp(escape_template);
+    assert(home && outside);
+    runtime_file_configure(".",home);
+    runtime_savedata_configure("CUSA18758");
+    SaveInitFn init=GET(SaveInitFn,"ZkZhskCPXFw#libSceSaveData");
+    SaveDeleteFn del=GET(SaveDeleteFn,"S1GkePI17zQ#libSceSaveData");
+    SaveMountFn mount=GET(SaveMountFn,"32HQAQdwM2o#libSceSaveData");
+    SaveUmountFn umount=GET(SaveUmountFn,"BMR4F-Uek3E#libSceSaveData");
+    SaveSearchFn search=GET(SaveSearchFn,"dyIhnXq-0SM#libSceSaveData");
+    assert(init && del && mount && umount && search && init(NULL)==0);
+    char base[700], keep[760], gone[760], meta[760], marker[760];
+    snprintf(base,sizeof base,"%s/savedata/2/CUSA18758",home);
+    snprintf(keep,sizeof keep,"%s/keep.txt",base);
+    snprintf(gone,sizeof gone,"%s/gone",base);
+    snprintf(meta,sizeof meta,"%s/gone.sce_sys",base);
+    make_path(base); make_path(gone); make_path(meta);
+    FILE *file=fopen(keep,"wb"); assert(file); fclose(file);
+    snprintf(marker,sizeof marker,"%s/inside.txt",outside);
+    file=fopen(marker,"wb"); assert(file); fclose(file);
+    const char *outside_name=strrchr(outside,'/');
+    outside_name=outside_name ? outside_name+1 : outside;
+    TestTitleId empty={{0},{0}}, bad={"../../..",{0}}, good={"CUSA18758",{0}};
+    /* An empty or zero-filled TitleId means "use the host title" (the API also takes NULL):
+     * read-only mount, canonical /savedata<N> unmount, delete and search. */
+    TestDirName mount_name; memset(&mount_name,0,sizeof mount_name);
+    snprintf(mount_name.data,sizeof mount_name.data,"mnt");
+    char mount_path[760]; snprintf(mount_path,sizeof mount_path,"%s/mnt",base); make_path(mount_path);
+    TestMount1 empty_mount={2,0,&empty,&mount_name,NULL,0,1,{0}};
+    TestMountResult mounted; memset(&mounted,0,sizeof mounted);
+    assert(mount(&empty_mount,&mounted)==0);
+    assert(!strcmp(mounted.point.data,"/savedata0"));
+    assert(umount(&mounted.point)==0);
+    /* A malformed non-empty title is rejected before any path is built. */
+    TestMount1 bad_mount={2,0,&bad,&mount_name,NULL,0,1,{0}};
+    assert((uint32_t)mount(&bad_mount,&mounted)==0x809F0000u);
+    TestSearchCond bad_search={2,0,&bad,NULL,0,0,{0}};
+    TestSearchResult found; memset(&found,0,sizeof found);
+    assert((uint32_t)search(&bad_search,&found)==0x809F0000u);
+    /* A traversing TitleId is rejected, and the folder it would have removed stays. */
+    TestDirName victim; memset(&victim,0,sizeof victim);
+    snprintf(victim.data,sizeof victim.data,"%s",outside_name);
+    TestDelete escape={2,0,&bad,&victim,0,{0},0};
+    assert((uint32_t)del(&escape)==0x809F0000u);
+    assert(path_exists(outside) && path_exists(marker));
+    assert(path_exists(base) && path_exists(keep));
+    /* A valid title id still deletes its own save and the .sce_sys metadata beside it. */
+    TestDirName own; memset(&own,0,sizeof own);
+    snprintf(own.data,sizeof own.data,"gone");
+    TestDelete remove={2,0,&good,&own,0,{0},0};
+    assert(del(&remove)==0);
+    assert(!path_exists(gone) && !path_exists(meta));
+    assert(path_exists(base) && path_exists(keep));
+    /* Empty TitleId: delete and search use the host title as well. */
+    snprintf(gone,sizeof gone,"%s/empty",base);
+    snprintf(meta,sizeof meta,"%s/empty.sce_sys",base);
+    make_path(gone); make_path(meta);
+    TestDirName empty_dir; memset(&empty_dir,0,sizeof empty_dir);
+    snprintf(empty_dir.data,sizeof empty_dir.data,"empty");
+    TestDelete empty_delete={2,0,&empty,&empty_dir,0,{0},0};
+    assert(del(&empty_delete)==0);
+    assert(!path_exists(gone) && !path_exists(meta));
+    TestSearchCond empty_search={2,0,&empty,NULL,0,0,{0}};
+    memset(&found,0,sizeof found);
+    assert(search(&empty_search,&found)==0);
+    assert(found.hits>=1); /* listed <user>/savedata/2/CUSA18758, not UNKNOWN */
+    /* A full 10-byte field without a NUL is read bounded and still works (same nine chars). */
+    snprintf(gone,sizeof gone,"%s/nonul",base);
+    snprintf(meta,sizeof meta,"%s/nonul.sce_sys",base);
+    make_path(gone); make_path(meta);
+    TestTitleId nonul={{'C','U','S','A','1','8','7','5','8','X'},{0}};
+    TestDirName nonul_dir; memset(&nonul_dir,0,sizeof nonul_dir);
+    snprintf(nonul_dir.data,sizeof nonul_dir.data,"nonul");
+    TestDelete nonul_remove={2,0,&nonul,&nonul_dir,0,{0},0};
+    assert(del(&nonul_remove)==0);
+    assert(!path_exists(gone) && !path_exists(meta));
+}
 int main(int argc,char **argv) {
     runtime_start(0); assert(runtime_resolve("bzQExy189ZI#libc",0)==0);
     runtime_start(1);
@@ -433,6 +601,9 @@ int main(int argc,char **argv) {
     rw_lifecycle(); rw_concurrency(); rw_timeouts();
     many_regions_unmapped_at_once();
     direct_memory_many_blocks();
+    host_paths();
+    guest_paths();
+    savedata_paths();
     puts("PASS: callback lifecycle, guard ABI, mutex errors, shared direct memory, memory primitives, resolver scope");
     puts("PASS: direct memory above the old 4096-block table");
     return 0;

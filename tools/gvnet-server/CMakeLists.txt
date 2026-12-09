@@ -121,6 +121,14 @@ target_include_directories(gvnet-p2p-relay-loopback PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../gpu/bbnet/shadps4/core/libraries/network)
 target_compile_definitions(gvnet-p2p-relay-loopback PRIVATE EXMBO_TEST_NET)
 
+# Four-member room through the relay core with a fault-injecting in-process bus: port-0
+# destination, symmetric-NAT source port, mid-session endpoint change, host departure.
+add_executable(gvnet-p2p-relay-faults
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/p2p_relay_faults.cpp)
+target_include_directories(gvnet-p2p-relay-faults PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../gpu/bbnet/shadps4/core/libraries/network)
+target_compile_definitions(gvnet-p2p-relay-faults PRIVATE EXMBO_TEST_NET)
+
 add_executable(gvnet-p2p-bind-test
     ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/p2p_bind_policy_test.cpp)
 target_include_directories(gvnet-p2p-bind-test PRIVATE

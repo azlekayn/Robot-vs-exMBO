@@ -10,8 +10,15 @@ use crate::core::update::RELEASES_PAGE;
 /// The repository whose bug form the report opens, from the same build-time release page the
 /// updater uses. A public source build has no page, so there is no link.
 pub fn new_issue_url() -> Option<String> {
-    let page = RELEASES_PAGE.trim_end_matches('/');
-    (!page.is_empty()).then(|| format!("{page}/issues/new"))
+    issue_base_for(RELEASES_PAGE)
+}
+
+/// The repository's new-issue form for a release page such as `https://host/owner/repo/releases`:
+/// the issue form lives at the repository root, not under `/releases`.
+fn issue_base_for(releases_page: &str) -> Option<String> {
+    let page = releases_page.trim_end_matches('/');
+    let repo = page.strip_suffix("/releases").unwrap_or(page).trim_end_matches('/');
+    (!repo.is_empty()).then(|| format!("{repo}/issues/new"))
 }
 /// The log kept from the last failed start, beside `last_run.log`.
 pub const CRASH_LOG: &str = "last_crash.log";
@@ -238,6 +245,18 @@ mod tests {
         // A public source build has no release page, so the report has no link.
         if RELEASES_PAGE.is_empty() {
             assert!(issue_url("0.6.5", 139, log, None).is_none());
+        }
+    }
+
+    #[test]
+    fn the_issue_form_is_at_the_repository_root() {
+        let want = Some("https://bugs.example/owner/repo/issues/new".to_string());
+        assert_eq!(issue_base_for("https://bugs.example/owner/repo/releases"), want);
+        assert_eq!(issue_base_for("https://bugs.example/owner/repo/releases/"), want);
+        assert_eq!(issue_base_for("https://bugs.example/owner/repo"), want);
+        assert_eq!(issue_base_for(""), None);
+        if let Some(url) = new_issue_url() {
+            assert!(!url.contains("/releases/"), "{url}");
         }
     }
 

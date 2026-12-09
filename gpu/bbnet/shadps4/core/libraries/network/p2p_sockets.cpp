@@ -48,6 +48,9 @@ constexpr u16 kSignalingVPortNbo = 0xffff;
 constexpr u16 kStandardP2PPort = P2PRewritePolicy::kStandardP2PPort;
 constexpr size_t kVPortHeaderSize = 4;
 constexpr size_t kMaxUdpPayload = 65507;
+// Set by matching2: a locally delivered relayed game datagram is live evidence that the origin
+// member's endpoint works (review v4-2).
+std::atomic<void (*)(u32, u16)> g_relay_delivered_hook{nullptr};
 constexpr size_t kMaxP2PPayload = kMaxUdpPayload - kVPortHeaderSize;
 
 // Process-wide budget for all per-game virtual-socket queues; see p2p_queue.h.
@@ -548,28 +551,49 @@ public:
         return -1;
 #else
         if (!Start() || !IsValidSocket(host_socket) || (data == nullptr && len != 0) ||
-            len > kMaxP2PPayload || dest_addr_nbo == 0) {
+            len > kMaxP2PPayload) {
+            return -1;
+        }
+        if (dest_addr_nbo == 0) {
+            // Not an address at all: there is no member to attribute the send to, so it cannot be
+            // relayed either. Never guess a destination.
+            DiagSendRefused(0, dest_port_nbo, "zero_address");
             return -1;
         }
 
         // The matching server publishes a member's UDP endpoint as it knew it when the member
-        // joined, so a member whose own STUN ping had not registered yet arrives at port 0. Such
-        // a destination can never be sent to directly; if the member's first Offer/Accept has
-        // since taught us its real source endpoint (keyed by the port-0 advertisement), use that.
-        // Without a learned endpoint the send fails exactly as before, and the game sees
-        // EHOSTUNREACH instead of a packet going to port 0.
+        // joined, so a member whose own STUN ping had not registered yet arrives at port 0. If
+        // the member's first Offer/Accept has since taught us its real source endpoint (keyed by
+        // the port-0 advertisement), send there. Otherwise the pair is a relay candidate: the
+        // relay may have its own authenticated link to that member, and the outbound rule names
+        // the member id, not a port. Only when neither exists does the send fail (the game sees
+        // EHOSTUNREACH instead of a packet going to port 0).
         if (dest_port_nbo == 0) {
             u32 learned_addr_nbo = 0;
             u16 learned_port_nbo = 0;
-            if (!ObservedPeerEndpoint(dest_addr_nbo, 0, &learned_addr_nbo, &learned_port_nbo) ||
-                learned_port_nbo == 0) {
+            if (ObservedPeerEndpoint(dest_addr_nbo, 0, &learned_addr_nbo, &learned_port_nbo) &&
+                learned_port_nbo != 0) {
+                if (!learned_port_logged.exchange(true)) {
+                    LOG_INFO(Lib_Net,
+                             "P2P: sending to a peer's learned endpoint (advertised port 0)");
+                }
+                dest_addr_nbo = learned_addr_nbo;
+                dest_port_nbo = learned_port_nbo;
+            } else {
+                u16 relay_dst_member = 0;
+                u16 relay_member = 0;
+                u32 relay_addr_nbo = 0;
+                u16 relay_port_nbo = 0;
+                if (dest_vport_nbo != kSignalingVPortNbo &&
+                    RelayPrepare(dest_addr_nbo, 0, &relay_dst_member, &relay_member,
+                                 &relay_addr_nbo, &relay_port_nbo)) {
+                    return SendRelayFrame(source_vport_nbo, dest_vport_nbo, data, len,
+                                          relay_dst_member, relay_member, relay_addr_nbo,
+                                          relay_port_nbo);
+                }
+                DiagSendRefused(dest_addr_nbo, 0, "zero_endpoint");
                 return -1;
             }
-            if (!learned_port_logged.exchange(true)) {
-                LOG_INFO(Lib_Net, "P2P: sending to a peer's learned endpoint (advertised port 0)");
-            }
-            dest_addr_nbo = learned_addr_nbo;
-            dest_port_nbo = learned_port_nbo;
         }
 
         const u32 original_dest_addr_nbo = dest_addr_nbo;
@@ -647,46 +671,9 @@ public:
         if (dest_vport_nbo != kSignalingVPortNbo &&
             RelayPrepare(dest_addr_nbo, dest_port_nbo, &relay_dst_member, &relay_member,
                          &relay_addr_nbo, &relay_port_nbo)) {
-            P2PRelayPolicy::Header header{};
-            const u16 self_member = RelaySelfMember();
-            RelaySelfEndpoint(&header.src_addr_nbo, &header.src_port_nbo);
-            header.src_member = self_member;
-            header.dst_member = relay_dst_member;
-            header.relay_member = relay_member;
-            header.src_vport = source_vport_nbo;
-            std::vector<u8> out(kVPortHeaderSize + sizeof(header) + len);
-            const u16 relay_vport = P2PRelayPolicy::kRelayVPort;
-            std::memcpy(out.data(), &relay_vport, sizeof(relay_vport));
-            std::memcpy(out.data() + sizeof(relay_vport), &dest_vport_nbo,
-                        sizeof(dest_vport_nbo));
-            std::memcpy(out.data() + kVPortHeaderSize, &header, sizeof(header));
-            if (len != 0) {
-                std::memcpy(out.data() + kVPortHeaderSize + sizeof(header), data, len);
-            }
-            sockaddr_in relay_dest{};
-            relay_dest.sin_family = AF_INET;
-            relay_dest.sin_addr.s_addr = relay_addr_nbo;
-            relay_dest.sin_port = relay_port_nbo;
-            const auto relay_rc =
-                ::sendto(host_socket, reinterpret_cast<const char*>(out.data()),
-                         static_cast<int>(out.size()), 0,
-                         reinterpret_cast<const sockaddr*>(&relay_dest), sizeof(relay_dest));
-            if (relay_rc < 0) {
-                LOG_DEBUG(Lib_Net, "P2P relay sendto failed error={} member={} relay={}",
-                          LastSocketError(), relay_dst_member, relay_member);
-                return -1;
-            }
-            {
-                std::lock_guard lock(relay_mutex);
-                relay_core.RecordSend(relay_dst_member, relay_member);
-            }
-            if (!relay_send_logged.exchange(true)) {
-                LOG_INFO(Lib_Net,
-                         "P2P: relaying game traffic for an unreachable member through a room peer");
-            }
-            DiagOnSend(relay_dest.sin_addr.s_addr, relay_dest.sin_port, out.size());
-            sanctuary_net_diag_input_net_send(static_cast<uint32_t>(out.size()));
-            return static_cast<int>(len);
+            return SendRelayFrame(source_vport_nbo, dest_vport_nbo, data, len,
+                                  relay_dst_member, relay_member, relay_addr_nbo,
+                                  relay_port_nbo);
         }
 
         std::vector<u8> framed(kVPortHeaderSize + len);
@@ -1092,6 +1079,7 @@ private:
     std::atomic<bool> relay_send_logged{false};
     std::atomic<bool> relay_deliver_logged{false};
     std::atomic<bool> relay_forward_logged{false};
+    std::atomic<s64> last_send_refused_ms{0};
     std::atomic<u32> self_addr{0};
     std::atomic<u16> self_port{0};
 
@@ -1116,16 +1104,16 @@ private:
     P2PRelayTransport::Core relay_core;
 
 public:
-    void ConfigureRelay(u16 self_member, u64 room_id, u64 epoch,
+    bool ConfigureRelay(u16 self_member, u64 room_id, u64 epoch,
                         const P2PRelayMember* members, u32 member_count,
                         const P2PRelayRule* rules, u32 rule_count, const P2PRelayGrant* grants,
                         u32 grant_count) {
         std::lock_guard lock(relay_mutex);
         if (member_count > 32 || rule_count > 32 || grant_count > 64) {
-            return;
+            return false;
         }
-        relay_core.Configure(self_member, room_id, epoch, members, member_count, rules,
-                             rule_count, grants, grant_count);
+        return relay_core.Configure(self_member, room_id, epoch, members, member_count, rules,
+                                    rule_count, grants, grant_count);
     }
 
     void ClearRelay() {
@@ -1157,6 +1145,73 @@ public:
     }
 
 private:
+    // Wrap one game datagram for the relay and send it. The header names the *member* ids; the
+    // endpoint in the header is this client's own best-known endpoint and is only informational
+    // (the destination never trusts it). Used both for a normal rule match and for a destination
+    // whose advertised endpoint is port 0.
+    int SendRelayFrame(u16 source_vport_nbo, u16 dest_vport_nbo, const void* data, u32 len,
+                       u16 dst_member, u16 relay_member, u32 relay_addr_nbo,
+                       u16 relay_port_nbo) {
+        P2PRelayPolicy::Header header{};
+        const u16 self_member = RelaySelfMember();
+        RelaySelfEndpoint(&header.src_addr_nbo, &header.src_port_nbo);
+        header.src_member = self_member;
+        header.dst_member = dst_member;
+        header.relay_member = relay_member;
+        header.src_vport = source_vport_nbo;
+        std::vector<u8> out(kVPortHeaderSize + sizeof(header) + len);
+        const u16 relay_vport = P2PRelayPolicy::kRelayVPort;
+        std::memcpy(out.data(), &relay_vport, sizeof(relay_vport));
+        std::memcpy(out.data() + sizeof(relay_vport), &dest_vport_nbo, sizeof(dest_vport_nbo));
+        std::memcpy(out.data() + kVPortHeaderSize, &header, sizeof(header));
+        if (len != 0) {
+            std::memcpy(out.data() + kVPortHeaderSize + sizeof(header), data, len);
+        }
+        sockaddr_in relay_dest{};
+        relay_dest.sin_family = AF_INET;
+        relay_dest.sin_addr.s_addr = relay_addr_nbo;
+        relay_dest.sin_port = relay_port_nbo;
+        const auto relay_rc =
+            ::sendto(host_socket, reinterpret_cast<const char*>(out.data()),
+                     static_cast<int>(out.size()), 0,
+                     reinterpret_cast<const sockaddr*>(&relay_dest), sizeof(relay_dest));
+        if (relay_rc < 0) {
+            LOG_DEBUG(Lib_Net, "P2P relay sendto failed error={} member={} relay={}",
+                      LastSocketError(), dst_member, relay_member);
+            return -1;
+        }
+        {
+            std::lock_guard lock(relay_mutex);
+            relay_core.RecordSend(dst_member, relay_member);
+        }
+        if (!relay_send_logged.exchange(true)) {
+            LOG_INFO(Lib_Net,
+                     "P2P: relaying game traffic for an unreachable member through a room peer");
+        }
+        DiagOnSend(relay_dest.sin_addr.s_addr, relay_dest.sin_port, out.size());
+        sanctuary_net_diag_input_net_send(static_cast<uint32_t>(out.size()));
+        return static_cast<int>(len);
+    }
+
+    // At most one `send_refused` line per second: the playtest logged 1201 sys_sendto 65 lines
+    // per episode without ever naming why the destination was refused.
+    void DiagSendRefused(u32 dest_addr_nbo, u16 dest_port_nbo, const char* reason) {
+        if (!sanctuary_net_diag_enabled()) {
+            return;
+        }
+        const s64 now = RelayNowMs();
+        s64 last = last_send_refused_ms.load(std::memory_order_relaxed);
+        if (last != 0 && now - last < 1000) {
+            return;
+        }
+        if (!last_send_refused_ms.compare_exchange_strong(last, now)) {
+            return;
+        }
+        const std::string fields = std::string("\"reason\":\"") + reason + "\"";
+        sanctuary_net_diag_peer_event("p2p", "send_refused", dest_addr_nbo, dest_port_nbo,
+                                      fields.c_str());
+    }
+
     bool RelayPrepare(u32 dest_addr_nbo, u16 dest_port_nbo, u16* dst_member, u16* relay_member,
                       u32* relay_addr_nbo, u16* relay_port_nbo) {
         std::lock_guard lock(relay_mutex);
@@ -1201,6 +1256,10 @@ private:
                          result.delivery.src_addr_nbo, result.delivery.src_port_nbo,
                          result.delivery.payload,
                          static_cast<u32>(result.delivery.payload_size));
+            // Relayed game traffic from a member is live evidence that its endpoint works.
+            if (auto* hook = g_relay_delivered_hook.load(std::memory_order_acquire)) {
+                hook(result.delivery.src_addr_nbo, result.delivery.src_port_nbo);
+            }
             sanctuary_net_diag_input_net_recv(static_cast<uint32_t>(size));
             return;
         }
@@ -1831,6 +1890,12 @@ void P2PClearPeerEndpoints() {
     P2PTransport::Instance().ClearPeerEndpoints();
 }
 
+bool P2PObservedPeerEndpoint(u32 signaled_addr_nbo, u16 signaled_port_nbo, u32* out_addr_nbo,
+                             u16* out_port_nbo) {
+    return P2PTransport::Instance().ObservedPeerEndpoint(signaled_addr_nbo, signaled_port_nbo,
+                                                          out_addr_nbo, out_port_nbo);
+}
+
 void P2PLearnPeerEndpoint(u32 signaled_addr_nbo, u16 signaled_port_nbo, u32 observed_addr_nbo,
                           u16 observed_port_nbo) {
     P2PTransport::Instance().LearnPeerEndpoint(signaled_addr_nbo, signaled_port_nbo,
@@ -1881,12 +1946,17 @@ void P2PSetPeerRtt(u32 addr, u16 port, s32 rtt_us) {
     P2PTransport::Instance().DiagSetPeerRtt(addr, port, rtt_us);
 }
 
-void P2PRelayConfigure(u16 self_member, u64 room_id, u64 epoch,
+void P2PSetRelayDeliveredHook(void (*hook)(u32 src_addr_nbo, u16 src_port_nbo)) {
+    g_relay_delivered_hook.store(hook, std::memory_order_release);
+}
+
+bool P2PRelayConfigure(u16 self_member, u64 room_id, u64 epoch,
                        const P2PRelayMember* members, u32 member_count,
                        const P2PRelayRule* rules, u32 rule_count, const P2PRelayGrant* grants,
                        u32 grant_count) {
-    P2PTransport::Instance().ConfigureRelay(self_member, room_id, epoch, members, member_count,
-                                            rules, rule_count, grants, grant_count);
+    return P2PTransport::Instance().ConfigureRelay(self_member, room_id, epoch, members,
+                                                   member_count, rules, rule_count, grants,
+                                                   grant_count);
 }
 
 void P2PRelayClear() {

@@ -94,9 +94,12 @@ void runtime_file_configure(const char *app0,const char *user) {
     runtime_file_mount("/app0",app0);
     runtime_file_mount("/hostapp",app0);
     const char *writable[]={"temp0","download0","data"};
-    mkdir(user,0755);
+    snprintf(path,sizeof(path),"%s",user);
+    runtime_host_path(path);
+    mkdir(path,0755);
     for (int i=0;i<3;++i) {
         snprintf(path,sizeof(path),"%s/%s",user,writable[i]);
+        runtime_host_path(path);
         mkdir(path,0755);
         char guest[32]; snprintf(guest,sizeof(guest),"/%s",writable[i]);
         runtime_file_mount(guest,path);
@@ -108,8 +111,20 @@ static int translate(const char *guest,char *out,size_t size) {
     char buffer[1024];
     if (guest[0]!='/') snprintf(buffer,sizeof(buffer),"/app0/%s",guest);
     else snprintf(buffer,sizeof(buffer),"%s",guest);
-    for (const char *p=buffer;(p=strstr(p,".."));p+=2)
-        if ((p==buffer || p[-1]=='/') && (p[2]==0 || p[2]=='/')) return EACCES;
+    /* A guest path may not name a parent directory, with either separator (a host path is built
+     * from it, and '\' is a separator once it reaches Windows). Checked on the guest string,
+     * before the '/'->'\' rewrite. */
+    for (const char *p=buffer; *p;) {
+        const char *end=p;
+        while (*end && *end!='/' && *end!='\\') ++end;
+        const size_t n=(size_t)(end-p);
+        if (n==2 && p[0]=='.' && p[1]=='.') return EACCES;
+#ifdef _WIN32
+        /* ':' names a drive letter or an NTFS stream on Windows; PS4/FreeBSD paths allow it. */
+        if (memchr(p,':',n)) return EACCES;
+#endif
+        p = *end ? end+1 : end;
+    }
     pthread_mutex_lock(&lock);
     size_t best=0; const Mount *m=NULL;
     for (size_t i=0;i<mount_count;++i) {
@@ -124,11 +139,13 @@ static int translate(const char *guest,char *out,size_t size) {
     else if ((size_t)snprintf(out,size,"%s%s",m->host,buffer+best)>=size) result=ENAMETOOLONG;
     else if (layered) snprintf(rest,sizeof(rest),"%s",buffer+best);
     pthread_mutex_unlock(&lock);
+    if (!result) runtime_host_path(out);
     if (result==ENOENT) fprintf(stderr,"Runtime: no mount for guest path %s\n",guest);
     if (!result && layered) {
         HostStat s;
         char lower[1024];
         size_t n=(size_t)snprintf(lower,sizeof(lower),"%s%s",app0_lower,rest);
+        runtime_host_path(lower);
         if (host_stat(out,&s) && n<sizeof(lower) && n<size && !host_stat(lower,&s))
             snprintf(out,size,"%s",lower);
     }
@@ -143,6 +160,7 @@ static int lower_directory(const char *guest,char *out,size_t size) {
     else if (!strncmp(guest,"/hostapp",8) && (!guest[8] || guest[8]=='/')) rest=guest+8;
     if (!rest) return 0;
     if ((size_t)snprintf(out,size,"%s%s%s",app0_lower,rest[0] && rest[0]!='/' ? "/" : "",rest)>=size) return 0;
+    runtime_host_path(out);
     HostStat s;
     return !host_stat(out,&s) && S_ISDIR(s.st_mode);
 }
@@ -183,6 +201,7 @@ static Listing *list_directory(const char *path) {
         /* MinGW's dirent has no d_type. */
         char child[1100]; HostStat entry;
         snprintf(child,sizeof(child),"%s/%s",path,e->d_name);
+        runtime_host_path(child);
         l->types[l->count]=host_stat(child,&entry) ? 0 : S_ISDIR(entry.st_mode) ? 4 : S_ISREG(entry.st_mode) ? 8 : 0;
 #else
         unsigned char type=e->d_type;

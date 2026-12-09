@@ -132,6 +132,9 @@ enum class CommandType : u16 {
     GetScoreGameDataByAccId = 38,
     GetToken = 39,
     SetAppearOffline = 40,
+    // bbport: this capable client did not receive Notification 12, so it asks the server to
+    // use the legacy UDP binding rules for this session instead of never binding.
+    DeclareUdpLegacy = 41,
     // Matchmaking
     ContextStart = 100,
     CreateRoom = 101,
@@ -158,6 +161,7 @@ enum class NotificationType : u16 {
     FriendStatus = 8,
     RoomEvent = 10,
     RoomMessage = 11,
+    StunToken = 12,       // 8 raw bytes: our per-session UDP binding token (u64 LE)
     WebApiPushEvent = 17, // Generic NP WebApi push event
     ClientRejected = 19,  // The server is signing this client out and says why
 };
@@ -347,6 +351,13 @@ public:
     u32 GetAddrLocal() const;
     u32 GetAddrServer() const;
     bool IsMatching2Enabled() const;
+    // Per-session UDP binding token from the server (0 = none). The matching2 STUN ping appends
+    // it so only this authenticated session can create or move our UDP mapping.
+    u64 UdpToken() const { return m_udp_token.load(); }
+    // The login only advertises token capability when the client token path is wired. The
+    // default is true (the code path is compiled in); a test or a reduced build can clear it.
+    static void SetUdpTokenPathWired(bool wired);
+    static bool UdpTokenPathWired();
     u32 GetNumFriends() const;
     std::optional<std::string> GetFriendNpid(u32 index) const;
 
@@ -473,6 +484,11 @@ private:
     std::atomic<u32> m_addr_local{0};
     std::atomic<u32> m_addr_server{0};
     std::atomic<u32> m_server_protocol_version{0};
+    // Per-session UDP binding token from the server's StunToken notification. 0 until it
+    // arrives (or when the server/older server does not issue one).
+    std::atomic<u64> m_udp_token{0};
+    bool m_login_declared_udp_capable = false;
+    bool m_udp_legacy_sent = false;
     std::atomic<bool> m_matching2_enabled{false};
     std::atomic<bool> m_server_features_received{false};
     // Publishes the settled feature state. HandleServerFeaturesReply stores the capability

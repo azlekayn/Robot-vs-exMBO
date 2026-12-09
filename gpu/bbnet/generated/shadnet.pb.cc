@@ -4774,11 +4774,11 @@ constexpr LoginRequest::ParseTableT_ LoginRequest::InternalGenerateParseTable_(c
     {
       PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_._has_bits_),
       0, // no _extensions_
-      6, 56,  // max_field_number, fast_idx_mask
+      7, 56,  // max_field_number, fast_idx_mask
       offsetof(ParseTableT_, field_lookup_table),
-      4294967232,  // skipmap
+      4294967168,  // skipmap
       offsetof(ParseTableT_, field_entries),
-      6,  // num_field_entries
+      7,  // num_field_entries
       0,  // num_aux_entries
       offsetof(ParseTableT_, field_names),  // no aux_entries
       class_data,
@@ -4813,7 +4813,10 @@ constexpr LoginRequest::ParseTableT_ LoginRequest::InternalGenerateParseTable_(c
       {::_pbi::TcParser::FastV8S1,
        {48, 5, 0,
         PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.appear_offline_)}},
-      {::_pbi::TcParser::MiniParse, {}},
+      // bool udp_token_capable = 7;
+      {::_pbi::TcParser::FastV8S1,
+       {56, 6, 0,
+        PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.udp_token_capable_)}},
     }}, {{
       65535, 65535
     }}, {{
@@ -4829,6 +4832,8 @@ constexpr LoginRequest::ParseTableT_ LoginRequest::InternalGenerateParseTable_(c
       {PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.title_name_), _Internal::kHasBitsOffset + 4, 0, (0 | ::_fl::kFcOptional | ::_fl::kUtf8String | ::_fl::kRepAString)},
       // bool appear_offline = 6;
       {PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.appear_offline_), _Internal::kHasBitsOffset + 5, 0, (0 | ::_fl::kFcOptional | ::_fl::kBool)},
+      // bool udp_token_capable = 7;
+      {PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.udp_token_capable_), _Internal::kHasBitsOffset + 6, 0, (0 | ::_fl::kFcOptional | ::_fl::kBool)},
     }},
     // no aux_entries
     {{
@@ -4862,7 +4867,8 @@ inline constexpr LoginRequest::Impl_::Impl_(
         title_name_(
             &::google::protobuf::internal::fixed_address_empty_string,
             ::_pbi::ConstantInitialized()),
-        appear_offline_{false} {}
+        appear_offline_{false},
+        udp_token_capable_{false} {}
 
 template <typename>
 constexpr LoginRequest::LoginRequest(::_pbi::ConstantInitialized,
@@ -12305,7 +12311,13 @@ LoginRequest::LoginRequest(
   _internal_metadata_.MergeFrom<::std::string>(
       from._internal_metadata_);
   new (&_impl_) Impl_(internal_visibility(), arena, from._impl_, from);
-  _impl_.appear_offline_ = from._impl_.appear_offline_;
+  ::memcpy(reinterpret_cast<char*>(&_impl_) +
+               offsetof(Impl_, appear_offline_),
+           reinterpret_cast<const char*>(&from._impl_) +
+               offsetof(Impl_, appear_offline_),
+           offsetof(Impl_, udp_token_capable_) -
+               offsetof(Impl_, appear_offline_) +
+               sizeof(Impl_::udp_token_capable_));
 
   // @@protoc_insertion_point(copy_constructor:shadnet.LoginRequest)
 }
@@ -12320,7 +12332,12 @@ PROTOBUF_NDEBUG_INLINE LoginRequest::Impl_::Impl_(
 
 inline void LoginRequest::SharedCtor(::_pb::Arena* PROTOBUF_NULLABLE arena) {
   new (&_impl_) Impl_(internal_visibility(), arena);
-  _impl_.appear_offline_ = {};
+  ::memset(reinterpret_cast<char*>(&_impl_) +
+               offsetof(Impl_, appear_offline_),
+           0,
+           offsetof(Impl_, udp_token_capable_) -
+               offsetof(Impl_, appear_offline_) +
+               sizeof(Impl_::udp_token_capable_));
 }
 LoginRequest::~LoginRequest() {
   // @@protoc_insertion_point(destructor:shadnet.LoginRequest)
@@ -12387,7 +12404,11 @@ PROTOBUF_NOINLINE void LoginRequest::Clear() {
       this_._impl_.title_name_.ClearNonDefaultToEmpty();
     }
   }
-  this_._impl_.appear_offline_ = false;
+  ::memset(&this_._impl_.appear_offline_, 0,
+           static_cast<::size_t>(
+               reinterpret_cast<char*>(&this_._impl_.udp_token_capable_) -
+               reinterpret_cast<char*>(&this_._impl_.appear_offline_)) +
+               sizeof(_impl_.udp_token_capable_));
   _impl_._has_bits_.Clear();
   _internal_metadata_.Clear<::std::string>();
 }
@@ -12470,6 +12491,15 @@ PROTOBUF_NOINLINE void LoginRequest::Clear() {
     }
   }
 
+  // bool udp_token_capable = 7;
+  if (CheckHasBit(cached_has_bits, 0x00000040U)) {
+    if (this_._internal_udp_token_capable() != 0) {
+      target = stream->EnsureSpace(target);
+      target = ::_pbi::WireFormatLite::WriteBoolToArray(
+          7, this_._internal_udp_token_capable(), target);
+    }
+  }
+
   if (ABSL_PREDICT_FALSE(this_._internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(
         this_._internal_metadata_.unknown_fields<::std::string>(::google::protobuf::internal::GetEmptyString).data(),
@@ -12493,7 +12523,7 @@ PROTOBUF_NOINLINE void LoginRequest::Clear() {
 
   ::_pbi::Prefetch5LinesFrom7Lines(&this_);
   cached_has_bits = this_._impl_._has_bits_[0];
-  if (BatchCheckHasBit(cached_has_bits, 0x0000003fU)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x0000007fU)) {
     // string npid = 1;
     if (CheckHasBit(cached_has_bits, 0x00000001U)) {
       if (!this_._internal_npid().empty()) {
@@ -12535,6 +12565,12 @@ PROTOBUF_NOINLINE void LoginRequest::Clear() {
         total_size += 2;
       }
     }
+    // bool udp_token_capable = 7;
+    if (CheckHasBit(cached_has_bits, 0x00000040U)) {
+      if (this_._internal_udp_token_capable() != 0) {
+        total_size += 2;
+      }
+    }
   }
   if (ABSL_PREDICT_FALSE(this_._internal_metadata_.have_unknown_fields())) {
     total_size += this_._internal_metadata_.unknown_fields<::std::string>(::google::protobuf::internal::GetEmptyString).size();
@@ -12556,7 +12592,7 @@ void LoginRequest::MergeImpl(::google::protobuf::MessageLite& to_msg,
   (void)cached_has_bits;
 
   cached_has_bits = from._impl_._has_bits_[0];
-  if (BatchCheckHasBit(cached_has_bits, 0x0000003fU)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x0000007fU)) {
     if (CheckHasBit(cached_has_bits, 0x00000001U)) {
       if (!from._internal_npid().empty()) {
         _this->_internal_set_npid(from._internal_npid());
@@ -12607,6 +12643,11 @@ void LoginRequest::MergeImpl(::google::protobuf::MessageLite& to_msg,
         _this->_impl_.appear_offline_ = from._impl_.appear_offline_;
       }
     }
+    if (CheckHasBit(cached_has_bits, 0x00000040U)) {
+      if (from._internal_udp_token_capable() != 0) {
+        _this->_impl_.udp_token_capable_ = from._impl_.udp_token_capable_;
+      }
+    }
   }
   _this->_impl_._has_bits_[0] |= cached_has_bits;
   _this->_internal_metadata_.MergeFrom<::std::string>(
@@ -12632,7 +12673,12 @@ void LoginRequest::InternalSwap(LoginRequest* PROTOBUF_RESTRICT PROTOBUF_NONNULL
   ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.token_, &other->_impl_.token_, arena);
   ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.title_id_, &other->_impl_.title_id_, arena);
   ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.title_name_, &other->_impl_.title_name_, arena);
-  swap(_impl_.appear_offline_, other->_impl_.appear_offline_);
+  ::google::protobuf::internal::memswap<
+      PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.udp_token_capable_)
+      + sizeof(LoginRequest::_impl_.udp_token_capable_)
+      - PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.appear_offline_)>(
+          reinterpret_cast<char*>(&_impl_.appear_offline_),
+          reinterpret_cast<char*>(&other->_impl_.appear_offline_));
 }
 
 // ===================================================================

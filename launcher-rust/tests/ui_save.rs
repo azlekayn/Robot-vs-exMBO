@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use exmbo_launcher::core::catalog;
-use exmbo_launcher::core::controls::Slot;
+use exmbo_launcher::core::controls::{Kind, Slot, CONTROLS_LAYOUT};
 use exmbo_launcher::core::gpu::parse_display_list;
 use exmbo_launcher::core::i18n::tr;
 use exmbo_launcher::core::ini::{load_ini, INI_FLAGS};
@@ -83,6 +83,75 @@ fn click_save(state: &mut State) {
 
 fn save(state: &mut State) {
     send(state, Message::Save);
+}
+
+#[test]
+fn fresh_keyboard_customization_keeps_current_defaults_after_save_and_reload() {
+    // Missing and empty settings both take migrate_controls' empty-map early return.
+    for empty_file in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        if empty_file {
+            fs::write(dir.path().join("settings.json"), "{}").unwrap();
+        }
+        let mut state = state_in(dir.path());
+        let mut expected = state.controls.key.clone();
+        assert_eq!(expected["square"], "I");
+        assert_eq!(expected["options"], "Return");
+        assert_eq!(expected["touchpad_right"], "Right Shift");
+        send(
+            &mut state,
+            Message::Controls(ControlsMessage::Capture("cross".into(), Slot::Main)),
+        );
+        send(
+            &mut state,
+            Message::Controls(ControlsMessage::Captured(
+                "cross".into(),
+                Slot::Main,
+                "H".into(),
+            )),
+        );
+        expected.insert("cross".into(), "H".into());
+        save(&mut state);
+        assert!(state.modal.is_none());
+        let disk: Value =
+            serde_json::from_slice(&fs::read(state.paths.config_file()).unwrap()).unwrap();
+        assert_eq!(disk["controls"]["key"], json!({"cross": "H"}));
+        assert_eq!(disk["controls_layout"], json!(CONTROLS_LAYOUT));
+        let reopened = state_in(dir.path());
+        assert_eq!(reopened.controls.key, expected);
+        assert_eq!(reopened.controls.pad, state.controls.pad);
+        assert!(!dirty(&reopened));
+    }
+}
+
+#[test]
+fn keyboard_resets_keep_current_layout_marker_through_save_and_reload() {
+    for table in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("settings.json"),
+            r#"{"controls_layout":5,"controls":{"key":{"cross":"H","circle":"V"}}}"#,
+        )
+        .unwrap();
+        let mut state = state_in(dir.path());
+        let reset = if table {
+            ControlsMessage::ResetTable(Kind::Key)
+        } else {
+            ControlsMessage::ResetKey("cross".into())
+        };
+        send(&mut state, Message::Controls(reset));
+        let expected = state.controls.key.clone();
+        assert_eq!(expected["cross"], "J");
+        assert_eq!(expected["square"], if table { "I" } else { "Mouse Left" });
+        save(&mut state);
+        assert!(state.modal.is_none());
+        let disk: Value =
+            serde_json::from_slice(&fs::read(state.paths.config_file()).unwrap()).unwrap();
+        assert_eq!(disk["controls_layout"], json!(CONTROLS_LAYOUT));
+        let reopened = state_in(dir.path());
+        assert_eq!(reopened.controls.key, expected);
+        assert!(!dirty(&reopened));
+    }
 }
 
 #[test]
@@ -226,7 +295,7 @@ fn a_seeded_key_saves_to_the_ini_and_leaves_settings_json_alone() {
     // settings file, that one default is the only addition.
     let after = fs::read_to_string(&config).unwrap();
     let after = after.replace("  \"net_diagnostics\": true,\n", "");
-    assert_eq!(after, before);
+    assert_eq!(after, before.trim_end_matches('\n'));
     let ini = fs::read_to_string(state.paths.ini_path()).unwrap();
     assert!(ini.lines().any(|line| line == "hdr=0"), "{ini}");
 }

@@ -8,6 +8,7 @@
 // (e.g. reading the relay's status for self_link_to_relay_active, or starting a relay before the
 // first direct attempt) would pass the compile gate. BuildRelayAssignView / BuildRelaySnapshot are
 // that glue and are linked here without the emulator.
+#include "../gpu/bbnet/shadps4/core/libraries/network/p2p_relay_core.h"
 #include "../gpu/bbnet/shadps4/core/libraries/np/np_matching2/np_matching2_internal.h"
 
 #include <cstdio>
@@ -64,6 +65,7 @@ PeerInfo Peer(OrbisNpMatching2RoomMemberId id, s32 status, bool expired = false,
     p.handshake_started = started;
     p.handshake_started_ms = started_ms;
     p.ping_us = 5000;
+    p.endpoint_room_id = kRoom;
     return p;
 }
 
@@ -350,6 +352,212 @@ void TestNewAttemptClearsExpired() {
     CHECK(HasGrant(later_pass, kSrc, kSelf, kRelay));
 }
 
+// ---- resolved endpoint provenance -------------------------------------------------------
+void TestResolvedEndpointProvenance() {
+    // A fresh server result (or a member-copy fallback) must be stamped with the room it was
+    // resolved for, or the room-aware return rejects the answer that was just accepted.
+    PeerInfo server_result{};
+    server_result.endpoint_room_id = kRoom - 1;
+    server_result.endpoint_learned = true;
+    CHECK(AdoptResolvedPeerEndpoint(server_result, kRoom, AddrOf(kDst), PortOf(kDst)));
+    CHECK(server_result.addr == AddrOf(kDst) && server_result.port == PortOf(kDst));
+    CHECK(server_result.endpoint_room_id == kRoom);
+    CHECK(P2PHandshakePolicy::UsableCachedEndpoint(
+        server_result.addr, server_result.port, server_result.endpoint_room_id, kRoom));
+
+    // A port-0 answer is not an endpoint and is never stamped.
+    PeerInfo empty{};
+    CHECK(!AdoptResolvedPeerEndpoint(empty, kRoom, AddrOf(kDst), 0));
+    CHECK(empty.addr == 0 && empty.port == 0 && empty.endpoint_room_id == 0);
+}
+
+// ---- endpoint adoption: stale room, port 0, game-facing endpoint -------------------------
+void TestEndpointAdoption() {
+    // A learned endpoint from this room survives the server's older copy.
+    PeerInfo peer = Peer(kSrc, kMatching2ConnInactive);
+    peer.endpoint_learned = true;
+    CHECK(!AdoptServerPeerEndpoint(peer, kRoom, AddrOf(kDst), PortOf(kDst)));
+    CHECK(peer.addr == AddrOf(kSrc) && peer.port == PortOf(kSrc));
+
+    // A cached endpoint from a previous room is never reused: the rejoin gets the live binding.
+    PeerInfo stale = Peer(kSrc, kMatching2ConnInactive);
+    stale.endpoint_learned = true;
+    stale.endpoint_room_id = kRoom - 1;
+    CHECK(AdoptServerPeerEndpoint(stale, kRoom, AddrOf(kDst), PortOf(kDst)));
+    CHECK(!stale.endpoint_learned && stale.endpoint_room_id == kRoom);
+    CHECK(stale.addr == AddrOf(kDst) && stale.port == PortOf(kDst));
+
+    // A port-0 advertisement is not an endpoint: never cached, never handed out.
+    PeerInfo fresh{};
+    CHECK(!AdoptServerPeerEndpoint(fresh, kRoom, AddrOf(kSrc), 0));
+    CHECK(fresh.addr == 0 && fresh.port == 0 && fresh.endpoint_room_id == 0);
+
+    // The game only ever sees a complete endpoint, or "not connected".
+    const std::int64_t now_ms = 1'000'000;
+    MemberCache member{};
+    PeerInfo empty{};
+    u32 addr = 1;
+    u16 port = 1;
+    CHECK(!Matching2GamePeerEndpoint(empty, member, now_ms, &addr, &port));
+    CHECK(addr == 0 && port == 0);
+
+    // A complete but stale member copy is not handed out (review v3-2).
+    member.addr = AddrOf(kDst);
+    member.port = PortOf(kDst);
+    member.endpoint_seen_ms = now_ms - P2PHandshakePolicy::kMemberEndpointFreshMs - 1;
+    CHECK(!Matching2GamePeerEndpoint(empty, member, now_ms, &addr, &port));
+    CHECK(addr == 0 && port == 0);
+
+    member.endpoint_seen_ms = now_ms;
+    CHECK(Matching2GamePeerEndpoint(empty, member, now_ms, &addr, &port));
+    CHECK(addr == AddrOf(kDst) && port == PortOf(kDst));
+    empty.addr = AddrOf(kSrc);
+    empty.port = PortOf(kSrc);
+    CHECK(Matching2GamePeerEndpoint(empty, member, now_ms, &addr, &port));
+    CHECK(addr == AddrOf(kSrc) && port == PortOf(kSrc)); // the peer's learned endpoint wins
+
+    // v4-2: a stable relay-only peer stays visible after 30 s. The member snapshot has aged out,
+    // but a live relay link (or relayed traffic) confirms the endpoint, so GetConnectionStatus
+    // must not zero it. Without evidence the stale copy is still held out.
+    {
+        MemberCache stale_member{};
+        stale_member.addr = AddrOf(kDst);
+        stale_member.port = PortOf(kDst);
+        stale_member.endpoint_seen_ms = now_ms - 30'000;
+        PeerInfo relay_only{};
+        relay_only.addr = AddrOf(kDst);
+        relay_only.port = PortOf(kDst);
+        relay_only.endpoint_room_id = kRoom;
+        CHECK(!Matching2PeerEndpointConfirmed(relay_only, stale_member, false, now_ms));
+        CHECK(Matching2PeerEndpointConfirmed(relay_only, stale_member, true, now_ms));
+        relay_only.endpoint_confirmed_ms = now_ms - 1'000;
+        CHECK(Matching2PeerEndpointConfirmed(relay_only, stale_member, false, now_ms));
+        relay_only.endpoint_confirmed_ms = 0;
+        relay_only.endpoint_learned = true;
+        CHECK(Matching2PeerEndpointConfirmed(relay_only, stale_member, false, now_ms));
+    }
+}
+
+// ---- pass: a source published with port 0 still gets a relay grant ----------------------
+void TestPassZeroEndpointSource() {
+    ContextObject ctx{};
+    MakePassContext(ctx);
+    ctx.peers[kSrc] = Peer(kSrc, kMatching2ConnInactive, /*expired=*/true);
+    ctx.peers[kSrc].port = 0; // the matching server has no mapping for this member yet
+    ctx.room_cache[kRoom].members[kSrc].port = 0;
+
+    const RelaySnapshot snap = BuildRelaySnapshot(ctx, 1000, true);
+    // The pair is a relay candidate: the relay has its own authenticated link to the source.
+    CHECK(HasGrant(snap, kSrc, kSelf, kRelay));
+    CHECK(snap.selected.size() == 1 && snap.selected[0].relay == kRelay);
+    bool saw_assignment = false;
+    for (const auto& send : snap.sends) {
+        if (send.bytes.size() == sizeof(RelayAssignPacket)) {
+            saw_assignment = true; // addressed to the relay/host, whose endpoints are known
+        }
+    }
+    CHECK(saw_assignment);
+    // The zero endpoint is reported (delivery cannot present addr:0 to the game) but it did not
+    // stop selection.
+    bool saw_zero_skip = false;
+    for (const auto& skip : snap.skips) {
+        saw_zero_skip = saw_zero_skip || (skip.dst == kSrc &&
+                                          skip.reason == RelaySkipReason::kZeroEndpoint);
+    }
+    CHECK(saw_zero_skip);
+    CHECK(snap.members.size() == 3);
+    for (const auto& member : snap.members) {
+        if (member.id == kSrc) {
+            CHECK(member.port_nbo == 0); // the transport sees exactly what the room published
+        }
+    }
+
+    // Skip diagnostics are throttled: the second pass inside 10 s reports nothing.
+    const RelaySnapshot again = BuildRelaySnapshot(ctx, 2000, true);
+    CHECK(again.skips.empty());
+    // Grace is reported while the handshake has not had its 3 s.
+    ContextObject grace_ctx{};
+    MakePassContext(grace_ctx);
+    grace_ctx.peers[kSrc] = Peer(kSrc, kMatching2ConnPending, false, true, 500);
+    const RelaySnapshot grace = BuildRelaySnapshot(grace_ctx, 1000, true);
+    bool saw_grace = false;
+    for (const auto& skip : grace.skips) {
+        saw_grace = saw_grace || (skip.dst == kSrc && skip.reason == RelaySkipReason::kGrace);
+    }
+    CHECK(saw_grace);
+    CHECK(!HasGrant(grace, kSrc, kSelf, kRelay));
+}
+
+// ---- pass: four members, two blocked pairs, both carried --------------------------------
+void TestPassFourMemberRoom() {
+    ContextObject ctx{};
+    ctx.ctx_id = 1;
+    ctx.my_member_id = kSelf;
+    ctx.room_id = kRoom;
+    RoomCache& room = ctx.room_cache[kRoom];
+    room = RoomCache{};
+    room.room_id = kRoom;
+    room.signaling_main_member = kHost;
+    for (const auto id : {kHost, kRelay, kSrc, kSelf, kDst}) {
+        room.members[id] = Member(id);
+    }
+    ctx.relay_room_id = kRoom;
+    // Both blocked members have their own link to the host; the host reports both.
+    ctx.peers[kHost] = Peer(kHost, kMatching2ConnActive, false, true);
+    ctx.peers[kRelay] = Peer(kRelay, kMatching2ConnActive, false, true);
+    ctx.peers[kSrc] = Peer(kSrc, kMatching2ConnInactive, true);
+    ctx.peers[kDst] = Peer(kDst, kMatching2ConnInactive, true);
+    PeerLinkReport host_report{};
+    host_report.room_id = kRoom;
+    host_report.received_ms = 1000;
+    host_report.active[kSrc] = true;
+    host_report.active[kDst] = true;
+    host_report.rtt_ms[kSrc] = 20;
+    host_report.rtt_ms[kDst] = 20;
+    ctx.link_reports[kHost] = host_report;
+    PeerLinkReport relay_report{};
+    relay_report.room_id = kRoom;
+    relay_report.received_ms = 1000;
+    relay_report.active[kSrc] = true;
+    relay_report.active[kDst] = true;
+    relay_report.rtt_ms[kSrc] = 400; // worse than the host for both
+    relay_report.rtt_ms[kDst] = 400;
+    ctx.link_reports[kRelay] = relay_report;
+
+    const RelaySnapshot snap = BuildRelaySnapshot(ctx, 4000, true);
+    CHECK(snap.configure);
+    CHECK(HasGrant(snap, kSrc, kSelf, kHost));
+    CHECK(HasGrant(snap, kDst, kSelf, kHost));
+    CHECK(snap.selected.size() == 2);
+
+    // The destination pushes the same snapshot into the transport core; the grants authorise
+    // both relays and the members list carries the room's endpoints.
+    P2PRelayTransport::Core core;
+    Check(core.Configure(kSelf, kRoom, core.Epoch(), snap.members.data(),
+                         static_cast<std::uint32_t>(snap.members.size()), snap.rules.data(),
+                         static_cast<std::uint32_t>(snap.rules.size()), snap.grants.data(),
+                         static_cast<std::uint32_t>(snap.grants.size())),
+          "four-member snapshot installs");
+
+    // The source side of one blocked pair: the destination (self) is still published with port 0,
+    // yet the outbound rule through the host matches and the frame goes to the relay.
+    const P2PRelayPolicy::MemberEntry source_view[] = {
+        {kSrc, AddrOf(kSrc), PortOf(kSrc), false},
+        {kHost, AddrOf(kHost), PortOf(kHost), true},
+        {kRelay, AddrOf(kRelay), PortOf(kRelay), true},
+        {kSelf, AddrOf(kSelf), 0, false}, // destination advertised before its first STUN ping
+    };
+    const P2PRelayPolicy::RuleEntry rules[] = {{kSelf, kHost}};
+    P2PRelayTransport::Core source_core;
+    Check(source_core.Configure(kSrc, kRoom, source_core.Epoch(), source_view, 4, rules, 1,
+                                nullptr, 0),
+          "four-member source snapshot installs");
+    P2PRelayTransport::SendPlan plan{};
+    Check(source_core.PrepareSend(AddrOf(kSelf), 0, 5000, &plan) && plan.ok &&
+              plan.dst_member == kSelf && plan.relay_member == kHost,
+          "a port-0 destination in a four-member room is carried by the relay");
+}
+
 } // namespace
 
 int main() {
@@ -359,6 +567,10 @@ int main() {
     TestAssignViewAuthorization();
     TestAssignViewFreshVsTimedOut();
     TestNewAttemptClearsExpired();
+    TestResolvedEndpointProvenance();
+    TestEndpointAdoption();
+    TestPassZeroEndpointSource();
+    TestPassFourMemberRoom();
     if (failures == 0) {
         std::printf("PASS: matching2 relay view derives grants, rules and epoch boundaries\n");
     }

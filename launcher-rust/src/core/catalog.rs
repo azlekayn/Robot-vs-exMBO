@@ -1,6 +1,7 @@
 //! What every setting is, described once: its file, type, default, choices and `EXMBO_*` name.
 //! Only the table; reading and writing live in `settings` and `store`.
 
+use crate::core::controls::CONTROLS_LAYOUT;
 use crate::core::options::{
     Choice, AIM_STYLES, ANISOTROPY, DISPLAY_MODES, DRAW_PIPE, ENGINE_FPS_CHOICES, FPS_LIMITS,
     FRAMES_QUEUED, FRAME_GENERATION, GLYPH_STYLES, GTAO_MODES, LANGUAGES, LIVE_RESOLUTION,
@@ -331,7 +332,7 @@ pub static SETTINGS: &[Setting] = &[
     app("game_patches", Json, Object, None),
     app("controls", Json, Object, None),
     app("pad_style", Kind::Text, Text("playstation"), None),
-    app("controls_layout", Kind::Int, Int(5), None),
+    app("controls_layout", Kind::Int, Int(CONTROLS_LAYOUT as i64), None),
     // SanctuaryPort: a legacy value only; the choice is exmbo.ini's (run.py reads it).
     app("glyph_style", Pick(GLYPH_STYLES), Text("auto"), None),
     app_unwritten("launcher_effects", Flag, Bool(true)),
@@ -407,6 +408,9 @@ pub static SETTINGS: &[Setting] = &[
     ini("rcas_strength", Kind::Int, Int(75), true, 50),
     // SanctuaryPort: FSR 3 temporal anti-aliasing at the render size (experimental).
     ini("temporal_aa", Pick(TEMPORAL_AA), Text("off"), true, 51),
+    // Game MSAA: seeded from the App row, so the launcher's choice also reaches a direct run.sh
+    // start (run.py exports it as EXMBO_NO_MSAA; empty is the driver's default, vk_instance.cpp).
+    seeded("no_msaa", Pick(NO_MSAA), Text(""), 58),
     ini("object_motion", Flag, Bool(true), false, 2),
     ini("output_res", Pick(OUTPUTS), Text("1920x1080"), false, 4),
     ini(
@@ -502,7 +506,8 @@ mod tests {
             [
                 ("monitor", "monitor"),
                 ("hdr", "hdr"),
-                ("glyph_style", "glyph_style")
+                ("glyph_style", "glyph_style"),
+                ("no_msaa", "no_msaa")
             ]
         );
         for row in SETTINGS.iter().filter(|s| s.seed.is_some()) {
@@ -549,15 +554,15 @@ mod tests {
                 "anisotropy"
             ]
         );
-        assert_eq!(keys.last(), Some(&"gtao"));
+        assert_eq!(keys.last(), Some(&"no_msaa"));
         let shown: Vec<_> = rows.iter().filter(|s| s.written).map(|s| s.key).collect();
         assert_eq!(shown, SHOWN_INI_KEYS.iter().copied().collect::<Vec<_>>());
     }
 
     #[test]
     fn shown_ini_keys_are_the_controls_of_the_window() {
-        assert_eq!(SHOWN_INI_KEYS.len(), 31); // Includes GTAO, FSR and the effect switches.
-        for seeded in ["monitor", "hdr", "glyph_style"] {
+        assert_eq!(SHOWN_INI_KEYS.len(), 32); // Includes GTAO, FSR, MSAA and the effect switches.
+        for seeded in ["monitor", "hdr", "glyph_style", "no_msaa"] {
             assert!(SHOWN_INI_KEYS.contains(&seeded), "{seeded}");
         }
         assert!(INI_FLAGS.contains(&"hdr"));
@@ -620,7 +625,7 @@ mod tests {
     fn text_reads_the_default_of_an_absent_key() {
         let mut s = Settings(serde_json::Map::new());
         assert_eq!(s.text("stream_memory"), "cached");
-        assert_eq!(s.text("controls_layout"), "5");
+        assert_eq!(s.text("controls_layout"), CONTROLS_LAYOUT.to_string());
         s.set("stream_memory", json!("host"));
         assert_eq!(s.text("stream_memory"), "host");
     }

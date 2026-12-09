@@ -132,6 +132,27 @@ constexpr uint64_t kCodeBackoffCapUsec = 300'000'000;
 constexpr uint64_t kUnauthenticatedTimeoutUsec = 10'000'000;
 constexpr uint32_t kIdleTimeoutDefaultSec = 1800; // authenticated clients; see docs
 constexpr uint64_t kUdpTtlUsec = 120'000'000;
+// A join uses the client's live UDP binding only when it was confirmed by a signed-in STUN ping
+// recently (the game pings every 5 s). An older entry may belong to a previous room/session or
+// to a NAT mapping that has since expired; the join then publishes (peer_ip, 0) and the first
+// ping repairs it, with a member-data update pushed to the room. Never advertise a stale endpoint.
+constexpr uint64_t kBindingFreshUsec = 20'000'000;
+// A token-bearing STUN ping leaves a binding token-bound; a token-less (older) client can then
+// no longer move it (it may still refresh the same endpoint). Rebind churn is additionally
+// limited per NPID and per UDP ping.
+constexpr uint64_t kMinRebindIntervalUsec = 2'000'000;
+// A member's live endpoint is pushed to the room at most this often; a change inside the window
+// is coalesced and the latest binding is sent when the window expires.
+constexpr uint64_t kPushIntervalUsec = 1'000'000;
+constexpr double kUdpPingPerSecond = 50.0;
+constexpr double kUdpPingBurst = 100.0;
+// Invalid/no-op pings are charged to the *source* address, never to the victim's per-NPID
+// bucket: a same-NAT attacker must not be able to starve the victim's valid token pings. The
+// table is bounded and expires idle sources; an attacker only exhausts its own budget.
+constexpr size_t kMaxInvalidPingSources = 4096;
+constexpr uint64_t kInvalidPingSourceTtlUsec = 60'000'000;
+constexpr double kInvalidPingPerSecond = 20.0;
+constexpr double kInvalidPingBurst = 40.0;
 constexpr size_t kMaxUdpEntries = 1024;
 constexpr size_t kMaxUserInfoEntries = 1024;
 constexpr size_t kMaxUserInfoPerLobby = 256;
@@ -146,13 +167,22 @@ enum Command : uint16_t {
     Login = 0, Terminate = 1, Create = 2, Delete = 3, AddFriend = 8, RemoveFriend = 9,
     AddBlock = 10, RemoveBlock = 11, GetServerFeatures = 12, SetClientVersion = 13,
     GetBoardInfos = 30, GetScoreGameDataByAccId = 38, GetToken = 39, SetAppearOffline = 40,
+    DeclareUdpLegacy = 41,
     ContextStart = 100, CreateRoom = 101, JoinRoom = 102, LeaveRoom = 103, SearchRoom = 104,
     RequestSignalingInfos = 105, ContextStop = 106, SetUserInfo = 107, SetRoomDataInternal = 108,
     SetRoomDataExternal = 109, KickoutRoomMember = 110, GetWorldInfoList = 111,
     GetRoomDataExternalList = 112, GetUserInfoList = 113, GetRoomMemberDataExternalList = 114,
     SendRoomMessage = 115,
 };
-enum Notify : uint16_t { FriendNew = 6, FriendStatus = 8, RoomEvent = 10, RoomMessage = 11 };
+enum Notify : uint16_t {
+    FriendNew = 6,
+    FriendStatus = 8,
+    RoomEvent = 10,
+    RoomMessage = 11,
+    // 8 raw bytes: the per-session STUN token (little-endian u64), sent once after a successful
+    // login reply. An older client ignores an unknown notification type.
+    StunToken = 12,
+};
 enum Error : uint8_t {
     NoError = 0, Malformed = 1, Invalid = 2, InvalidInput = 3, LoginInvalidPassword = 8,
     RoomMissing = 14, RoomAlreadyJoined = 15, RoomFull = 16, Unauthorized = 23, NotFound = 26,
@@ -167,7 +197,8 @@ bool g_test_fail_after_join_insert = false;
 #endif
 
 constexpr uint32_t kEventMemberJoined = 0x1101, kEventMemberLeft = 0x1102,
-                   kEventKickedOut = 0x1103, kEventRoomDataInternal = 0x1106;
+                   kEventKickedOut = 0x1103, kEventRoomDataInternal = 0x1106,
+                   kEventMemberDataInternal = 0x1107;
 constexpr uint32_t kCauseLeave = 1, kCauseKickout = 2, kCauseServer = 4;
 constexpr uint32_t kRoomFlagFull = 0x20000000, kRoomFlagHidden = 0x10000000,
                    kRoomFlagNatRestriction = 0x04000000, kMemberFlagOwner = 0x80000000;
@@ -189,6 +220,9 @@ uint64_t NowUsec() {
 
 platform::StopFlag g_stop;
 std::string g_name;                 // --name, shown by discovery and /status
+// Default announced name. Never the machine host name: it would leak a private name to LAN
+// peers and the status page.
+constexpr const char* kDefaultServerName = "Robot vs exMBO host";
 std::string g_bind_addr = "127.0.0.1";
 uint16_t g_port = kDefaultPort;
 uint16_t g_status_port = kDefaultStatusPort;
@@ -328,6 +362,19 @@ bool IsLoopbackAddr(const std::string& addr) {
 // An early `size()` return (the old code) leaks the secret length; hashing both inputs first
 // also makes the loop length independent of the input length, so a password/token cannot be
 // recovered by timing. A SHA-256 collision is not a practical password guess.
+// Fixed-width token comparison with no early exit (the same reasoning as ConstantTimeEqual,
+// without the SHA-256 dependency for an opaque 64-bit session token).
+bool ConstantTimeEqualU64(uint64_t a, uint64_t b) {
+    uint64_t diff = a ^ b;
+    diff |= diff >> 32;
+    diff |= diff >> 16;
+    diff |= diff >> 8;
+    diff |= diff >> 4;
+    diff |= diff >> 2;
+    diff |= diff >> 1;
+    return (diff & 1u) == 0;
+}
+
 bool ConstantTimeEqual(const std::string& a, const std::string& b) {
     std::uint8_t da[32];
     std::uint8_t db[32];
@@ -783,10 +830,6 @@ void CodeSucceeded(const std::string& ip) {
 
 void OnStopSignal() { g_stop.Set(); }
 
-std::string Hostname() {
-    return platform::Hostname();
-}
-
 struct BinSlot {
     bool set = false;
     uint16_t attr_id = 0;
@@ -804,6 +847,9 @@ struct Member {
     uint64_t join_date = 0;
     std::string addr;
     uint16_t port = 0;
+    // When addr/port were last confirmed by a signed-in STUN ping (0 = never). MemberData and
+    // CmdSignalingInfos publish an endpoint only while it is fresh, the same rule SelfAddr uses.
+    uint64_t endpoint_seen = 0;
     // How the server classified this member's own connection when they joined. Kept so an
     // address can be rewritten per recipient without re-classifying a stale observation.
     SourceClass source = SourceClass::Local;
@@ -893,6 +939,19 @@ struct Client {
     bool close_after_reply = false;          // send the error, then close (internet code failure)
     uint64_t accepted = 0;     // login deadline is measured from here, not from last_rx
     uint64_t last_rx = 0;
+    // Per-session secret issued over this authenticated TCP connection and carried in every STUN
+    // ping. 0 when the platform CSPRNG failed (the session then keeps the legacy rules).
+    uint64_t udp_token = 0;
+    // True when the login explicitly declared that this client speaks Notification 12. Such a
+    // session may never create, refresh or move a binding with a token-less ping; only a session
+    // marked legacy at login (an older client, or a CSPRNG failure) may use the legacy path.
+    bool udp_token_capable = false;
+    // Successful-login time (usec). `DeclareUdpLegacy` is a fallback for that login, not a
+    // mid-session switch, so it is only accepted inside a short window (review v4-1).
+    uint64_t login_usec = 0;
+    // Last refused-downgrade warning (usec), so a client repeating cmd 41 cannot flood the log
+    // (review n5-3).
+    uint64_t legacy_refusal_log_usec = 0;
     TokenBucket cmd_bucket;    // per-connection command rate
 };
 
@@ -912,6 +971,13 @@ struct UdpEntry {
     std::string client_ip;
     uint64_t seen = 0;
     uint64_t last_log = 0;
+    // Session token bound by the first token-bearing ping. Once non-zero a token-less ping can
+    // never move this binding (an older client cannot take over a newer session's endpoint).
+    uint64_t bound_token = 0;
+    uint64_t last_move = 0;
+    uint64_t last_push = 0;
+    bool push_pending = false;
+    TokenBucket ping_bucket; // per-NPID UDP ping rate
 };
 
 std::map<platform::Socket, Client> g_clients;                           // by socket
@@ -1096,6 +1162,165 @@ void PurgeUdp(uint64_t now) {
     }
 }
 
+// A binding is publishable only while a signed-in STUN ping confirmed it recently. The client
+// pings every 5 s; 20 s tolerates three missed pings and still refuses a mapping that belongs to
+// a previous room/session.
+bool FreshBinding(const UdpEntry& entry, uint64_t now) {
+    return !entry.ip.empty() && entry.port != 0 && entry.seen != 0 &&
+           now <= entry.seen + kBindingFreshUsec;
+}
+
+constexpr bool PushDue(uint64_t last_push, uint64_t now) {
+    return last_push == 0 || now >= last_push + kPushIntervalUsec;
+}
+
+// The coalesced member-update fan-out decision: a change that arrives inside the window only marks
+// a push pending; the latest binding is sent when the window expires.
+constexpr bool ShouldPushMemberUpdate(bool endpoint_changed, bool push_pending,
+                                      uint64_t last_push, uint64_t now) {
+    return (endpoint_changed || push_pending) && PushDue(last_push, now);
+}
+
+// Per-login secret: every successful CmdLogin calls this, EndSession clears it, and a reconnect
+// is a new Client/login, so a captured token dies with its session. This is a defence against an
+// off-path same-public-IP attacker only. The token travels in clear UDP and in the clear TCP
+// Notification 12, so an on-path observer can read and replay it from the same public IP; there
+// is no nonce/challenge or per-ping MAC. Do not claim on-path protection.
+uint64_t NewUdpToken() {
+    uint64_t token = 0;
+    while (token == 0) {
+        if (!platform::RandomBytes(&token, sizeof(token))) return 0;
+    }
+    return token;
+}
+
+// Invalid/no-op pings are charged to the *source* address, never to the victim's per-NPID
+// bucket. The table is bounded; idle entries expire and, at the cap, the oldest is evicted. A
+// valid ping never calls this, so an attacker's flood only exhausts its own budget.
+struct InvalidPingSource {
+    TokenBucket bucket;
+    uint64_t last = 0;
+};
+std::map<std::string, InvalidPingSource> g_invalid_ping_sources;
+uint64_t g_invalid_ping_calls = 0;
+
+void PurgeInvalidPingSources(uint64_t now) {
+    for (auto it = g_invalid_ping_sources.begin(); it != g_invalid_ping_sources.end();) {
+        if (now > it->second.last + kInvalidPingSourceTtlUsec) {
+            it = g_invalid_ping_sources.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+bool ChargeInvalidPingSource(const std::string& source, uint64_t now) {
+    if (++g_invalid_ping_calls % 256 == 0) PurgeInvalidPingSources(now);
+    auto it = g_invalid_ping_sources.find(source);
+    if (it == g_invalid_ping_sources.end()) {
+        if (g_invalid_ping_sources.size() >= kMaxInvalidPingSources) {
+            auto oldest = g_invalid_ping_sources.begin();
+            for (auto cur = g_invalid_ping_sources.begin();
+                 cur != g_invalid_ping_sources.end(); ++cur) {
+                if (cur->second.last < oldest->second.last) oldest = cur;
+            }
+            g_invalid_ping_sources.erase(oldest);
+        }
+        it = g_invalid_ping_sources.emplace(source, InvalidPingSource{}).first;
+    }
+    it->second.last = now;
+    return it->second.bucket.Take(now, kInvalidPingPerSecond, kInvalidPingBurst);
+}
+
+// The per-source diagnostic gate: true when the source is inside its invalid-ping budget, false
+// when it is over budget. The caller drops an invalid ping either way; this budget only
+// rate-limits the warning. The per-NPID entry and bucket are never touched here, so a flood
+// cannot starve the victim (review v4-3; wording n5-2).
+bool AdmitInvalidPingSource(const std::string& source, uint64_t now) {
+    if (ChargeInvalidPingSource(source, now)) return true;
+    static uint64_t last_log = 0;
+    if (now > last_log + 10'000'000) {
+        LOG("dropping invalid STUN pings from %s (per-source budget %.0f/s, burst %.0f)",
+            source.c_str(), kInvalidPingPerSecond, kInvalidPingBurst);
+        last_log = now;
+    }
+    return false;
+}
+
+// What a STUN ping may do to the NPID's binding. `token_present` is the new 29-byte ping,
+// `token_valid` is that token compared (constant time) with the one issued to the signed-in TCP
+// session that owns this NPID.
+enum class UdpBindAction : uint8_t { kIgnore, kRefresh, kBind, kMove };
+
+// The binding decision, kept pure so the predicate test can drive every case.
+//
+// - A token-bearing ping from an older client (no token) cannot move a binding once it is
+//   token-bound: the entry stays where the authenticated session put it.
+// - A token-bearing ping also cannot move a binding that belongs to another session's token when
+//   the endpoint is unchanged; a new authenticated session (a legitimate re-login) can re-bind,
+//   because the server issues that session its own token.
+// - A legacy move (no token authority) is only accepted once the previous binding has gone stale
+//   and never faster than kMinRebindIntervalUsec. That closes the same-public-IP race against a
+//   victim's fresh 5 s pings for older clients.
+UdpBindAction DecideUdpBinding(bool have_entry, const UdpEntry& entry, bool token_present,
+                               bool token_valid, bool token_capable, const std::string& ip,
+                               uint16_t port, uint64_t now) {
+    if (!have_entry) {
+        if (token_present && !token_valid) return UdpBindAction::kIgnore;
+        // A token-capable session may never create a binding with a token-less ping. An older
+        // client declared itself legacy at login, and only that session may use the legacy path.
+        if (token_capable && !token_valid) return UdpBindAction::kIgnore;
+        return UdpBindAction::kBind;
+    }
+    const bool same_endpoint = entry.ip == ip && entry.port == port;
+    if (same_endpoint) {
+        // A wrong token from the same endpoint would only let a same-IP attacker keep the
+        // victim's mapping alive; still refuse it, the victim's own pings do that. A capable
+        // session must send its token even to refresh.
+        if (token_present && !token_valid) return UdpBindAction::kIgnore;
+        if (token_capable && !token_valid) return UdpBindAction::kIgnore;
+        return UdpBindAction::kRefresh;
+    }
+    if (token_valid) {
+        // A valid token lets the session reclaim an unbound (legacy) entry immediately; a move
+        // between two token-bound endpoints still respects the per-NPID interval.
+        if (entry.bound_token == 0) return UdpBindAction::kMove;
+        if (now < entry.last_move + kMinRebindIntervalUsec) return UdpBindAction::kIgnore;
+        return UdpBindAction::kMove;
+    }
+    // From here there is no token authority. A capable session cannot move without one.
+    if (token_capable) return UdpBindAction::kIgnore;
+    if (now < entry.last_move + kMinRebindIntervalUsec) return UdpBindAction::kIgnore;
+    if (entry.bound_token != 0) return UdpBindAction::kIgnore;
+    // Legacy client: never move a binding that a signed-in ping confirmed seconds ago.
+    if (entry.seen != 0 && now <= entry.seen + kBindingFreshUsec) return UdpBindAction::kIgnore;
+    return UdpBindAction::kMove;
+}
+
+enum class UdpPingVerdict : uint8_t { kAdmitted, kIgnored, kRateLimited };
+
+// Ordering matters: an ignored/invalid ping is never charged to the victim's per-NPID bucket.
+// Only a ping that will act consumes that bucket; the caller charges the per-source bucket for
+// `kIgnored`.
+UdpPingVerdict ClassifyUdpPing(UdpEntry& known, bool have_entry, bool token_present,
+                               bool token_valid, bool token_capable, const std::string& ip,
+                               uint16_t port, uint64_t now, UdpBindAction* out_action) {
+    const UdpBindAction action = DecideUdpBinding(have_entry, known, token_present, token_valid,
+                                                  token_capable, ip, port, now);
+    if (action == UdpBindAction::kIgnore) return UdpPingVerdict::kIgnored;
+    if (!known.ping_bucket.Take(now, kUdpPingPerSecond, kUdpPingBurst)) {
+        return UdpPingVerdict::kRateLimited;
+    }
+    if (out_action) *out_action = action;
+    return UdpPingVerdict::kAdmitted;
+}
+
+std::string RawBlob(const std::string& body) {
+    std::string out;
+    PutLE(out, body.size(), 4);
+    return out + body;
+}
+
 // Fair per-lobby eviction: the oldest name/attributes of this lobby go first, and at the global
 // cap the lobby holding the most entries pays. Other lobbies are not disturbed by a flood.
 void EvictOldestUserIdForLobby(const std::string& title, const std::string& lobby) {
@@ -1259,12 +1484,21 @@ shadnet::MatchingRoomMemberData MemberData(const Member& m, const Client& recipi
     // after the join (the member is then published with port 0 and peers cannot reach it) or be
     // replaced by a NAT rebinding. Publish the live binding whenever the server has one, so a
     // client is never handed a stale port or a port of 0.
+    const uint64_t now = NowUsec();
     std::string ip = m.addr;
     uint16_t port = m.port;
+    uint64_t seen = m.endpoint_seen;
     if (const auto it = g_udp.find({GameKey(recipient.title), recipient.lobby, m.npid});
-        it != g_udp.end() && !it->second.ip.empty() && it->second.port != 0) {
+        it != g_udp.end() && FreshBinding(it->second, now)) {
         ip = it->second.ip;
         port = it->second.port;
+        seen = it->second.seen;
+    }
+    // The room copy obeys the same freshness rule as the live binding: an endpoint last
+    // confirmed more than kBindingFreshUsec ago is published as an address with no port, never
+    // as a mapping that may have died (or belong to the peer's previous session).
+    if (seen == 0 || now > seen + kBindingFreshUsec) {
+        port = 0;
     }
     const std::string public_ip = PublicIpForMembers();
     if (m.source == SourceClass::Local && recipient.source == SourceClass::Internet &&
@@ -1376,10 +1610,18 @@ void MemberEvent(const Room& r, uint32_t event, uint32_t cause, const Member& m,
     }
 }
 
-void SelfAddr(const Client& c, std::string& addr, uint16_t& port) {
+// A member's join-time endpoint. Only a live, recently confirmed STUN binding is reused: the
+// room copy of a rejoin must never inherit a mapping from a previous room or session (the
+// 2026-12-07 playtest published a 50-minute-old endpoint that no peer could reach).
+void SelfAddr(const Client& c, std::string& addr, uint16_t& port, uint64_t* seen = nullptr) {
+    addr = c.peer_ip;
+    port = 0;
+    if (seen) *seen = 0;
     const auto it = g_udp.find({GameKey(c.title), c.lobby, c.npid});
-    if (it != g_udp.end()) { addr = it->second.ip; port = it->second.port; }
-    else { addr = c.peer_ip; port = 0; }
+    if (it == g_udp.end() || !FreshBinding(it->second, NowUsec())) return;
+    addr = it->second.ip;
+    port = it->second.port;
+    if (seen) *seen = it->second.seen;
 }
 
 bool ApplyBin(Room& r, const shadnet::MatchingBinAttr& a, uint16_t member, uint64_t date) {
@@ -1458,6 +1700,52 @@ void NotifyFriendsStatus(const Client& subject, bool online) {
     }
 }
 
+constexpr uint64_t kUdpLegacyWindowUsec = 10'000'000; // 10 s after a successful login
+
+// True once this session's own binding carries its token. A downgrade after that would only
+// weaken a live session, so it is refused (review v4-1).
+bool UdpSessionTokenBound(const Client& c) {
+    const auto it = g_udp.find({GameKey(c.title), c.lobby, c.npid});
+    return it != g_udp.end() && it->second.bound_token != 0;
+}
+
+// A repeated refused downgrade is a log-flood nuisance, not an authority issue, so a connection
+// logs at most one refused attempt per interval even if it keeps sending cmd 41 (review n5-3).
+constexpr uint64_t kLegacyRefusalLogIntervalUsec = 10'000'000; // 10 s
+
+bool ShouldLogLegacyRefusal(Client& c, uint64_t now) {
+    if (c.legacy_refusal_log_usec != 0 &&
+        now < c.legacy_refusal_log_usec + kLegacyRefusalLogIntervalUsec) {
+        return false;
+    }
+    c.legacy_refusal_log_usec = now;
+    return true;
+}
+
+// A capable client that received no Notification 12 asks for the legacy rules rather than never
+// binding. This can only downgrade the sender's own session; the victim's client cannot be made
+// legacy by another host (review v3-3). It is accepted only for a token-capable session inside
+// its login window and before its binding is token-bound; anything else is ignored and the
+// warning is rate-limited per connection (review v4-1, n5-3).
+void ApplyUdpLegacyDowngrade(Client& c) {
+    const uint64_t now = NowUsec();
+    const bool in_window = c.login_usec != 0 && now >= c.login_usec &&
+                           now - c.login_usec <= kUdpLegacyWindowUsec;
+    const bool token_bound = UdpSessionTokenBound(c);
+    if (!c.udp_token_capable || !in_window || token_bound) {
+        if (ShouldLogLegacyRefusal(c, now)) {
+            LOG("ignoring legacy downgrade for %s (capable=%d in_window=%d token_bound=%d)",
+                c.npid.c_str(), c.udp_token_capable ? 1 : 0, in_window ? 1 : 0,
+                token_bound ? 1 : 0);
+        }
+        return;
+    }
+    LOG("%s declared UDP legacy for this login (%llu us after login)", c.npid.c_str(),
+        static_cast<unsigned long long>(now - c.login_usec));
+    c.udp_token = 0;
+    c.udp_token_capable = false;
+}
+
 // Ends the current session on this fd/socket before the identity changes (a re-login, a takeover
 // or a disconnect): leaves the room, drops the UDP endpoint and tells this lobby the name went
 // offline. Without this a same-connection re-login left a ghost room with an unreachable member.
@@ -1466,6 +1754,8 @@ void EndSession(Client& c) {
     if (c.room_id) DoLeave(c, c.room_id, kCauseLeave);
     c.room_id = 0;
     c.ctx_id = 0;
+    c.udp_token = 0;
+    c.udp_token_capable = false;
     EraseUdpFor(c.title, c.lobby, c.npid);
     NotifyFriendsStatus(c, false);
     c.authed = false;
@@ -1559,6 +1849,18 @@ Error CmdLogin(Client& c, const std::string& in, std::string& out) {
     }
     c.user_id = id->second.id;
     c.authed = true;
+    // A fresh per-session secret for the STUN binding. It is delivered over this authenticated
+    // TCP connection right after the login reply, never in a UDP datagram, so a same-public-IP
+    // attacker cannot learn it. A CSPRNG failure leaves it 0 and the session keeps legacy rules.
+    c.udp_token = NewUdpToken();
+    c.udp_token_capable = req.udp_token_capable() && c.udp_token != 0;
+    c.login_usec = NowUsec();
+    if (req.udp_token_capable() && c.udp_token == 0) {
+        // The CSPRNG failed. Keep online play working by marking the session legacy, and say so;
+        // this is the only token-capable login that is allowed to fall back.
+        LOG("warning: no session token for %s; its UDP binding uses the legacy rules",
+            c.npid.c_str());
+    }
     shadnet::LoginReply rep;
     rep.set_user_id(c.user_id);
     for (auto& [fd, other] : g_clients) {
@@ -1616,7 +1918,7 @@ Error CmdCreateRoom(Client& c, const std::string& in, std::string& out) {
     owner.npid = c.npid;
     owner.user_id = c.user_id;
     owner.source = c.source;
-    SelfAddr(c, owner.addr, owner.port);
+    SelfAddr(c, owner.addr, owner.port, &owner.endpoint_seen);
     owner.join_date = NowUsec();
     owner.team_id = static_cast<uint8_t>(req.team_id());
     owner.flag_attr = kMemberFlagOwner;
@@ -1689,7 +1991,7 @@ Error CmdJoinRoom(Client& c, const std::string& in, std::string& out) {
         m.npid = c.npid;
         m.user_id = c.user_id;
         m.source = c.source;
-        SelfAddr(c, m.addr, m.port);
+        SelfAddr(c, m.addr, m.port, &m.endpoint_seen);
         if (m.port == 0) {
             // The server has no UDP mapping for this client yet, so peers get (addr, 0) and cannot
             // dial it. The first STUN ping fills the room entry in (HandleUdpOnce); say it once
@@ -2011,12 +2313,18 @@ Error CmdSignalingInfos(Client& c, const std::string& in, std::string& out) {
     const Member* me = room->ByNpid(c.npid);
     const Member* target = room->ByNpid(req.target_npid());
     if (!me || !target) return NotFound;
-    std::string ip = target->addr;
-    uint16_t port = target->port;
-    if (const auto it = g_udp.find({GameKey(room->title), room->lobby, target->npid});
-        it != g_udp.end()) {
-        ip = it->second.ip;
-        port = it->second.port;
+    // Only the live UDP binding is an answer. The room's join-time copy is not: it can predate a
+    // NAT rebinding or belong to the peer's previous room, and a client that caches it dials a
+    // dead mapping for the whole handshake budget. If there is no live binding the member is
+    // simply not addressable yet; the client re-requests with backoff and the first STUN ping
+    // (plus the member-data update pushed there) repairs it.
+    std::string ip;
+    uint16_t port = 0;
+    const auto binding =
+        g_udp.find({GameKey(room->title), room->lobby, target->npid});
+    if (binding != g_udp.end() && FreshBinding(binding->second, NowUsec())) {
+        ip = binding->second.ip;
+        port = binding->second.port;
     }
     if (ip.empty() || !port) {
         // The member is in the room but the server has no UDP mapping for it yet: its STUN ping
@@ -2227,6 +2535,7 @@ void Handle(Client& c, uint16_t cmd, uint64_t id, const std::string& in) {
         body = Blob(rep);
         break;
     }
+    case DeclareUdpLegacy: ApplyUdpLegacyDowngrade(c); break;
     case SetClientVersion: case SetAppearOffline: case AddFriend: case RemoveFriend:
     case AddBlock: case RemoveBlock: break;
     case ContextStart: {
@@ -2277,6 +2586,13 @@ void Handle(Client& c, uint16_t cmd, uint64_t id, const std::string& in) {
     }
     if (err != NoError && err != NotFound)
         LOG("%s: command %u failed with error %u", c.npid.c_str(), cmd, err);
+    // The token goes before the login reply so a capable client has it before its first ping.
+    // It is a fresh per-login secret; EndSession clears it and a reconnect logs in again.
+    if (cmd == Login && err == NoError && c.udp_token != 0) {
+        std::string token_bytes;
+        PutLE(token_bytes, c.udp_token, 8);
+        SendRaw(c.fd, Packet(Notification, StunToken, 0, RawBlob(token_bytes)));
+    }
     std::string payload(1, static_cast<char>(err));
     if (err == NoError) payload += body;
     SendRaw(c.fd, Packet(Reply, cmd, id, payload));
@@ -2350,41 +2666,106 @@ bool HandleUdpOnce(platform::Socket sock) {
     if (!owner) return true; // not a signed-in name (or a different source in strict mode)
     const auto key = std::make_tuple(GameKey(owner->title), owner->lobby, npid);
     PurgeUdp(now);
-    auto it = g_udp.find(key);
-    if (it != g_udp.end() && !UdpBindingMayMove(it->second.client_ip, ip, owner->peer_ip)) {
-        // --stun-any-source only accepts the first binding from another address; once an
-        // endpoint exists, another source waits for the 120 s TTL instead of stealing it.
+
+    // A new client appends its per-session UDP token after the fixed 21-byte ping head. An older
+    // client sends only the head; it keeps the legacy rules below but can never move a binding
+    // that a token-bearing session has bound.
+    uint64_t ping_token = 0;
+    const bool token_present = packet_size >= hdr + 21 + 8;
+    if (token_present) ping_token = GetLE(buf + hdr + 21, 8);
+    const bool token_valid =
+        token_present && owner->udp_token != 0 &&
+        ConstantTimeEqualU64(owner->udp_token, ping_token);
+
+    // A ping with no authority for this session is charged to the source, never to the victim's
+    // per-NPID bucket. This gate runs before any per-NPID work or entry allocation.
+    const bool no_token_authority =
+        (token_present && !token_valid) || (!token_present && owner->udp_token_capable);
+    if (no_token_authority) {
+        // The invalid datagram is dropped regardless; the per-source budget only rate-limits the
+        // warning. The victim's entry and bucket were never touched.
+        AdmitInvalidPingSource(ip, now);
         return true;
     }
-    if (it == g_udp.end()) {
+
+    auto it = g_udp.find(key);
+    const bool have_entry = it != g_udp.end() && it->second.seen != 0;
+    UdpEntry empty_entry{};
+    UdpEntry& known = have_entry ? it->second : empty_entry;
+    if (have_entry && !UdpBindingMayMove(known.client_ip, ip, owner->peer_ip)) {
+        // --stun-any-source only accepts the first binding from another address; once an
+        // endpoint exists, another source waits for the 120 s TTL instead of stealing it.
+        // The datagram is dropped regardless; the per-source budget only rate-limits the warning.
+        // The victim's entry/bucket are untouched.
+        AdmitInvalidPingSource(ip, now);
+        return true;
+    }
+    UdpBindAction action = UdpBindAction::kIgnore;
+    const UdpPingVerdict verdict =
+        ClassifyUdpPing(known, have_entry, token_present, token_valid, owner->udp_token_capable,
+                        ip, port, now, &action);
+    if (verdict == UdpPingVerdict::kIgnored) {
+        // The ping has authority but is interval/bound-limited (for example a valid token move
+        // inside the 2 s window). It is not an invalid-source ping and is not charged to the
+        // source bucket (review v3-4).
+        return true;
+    }
+    if (verdict == UdpPingVerdict::kRateLimited) return true;
+    if (!have_entry) {
         if (g_udp.size() >= kMaxUdpEntries) return true;
-        UdpEntry fresh;
-        fresh.client_ip = ip;
-        fresh.seen = now;
-        it = g_udp.emplace(key, std::move(fresh)).first;
+        it = g_udp.emplace(key, UdpEntry{}).first;
     }
-    UdpEntry& known = it->second;
-    const bool changed = known.ip != ip || known.port != port;
-    if (changed && now > known.last_log + 5'000'000) {
+    UdpEntry& entry = it->second;
+
+    const bool changed = entry.ip != ip || entry.port != port;
+    if (changed && now > entry.last_log + 5'000'000) {
         LOG("%s's address: %s:%u", npid.c_str(), ip.c_str(), port);
-        known.last_log = now;
+        entry.last_log = now;
     }
-    known.ip = ip;
-    known.port = port;
-    known.client_ip = ip;
-    known.seen = now;
+    if (action != UdpBindAction::kRefresh) {
+        entry.last_move = now;
+    }
+    entry.ip = ip;
+    entry.port = port;
+    entry.client_ip = ip;
+    entry.seen = now;
+    if (token_valid) {
+        entry.bound_token = ping_token;
+    }
 
     // The room's copy of this member's endpoint was captured when it joined. If its first STUN
     // ping arrived afterwards (or a NAT rebinding changed it), update the room now so every later
     // egress (a join reply, a member event, a signaling answer) carries the real endpoint instead
     // of port 0 or a stale one. This is what lets a pair that joined "too early" still connect.
+    //
+    // The member-data push is coalesced: at most one per member per kPushIntervalUsec, with the
+    // latest binding winning. The room copy itself is updated immediately so signaling answers
+    // are current; only the fan-out waits.
     if (owner->room_id) {
         if (Room* owner_room = FindRoom(*owner, owner->room_id)) {
             if (Member* member = owner_room->ByNpid(owner->npid)) {
-                if (member->addr != ip || member->port != port) {
+                const bool member_changed = member->addr != ip || member->port != port;
+                if (member_changed) {
                     member->addr = ip;
                     member->port = port;
-                    LOG("%s's room endpoint is now %s:%u", owner->npid.c_str(), ip.c_str(), port);
+                    member->endpoint_seen = now;
+                    LOG("%s's room endpoint is now %s:%u", owner->npid.c_str(), ip.c_str(),
+                        port);
+                } else {
+                    member->endpoint_seen = now;
+                }
+                if (member_changed || entry.push_pending) {
+                    if (ShouldPushMemberUpdate(member_changed, entry.push_pending,
+                                               entry.last_push, now)) {
+                        // The member is sent only to its own room, and only to the other
+                        // members (the owner already knows its own binding).
+                        MemberEvent(*owner_room, kEventMemberDataInternal, kCauseServer, *member,
+                                    owner->npid);
+                        entry.last_push = now;
+                        entry.push_pending = false;
+                    } else {
+                        entry.push_pending = true;
+                    }
                 }
                 // The LAN/INTERNET class was captured at join. A NAT rebinding (or a first ping
                 // from a different interface) can change it; the rewrite decision must use the
@@ -2403,6 +2784,7 @@ bool HandleUdpOnce(platform::Socket sock) {
     }
     // The game's matching thread pings UDP every 5 s and sends no TCP keepalive: a valid ping
     // keeps the signed-in session alive, so a player in a lobby is not dropped by --idle-timeout.
+    // Invalid tokens returned above, so an attacker cannot keep a session alive with one.
     owner->last_rx = now;
     std::string reply(buf, hdr);
     reply.append(reinterpret_cast<const char*>(&from.sin_addr.s_addr), 4);
@@ -3044,7 +3426,7 @@ const char* kUsage =
     "\n"
     "  --port PORT          game TCP port (UDP is PORT + 1), default 31333\n"
     "  --bind ADDR          game TCP/UDP bind address, default 127.0.0.1 (0.0.0.0 for a LAN host)\n"
-    "  --name NAME          name shown by LAN discovery and /status, default the host name\n"
+    "  --name NAME          name shown by LAN discovery and /status, default 'Robot vs exMBO host'\n"
     "  --status-port PORT   HTTP /status, /healthz, /join and /healthz port, 0 = off (default 31336)\n"
     "  --status-bind ADDR   HTTP bind address, default 127.0.0.1\n"
     "  --status-token T     require 'Authorization: Bearer T' for /status detail\n"
@@ -3178,7 +3560,7 @@ int main(int argc, char** argv) {
         argv = utf8_argv.data();
     }
 #endif
-    g_name = Hostname();
+    g_name = kDefaultServerName;
     g_started_unix = static_cast<uint32_t>(std::time(nullptr));
     std::string password_file, status_token_file;
     for (int i = 1; i < argc; ++i) {
@@ -3309,7 +3691,7 @@ int main(int argc, char** argv) {
         const char* env = std::getenv(name);
         if (env != nullptr && TrimAscii(env) == "0") g_upnp = false;
     }
-    if (g_name.empty()) g_name = Hostname();
+    if (g_name.empty()) g_name = kDefaultServerName;
     if (g_bind_addr == "localhost") g_bind_addr = "127.0.0.1";
     if (g_status_bind == "localhost") g_status_bind = "127.0.0.1";
 
@@ -3809,12 +4191,14 @@ int main() {
         lan.member_id = 1;
         lan.addr = "192.0.2.10";
         lan.port = 3658;
+        lan.endpoint_seen = NowUsec();
         lan.source = SourceClass::Local;
         Member net;
         net.npid = "net-peer";
         net.member_id = 2;
         net.addr = "198.51.100.20";
         net.port = 62117;
+        net.endpoint_seen = NowUsec();
         net.source = SourceClass::Internet;
         Client lan_client;
         lan_client.source = SourceClass::Local;
@@ -3875,6 +4259,7 @@ int main() {
         UdpEntry binding;
         binding.ip = "203.0.113.77";
         binding.port = 43210;
+        binding.seen = NowUsec();
         g_udp[key] = binding;
         const auto live = MemberData(member, reader);
         if (live.addr() != "203.0.113.77" || live.port() != 43210) {
@@ -3885,12 +4270,27 @@ int main() {
         // not win once it is gone (a member that left the UDP table keeps its last room copy).
         member.addr = "198.51.100.31";
         member.port = 3658;
+        member.endpoint_seen = NowUsec();
         const auto live_still = MemberData(member, reader);
         if (live_still.addr() != "203.0.113.77" || live_still.port() != 43210) {
             std::printf("FAIL live UDP binding must win over a stale room endpoint\n");
             ++failures;
         }
+        // A binding older than kBindingFreshUsec is not published, even if it is still in the
+        // table: the room copy follows the same freshness rule as the join path. With both the
+        // live binding and the room copy stale, only the address is published.
+        const uint64_t stale_seen =
+            NowUsec() > kBindingFreshUsec ? NowUsec() - kBindingFreshUsec - 1 : 1;
+        binding.seen = stale_seen;
+        member.endpoint_seen = stale_seen;
+        g_udp[key] = binding;
+        const auto stale_live = MemberData(member, reader);
+        if (stale_live.port() != 0) {
+            std::printf("FAIL a stale live binding must publish port 0\n");
+            ++failures;
+        }
         g_udp.erase(key);
+        member.endpoint_seen = NowUsec();
         const auto fallback = MemberData(member, reader);
         if (fallback.addr() != "198.51.100.31" || fallback.port() != 3658) {
             std::printf("FAIL join-time endpoint used when no live binding exists\n");
@@ -3917,6 +4317,7 @@ int main() {
         UdpEntry binding;
         binding.ip = "192.0.2.61";
         binding.port = 41111;
+        binding.seen = NowUsec();
         g_udp[key] = binding;
         g_public_ip.clear();
         const auto redacted = MemberData(member, reader);
@@ -6120,6 +6521,389 @@ int main() {
         g_user_info.clear();
         g_clients.clear();
     }
+    // Join-time endpoint freshness. A room member must never inherit a UDP mapping that was not
+    // confirmed by a signed-in STUN ping recently: on a rejoin (2026-12-07) the room carried a
+    // 50-minute-old endpoint that no peer could reach. No fresh binding => (peer_ip, 0), so the
+    // first ping publishes the real one and pushes a member update.
+    {
+        Client late;
+        late.npid = "late-binding";
+        late.title = "CUSA18758";
+        late.lobby = "";
+        late.peer_ip = "198.51.100.41";
+        const auto key = std::make_tuple(GameKey(late.title), late.lobby, late.npid);
+        g_udp.erase(key);
+
+        std::string addr;
+        uint16_t port = 65535;
+        SelfAddr(late, addr, port);
+        if (addr != late.peer_ip || port != 0) {
+            std::printf("FAIL join without a UDP binding must publish (peer_ip, 0)\n");
+            ++failures;
+        }
+
+        UdpEntry stale;
+        stale.ip = "203.0.113.61";
+        stale.port = 42111;
+        stale.seen = NowUsec() > kBindingFreshUsec ? NowUsec() - kBindingFreshUsec - 1 : 1;
+        g_udp[key] = stale;
+        SelfAddr(late, addr, port);
+        if (addr != late.peer_ip || port != 0) {
+            std::printf("FAIL a stale UDP binding must not be reused on join\n");
+            ++failures;
+        }
+
+        UdpEntry fresh;
+        fresh.ip = "203.0.113.62";
+        fresh.port = 42112;
+        fresh.seen = NowUsec();
+        g_udp[key] = fresh;
+        SelfAddr(late, addr, port);
+        if (addr != "203.0.113.62" || port != 42112) {
+            std::printf("FAIL a fresh UDP binding must be adopted on join\n");
+            ++failures;
+        }
+
+        UdpEntry zero_port;
+        zero_port.ip = "203.0.113.63";
+        zero_port.port = 0;
+        zero_port.seen = NowUsec();
+        g_udp[key] = zero_port;
+        SelfAddr(late, addr, port);
+        if (addr != late.peer_ip || port != 0) {
+            std::printf("FAIL a binding without a port must not be published\n");
+            ++failures;
+        }
+        g_udp.erase(key);
+
+        // The push event is the matching2 member-data update the client applies to its peer
+        // cache; the number is part of the API, not an internal choice.
+        if (kEventMemberDataInternal != 0x1107) {
+            std::printf("FAIL member-endpoint update must use event 0x1107\n");
+            ++failures;
+        }
+    }
+
+    // v3 finding 1/2: a token-capable session is never created, refreshed or moved by a
+    // token-less ping; only a session marked legacy at login may use the legacy path. Invalid
+    // pings are validated before the per-NPID bucket and charged to their source instead.
+    {
+        const uint64_t t0 = 20'000'000;
+        UdpEntry bound{};
+        bound.ip = "198.51.100.41";
+        bound.port = 40000;
+        bound.seen = t0;
+        bound.bound_token = 0x1122334455667788ull;
+        bound.last_move = 0;
+        const uint64_t later = t0 + kMinRebindIntervalUsec;
+
+        // Capable session: no token authority => no create, refresh or move.
+        if (DecideUdpBinding(false, bound, /*token_present=*/false, /*token_valid=*/false,
+                             /*token_capable=*/true, "198.51.100.41", 40000, t0) !=
+            UdpBindAction::kIgnore) {
+            std::printf("FAIL a capable session must not create with a token-less ping\n");
+            ++failures;
+        }
+        if (DecideUdpBinding(true, bound, false, false, true, "198.51.100.41", 40000, later) !=
+            UdpBindAction::kIgnore) {
+            std::printf("FAIL a capable session must not refresh with a token-less ping\n");
+            ++failures;
+        }
+        if (DecideUdpBinding(true, bound, false, false, true, "198.51.100.41", 40001, later) !=
+            UdpBindAction::kIgnore) {
+            std::printf("FAIL a capable session must not move with a token-less ping\n");
+            ++failures;
+        }
+        if (DecideUdpBinding(true, bound, true, false, true, "198.51.100.41", 40001, later) !=
+            UdpBindAction::kIgnore) {
+            std::printf("FAIL a wrong token must not move a capable binding\n");
+            ++failures;
+        }
+        if (DecideUdpBinding(true, bound, true, true, true, "198.51.100.41", 40001, later) !=
+            UdpBindAction::kMove) {
+            std::printf("FAIL a valid token may move the binding\n");
+            ++failures;
+        }
+        bound.last_move = later;
+        if (DecideUdpBinding(true, bound, true, true, true, "198.51.100.41", 40002,
+                             later + kMinRebindIntervalUsec - 1) != UdpBindAction::kIgnore) {
+            std::printf("FAIL rebind moves must be rate-limited per NPID\n");
+            ++failures;
+        }
+        if (DecideUdpBinding(true, bound, true, true, true, "198.51.100.41", 40002,
+                             later + kMinRebindIntervalUsec) != UdpBindAction::kMove) {
+            std::printf("FAIL a move must be accepted after the rebind interval\n");
+            ++failures;
+        }
+
+        // A valid token preempts an unbound (legacy-created) entry immediately, so a legitimate
+        // re-login can reclaim a binding without waiting for the 2 s interval.
+        UdpEntry unbound{};
+        unbound.ip = "198.51.100.41";
+        unbound.port = 40000;
+        unbound.seen = t0;
+        unbound.last_move = t0;
+        if (DecideUdpBinding(true, unbound, true, true, true, "198.51.100.41", 40001,
+                             t0 + 1) != UdpBindAction::kMove) {
+            std::printf("FAIL a valid token must preempt an unbound entry\n");
+            ++failures;
+        }
+
+        // A legacy session (declared at login) keeps the compatibility path: create, refresh the
+        // same endpoint, and move only a stale unbound binding.
+        UdpEntry legacy{};
+        legacy.ip = "198.51.100.41";
+        legacy.port = 40000;
+        legacy.seen = t0;
+        legacy.last_move = 0;
+        if (DecideUdpBinding(true, legacy, false, false, false, "198.51.100.41", 40001,
+                             t0 + kMinRebindIntervalUsec) != UdpBindAction::kIgnore) {
+            std::printf("FAIL a legacy ping must not move a fresh binding\n");
+            ++failures;
+        }
+        if (DecideUdpBinding(true, legacy, false, false, false, "198.51.100.41", 40000,
+                             t0) != UdpBindAction::kRefresh) {
+            std::printf("FAIL a legacy ping may refresh the same endpoint\n");
+            ++failures;
+        }
+        legacy.seen = t0 > kBindingFreshUsec ? t0 - kBindingFreshUsec - 1 : 1;
+        if (DecideUdpBinding(true, legacy, false, false, false, "198.51.100.41", 40001,
+                             t0 + kMinRebindIntervalUsec) != UdpBindAction::kMove) {
+            std::printf("FAIL a legacy ping may move a stale binding\n");
+            ++failures;
+        }
+        UdpEntry legacy_bound = legacy;
+        legacy_bound.bound_token = 0x99;
+        legacy_bound.seen = t0;
+        if (DecideUdpBinding(true, legacy_bound, false, false, false, "198.51.100.41", 40001,
+                             t0 + kMinRebindIntervalUsec) != UdpBindAction::kIgnore) {
+            std::printf("FAIL a legacy ping must not move a token-bound binding\n");
+            ++failures;
+        }
+
+        UdpEntry none_entry{};
+        if (DecideUdpBinding(false, none_entry, false, false, false, "198.51.100.41", 40000,
+                             t0) != UdpBindAction::kBind) {
+            std::printf("FAIL a legacy ping may create the first binding\n");
+            ++failures;
+        }
+        if (DecideUdpBinding(false, none_entry, true, false, true, "198.51.100.41", 40000,
+                             t0) != UdpBindAction::kIgnore) {
+            std::printf("FAIL an invalid token must not create a capable binding\n");
+            ++failures;
+        }
+        if (DecideUdpBinding(false, none_entry, true, true, true, "198.51.100.41", 40000,
+                             t0) != UdpBindAction::kBind) {
+            std::printf("FAIL a valid token may create a binding\n");
+            ++failures;
+        }
+
+        if (!ConstantTimeEqualU64(0x1122334455667788ull, 0x1122334455667788ull) ||
+            ConstantTimeEqualU64(0x1122334455667788ull, 0x1122334455667789ull) ||
+            ConstantTimeEqualU64(0, 1)) {
+            std::printf("FAIL the session-token comparison\n");
+            ++failures;
+        }
+
+        // v4-1: the downgrade is a login-time fallback. A capable session inside its login
+        // window with no token-bound binding is accepted and can then bind legacy.
+        const std::string legacy_npid = "legacy-downgrade-test";
+        Client downgraded;
+        downgraded.npid = legacy_npid;
+        downgraded.title = "CUSA18758";
+        downgraded.login_usec = NowUsec();
+        downgraded.udp_token = 0x1234;
+        downgraded.udp_token_capable = true;
+        ApplyUdpLegacyDowngrade(downgraded);
+        if (downgraded.udp_token_capable || downgraded.udp_token != 0) {
+            std::printf("FAIL an in-window explicit legacy downgrade must clear the token\n");
+            ++failures;
+        }
+        if (DecideUdpBinding(false, none_entry, false, false, downgraded.udp_token_capable,
+                             "198.51.100.41", 40000, t0) != UdpBindAction::kBind) {
+            std::printf("FAIL a downgraded session must be allowed to create a binding\n");
+            ++failures;
+        }
+        // Mid-session: ignored, the session keeps its token.
+        Client late = downgraded;
+        late.login_usec = NowUsec() > kUdpLegacyWindowUsec + 1
+                              ? NowUsec() - kUdpLegacyWindowUsec - 1
+                              : 1;
+        late.udp_token = 0x1234;
+        late.udp_token_capable = true;
+        ApplyUdpLegacyDowngrade(late);
+        if (!late.udp_token_capable || late.udp_token != 0x1234) {
+            std::printf("FAIL a mid-session legacy downgrade must be ignored\n");
+            ++failures;
+        }
+        // Token-bound: ignored even inside the window.
+        Client token_bound_client = downgraded;
+        token_bound_client.login_usec = NowUsec();
+        token_bound_client.udp_token = 0x1234;
+        token_bound_client.udp_token_capable = true;
+        UdpEntry token_bound_entry{};
+        token_bound_entry.ip = "198.51.100.41";
+        token_bound_entry.port = 40000;
+        token_bound_entry.seen = NowUsec();
+        token_bound_entry.bound_token = 0x1234;
+        g_udp[{GameKey(token_bound_client.title), token_bound_client.lobby,
+               token_bound_client.npid}] = token_bound_entry;
+        ApplyUdpLegacyDowngrade(token_bound_client);
+        if (!token_bound_client.udp_token_capable || token_bound_client.udp_token != 0x1234) {
+            std::printf("FAIL a token-bound session must not be downgraded\n");
+            ++failures;
+        }
+        g_udp.erase(std::make_tuple(GameKey(token_bound_client.title),
+                                    token_bound_client.lobby, token_bound_client.npid));
+        // Already legacy: ignored, no change.
+        Client legacy_client = downgraded;
+        legacy_client.login_usec = NowUsec();
+        legacy_client.udp_token_capable = false;
+        legacy_client.udp_token = 0;
+        ApplyUdpLegacyDowngrade(legacy_client);
+        if (legacy_client.udp_token_capable || legacy_client.udp_token != 0) {
+            std::printf("FAIL a non-capable session's downgrade must be a no-op\n");
+            ++failures;
+        }
+        // n5-3: a connection repeating the refused command logs once per 10 s, not once per
+        // packet.
+        Client repeated_refusal;
+        repeated_refusal.npid = "legacy-log-flood";
+        repeated_refusal.udp_token_capable = false;
+        const uint64_t flood_now = NowUsec();
+        int refusal_logs = 0;
+        for (int i = 0; i < 1000; ++i) {
+            if (ShouldLogLegacyRefusal(repeated_refusal, flood_now + static_cast<uint64_t>(i))) {
+                ++refusal_logs;
+            }
+        }
+        if (refusal_logs != 1 ||
+            !ShouldLogLegacyRefusal(repeated_refusal,
+                                    flood_now + kLegacyRefusalLogIntervalUsec)) {
+            std::printf("FAIL the refused legacy-downgrade log must be rate-limited\n");
+            ++failures;
+        }
+    }
+
+    // v3-4: the per-source ignored-ping bucket enforces its burst and never touches the
+    // victim's per-NPID bucket or binding.
+    {
+        const std::string source = "203.0.113.250";
+        const uint64_t now = NowUsec();
+        g_invalid_ping_sources.clear();
+        g_invalid_ping_calls = 0;
+        int accepted = 0;
+        for (int i = 0; i < 100; ++i) {
+            if (ChargeInvalidPingSource(source, now + static_cast<uint64_t>(i))) ++accepted;
+        }
+        if (accepted < 30 || accepted > static_cast<int>(kInvalidPingBurst) ||
+            ChargeInvalidPingSource(source, now + 1000)) {
+            std::printf("FAIL the per-source invalid-ping limit is not enforced\n");
+            ++failures;
+        }
+        // v4-3: the budget is diagnostic — the over-budget source is reported over budget, a
+        // fresh source is still admitted and the victim's binding survives. The invalid
+        // datagram is dropped by the caller either way (n5-2).
+        if (AdmitInvalidPingSource(source, now + 2000) ||
+            !AdmitInvalidPingSource("203.0.113.251", now + 2000)) {
+            std::printf("FAIL the per-source budget must refuse only the over-limit diagnostic\n");
+            ++failures;
+        }
+        UdpEntry victim{};
+        victim.ip = "198.51.100.41";
+        victim.port = 40000;
+        victim.seen = now;
+        victim.bound_token = 0x1122334455667788ull;
+        victim.last_move = 0;
+        UdpBindAction action = UdpBindAction::kIgnore;
+        if (ClassifyUdpPing(victim, true, true, true, true, "198.51.100.41", 40001,
+                            now + kMinRebindIntervalUsec, &action) !=
+                UdpPingVerdict::kAdmitted ||
+            action != UdpBindAction::kMove) {
+            std::printf("FAIL the victim binding must survive a source-bucket flood\n");
+            ++failures;
+        }
+        g_invalid_ping_sources.clear();
+        g_invalid_ping_calls = 0;
+    }
+
+    // v3 finding 2: an invalid-ping flood never consumes the victim's per-NPID bucket.
+    {
+        const uint64_t t0 = 30'000'000;
+        UdpEntry victim{};
+        victim.ip = "198.51.100.41";
+        victim.port = 40000;
+        victim.seen = t0;
+        victim.bound_token = 0x1122334455667788ull;
+        victim.last_move = 0;
+        bool invalid_ok = true;
+        for (int i = 0; i < 1000; ++i) {
+            UdpBindAction action = UdpBindAction::kIgnore;
+            if (ClassifyUdpPing(victim, /*have_entry=*/true, /*token_present=*/false,
+                                /*token_valid=*/false, /*token_capable=*/true,
+                                "198.51.100.47", static_cast<uint16_t>(41000 + (i % 1000)),
+                                t0 + static_cast<uint64_t>(i), &action) !=
+                UdpPingVerdict::kIgnored) {
+                invalid_ok = false;
+                break;
+            }
+        }
+        if (!invalid_ok) {
+            std::printf("FAIL an invalid ping flood was not classified as ignored\n");
+            ++failures;
+        }
+        UdpBindAction action = UdpBindAction::kIgnore;
+        const UdpPingVerdict admitted =
+            ClassifyUdpPing(victim, true, /*token_present=*/true, /*token_valid=*/true,
+                            /*token_capable=*/true, "198.51.100.41", 40001, t0 + 1001,
+                            &action);
+        if (admitted != UdpPingVerdict::kAdmitted || action != UdpBindAction::kMove) {
+            std::printf("FAIL the victim's valid ping must survive an invalid-ping flood\n");
+            ++failures;
+        }
+    }
+
+    // Review finding 2: the member update fan-out is coalesced (at most one per member per
+    // kPushIntervalUsec), and a binding is publishable only while it is fresh.
+    {
+        if (PushDue(0, 1000) != true || PushDue(1000, 1000 + kPushIntervalUsec - 1) != false ||
+            PushDue(1000, 1000 + kPushIntervalUsec) != true) {
+            std::printf("FAIL the push coalescing window\n");
+            ++failures;
+        }
+        if (!ShouldPushMemberUpdate(true, false, 1000, 1000 + kPushIntervalUsec) ||
+            ShouldPushMemberUpdate(true, false, 1000, 1000 + kPushIntervalUsec - 1) ||
+            !ShouldPushMemberUpdate(false, true, 1000, 1000 + kPushIntervalUsec) ||
+            ShouldPushMemberUpdate(false, false, 0, 1000)) {
+            std::printf("FAIL the coalesced member-update decision\n");
+            ++failures;
+        }
+        const uint64_t now = NowUsec();
+        UdpEntry entry{};
+        entry.ip = "198.51.100.41";
+        entry.port = 40000;
+        if (FreshBinding(entry, now)) {
+            std::printf("FAIL an unseen binding is not fresh\n");
+            ++failures;
+        }
+        entry.seen = now;
+        if (!FreshBinding(entry, now)) {
+            std::printf("FAIL a current binding is fresh\n");
+            ++failures;
+        }
+        entry.seen = now > kBindingFreshUsec ? now - kBindingFreshUsec - 1 : 1;
+        if (FreshBinding(entry, now)) {
+            std::printf("FAIL a stale binding is not fresh\n");
+            ++failures;
+        }
+        entry.seen = now;
+        entry.port = 0;
+        if (FreshBinding(entry, now)) {
+            std::printf("FAIL a binding with port 0 is not publishable\n");
+            ++failures;
+        }
+    }
+
     if (failures) { platform::Cleanup(); std::printf("%d predicate check(s) failed\n", failures); return 1; }
     platform::Cleanup();
     std::printf("OK: discovery source, room code, MBON regional grouping and constant-time "

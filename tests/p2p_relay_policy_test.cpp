@@ -247,6 +247,43 @@ int main() {
                       /*rate_ok=*/false) == Route::kDrop,
           "rate-limited relay drops");
 
+    // ---- a destination published with UDP port 0 ---------------------------------------
+    // The matching server can publish a member before its first STUN ping, so the game is handed
+    // (addr, 0). The pair is then a relay candidate, not a drop: the outbound rule is keyed by
+    // member id, and the member is identified by its address because the port is unknown.
+    {
+        const MemberEntry port_zero[] = {
+            {kA, kAddrA, 0, /*active=*/false},  {kC, kAddrC, kPortC, true},
+            {kD, kAddrD, kPortD, true},         {kSelf, kAddrB, kPortB, true},
+        };
+        const auto zero_snapshot = MakeSnapshot(kSelf, port_zero, 4, nullptr, 0, inbound_grant, 1);
+        std::uint16_t matched = 0;
+        Check(MatchRuleDestination(zero_snapshot, kAddrA, 0, &matched) && matched == kA,
+              "a port-0 destination is identified by its address for the relay rule");
+        Check(!MatchRuleDestination(zero_snapshot, 0, 0, &matched),
+              "an address-less destination is never attributed to a member");
+        Check(!MatchRuleDestination(zero_snapshot, kAddrD, 0, &matched) || matched == kD,
+              "a different address matches only its own member");
+
+        // Two members behind one public address cannot be told apart by address alone; guessing
+        // would send one member's game traffic to the other.
+        const MemberEntry shared_addr[] = {
+            {kA, kAddrA, 0, false}, {kD, kAddrA, 0, false}, {kSelf, kAddrB, kPortB, true},
+        };
+        const auto shared_snapshot = MakeSnapshot(kSelf, shared_addr, 3, nullptr, 0, nullptr, 0);
+        Check(!MatchRuleDestination(shared_snapshot, kAddrA, 0, &matched),
+              "an address shared by two members is ambiguous and refused");
+
+        // Delivery still needs a source endpoint for the game: DecideRoute accepts the pair, but
+        // PlanDelivery refuses a snapshot member whose endpoint is not complete.
+        Header from_a = MakeFrame(kA, kSelf, kC, kAddrA, 0);
+        auto wrapped = WrapForTest(from_a, kGameVPort);
+        Delivery delivery{};
+        Check(!PlanDelivery(zero_snapshot, from_a, kGameVPort, wrapped.data(), wrapped.size(),
+                            &delivery),
+              "a port-0 source endpoint is never handed to the game");
+    }
+
     // ---- rate limiter ------------------------------------------------------------------
     RateWindow window{};
     std::uint32_t allowed = 0;
@@ -304,6 +341,18 @@ int main() {
     assign.rate_ok = true;
     Check(DecideAssign(assign) == AssignAction::kInstallRule,
           "the source installs a rule forwarded by the host");
+
+    // A destination whose advertised endpoint is still port 0 is a known room member: the rule
+    // is keyed by member id, so it can still be installed (change 2). Only an unknown member is
+    // refused.
+    AssignView unknown_dst = assign;
+    unknown_dst.dst_known = false;
+    Check(DecideAssign(unknown_dst) == AssignAction::kDrop,
+          "an assignment naming a member that is not in the room is dropped");
+    AssignView zero_endpoint_dst = assign;
+    zero_endpoint_dst.dst_known = true; // member present; endpoint may still be (addr, 0)
+    Check(DecideAssign(zero_endpoint_dst) == AssignAction::kInstallRule,
+          "a known member with a port-0 endpoint can still get a relay rule");
 
     // A third member (not the host) cannot install the rule.
     AssignView third = assign;

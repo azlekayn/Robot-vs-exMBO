@@ -46,6 +46,23 @@ impl BuildInfo {
             Some(&build_info),
         )
     }
+
+    /// The release and commit of the running build, ignoring a packaged `BUILD-INFO.txt`.
+    ///
+    /// A new package extracted over an old install can leave the old file in place, so its
+    /// `Source commit:` line is not evidence of this build. The log bundle regenerates the
+    /// identity from these sources instead of copying the stale file.
+    pub fn live(port_dir: Option<&Path>) -> BuildInfo {
+        let version = port_dir
+            .and_then(|dir| read_text(&dir.join("version.txt")))
+            .unwrap_or_default();
+        from_sources(
+            option_env!("EXMBO_RELEASE_TAG"),
+            option_env!("EXMBO_BUILD_COMMIT"),
+            Some(&version),
+            None,
+        )
+    }
 }
 
 fn read_text(path: &Path) -> Option<String> {
@@ -183,6 +200,25 @@ mod tests {
             Some("939b4d895b34bcffd7c6e56e63905176a96b8804")
         );
         assert_eq!(info.header(), "Robot vs exMBO 0.8.0-rc10 (commit 939b4d8)");
+    }
+
+    #[test]
+    fn the_live_build_ignores_a_stale_packaged_build_info() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("version.txt"), "v0.8.0-rc10\n").unwrap();
+        std::fs::write(
+            dir.path().join("BUILD-INFO.txt"),
+            "Robot vs exMBO for Windows - build information (rc9)\n\
+             Source commit: a2947c9544708993178aa67ebce9a6438430a457\n",
+        )
+        .unwrap();
+        let info = BuildInfo::live(Some(dir.path()));
+        assert_eq!(info.release, "0.8.0-rc10");
+        // Without EXMBO_BUILD_COMMIT at build time the stale packaged commit is not adopted.
+        assert_eq!(
+            info.commit,
+            option_env!("EXMBO_BUILD_COMMIT").map(str::to_string)
+        );
     }
 
     #[test]

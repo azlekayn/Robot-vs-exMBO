@@ -7,7 +7,6 @@
   "EXMBO_DISK_SHADERS": "1",
   "EXMBO_GAME_DIR": "D:\\Games\\CUSA18758",
   "EXMBO_HDR": "0",
-  "EXMBO_KEY_MAP": "square=Mouse Left,triangle=Mouse Right,l1=Q,r1=E,r2=Mouse Forward,r3=X,options=Tab,touchpad_left=P,touchpad_right=Escape,up=1,down=3,left=4,right=2",
   "EXMBO_LANGUAGE": "1",
   "EXMBO_MODS_CONFIG": "<DATA_DIR>\\mods.json",
   "EXMBO_MODS_DIR": "<DATA_DIR>\\mods",

@@ -37,6 +37,8 @@ PORT = Path(__file__).resolve().parent
 sys.path.insert(0, str(PORT / 'scripts'))
 # The runner switch: ported steps run in Rust when the runner is installed; EXMBO_PYTHON_RUNNER=1
 # forces Python. The fallback implementations stay below until the port is complete.
+import addons
+import game_files
 import port_api
 # The only title-id shape the cache may use; the same rule as trophies::cache_path.
 TITLE_ID_RE = re.compile(r'^[A-Z]{4}[0-9]{5}$')
@@ -273,7 +275,8 @@ def glyph_atlas(env, probe, title=None):
 
 PREPARE_CACHE_SCHEMA = 1
 PREPARE_SCRIPTS = ('prepare.py', 'link_libc.py', 'link_modules.py', 'function_starts.py',
-                   'isa_rewrite.py', 'content_profile.py', 'game_profiles.py', 'boot_linked.py')
+                   'isa_rewrite.py', 'content_profile.py', 'game_profiles.py', 'boot_linked.py',
+                   'game_files.py')
 PREPARE_OUTPUTS = ('analysis.json', 'boot.bin', 'eboot.elf', 'entry.bin', 'boot-libc.bin',
                    'libc-link.json', 'boot-linked.bin', 'link.json')
 
@@ -297,13 +300,13 @@ def prepare_key(game, profile, env, missing):
     """What the linked image and its metadata depend on; a changed input reruns the stages."""
     modules = []
     for name in profile['modules']:
-        path = port_api.module_path(game, name) or game / 'sce_module' / name
+        path = port_api.module_path(game, name) or game_files.file(game, f'sce_module/{name}')
         modules.append([name, file_sha(path)])
     return {
         'schema': PREPARE_CACHE_SCHEMA,
         'platform': sys.platform,
         'scripts': script_hashes(),
-        'game_eboot': file_sha(game / 'eboot.bin'),
+        'game_eboot': file_sha(game_files.file(game, 'eboot.bin')),
         'modules': modules,
         'profile': profile['name'],
         'profile_modules': list(profile['modules']),
@@ -359,7 +362,7 @@ def patch_key(game, names, patch_xml, mod_patch_files, patches_dir, patches_conf
     return {
         'schema': PREPARE_CACHE_SCHEMA,
         'script': file_sha(PORT / 'scripts' / 'patches.py'),
-        'game_eboot': file_sha(Path(game) / 'eboot.bin'),
+        'game_eboot': file_sha(game_files.file(Path(game), 'eboot.bin')),
         'names': list(names),
         'xml': file_sha(patch_xml) if patch_xml else '',
         'mod_patches': [[str(path), file_sha(path)] for path in mod_patch_files],
@@ -389,6 +392,12 @@ def main():
     # Connection diagnostics are on by default. The launcher's Network toggle and an explicit
     # EXMBO_NET_DIAGNOSTICS=0 both arrive as an environment value and win here.
     env.setdefault('EXMBO_NET_DIAGNOSTICS', '1')
+    sys.path.insert(0, str(PORT / 'scripts'))
+    import graphics_options
+    # Values this script derived on the previous start ("Apply and restart" inherits them) are
+    # dropped before the caller's environment is recorded: the new options derive them again
+    # from exmbo.ini, and a value the caller really set is not mistaken for one of ours.
+    graphics_options.drop_derived(env)
     caller_env = set(os.environ)  # what the caller set, before exmbo.ini and profiles add theirs
     # RecompLauncher's {local} was %LOCALAPPDATA%\sanctuaryport (the launcher and AppRun handle
     # the POSIX ~/.local/share copy); copy it once before the settings and saves are looked for.
@@ -419,13 +428,7 @@ def main():
     except migrate.MigrationError as error:
         fail(f'{error}\nMove the old settings file aside or make it a regular file, then start again.')
     env.setdefault('EXMBO_CONFIG', str(data / 'exmbo.ini'))
-    # Values this script derived on the previous start ("Apply and restart" inherits them) are
-    # derived again from the new options.
-    for key in env.pop('EXMBO_DERIVED', '').split(','):
-        env.pop(key, None)
     derived = []
-    sys.path.insert(0, str(PORT / 'scripts'))
-    import graphics_options
     try:
         import discord_presence
     except Exception:
@@ -445,7 +448,9 @@ def main():
     if reverted:
         print('Graphics: the last restart never reached the game; previous options restored', flush=True)
     for key, value in port_api.graphics_environment(graphics).items():  # the environment wins (A/B tests)
-        env.setdefault(key, value)
+        if key not in caller_env:
+            env[key] = value
+            derived.append(key)
     if not env.get('EXMBO_FSR411_DIR') and not (PORT / 'fsr4_411').is_dir() and (data / 'fsr4_411').is_dir():
         env['EXMBO_FSR411_DIR'] = str(data / 'fsr4_411')
 
@@ -573,32 +578,26 @@ def main():
                                      '--sku', env.get('EXMBO_CONTENT_SKU', 'full')))
             write_json(out / 'prepare-cache.json', key)
             write_json(out / 'prepare-timings.json', timings)
-        # Add-ons installed beside the game, as <game folder>/../addcont/<TITLE_ID>/<label>.
-        # Also where the launcher installs add-on PKGs (Games/PS4/addcont in the home folder; on
-        # Windows older launchers resolved it against their own folder, GitHub #13): add-ons
-        # installed there were checked in the launcher but never reached the game.
+        # Add-ons (DLC) installed as <addcont>/<TITLE_ID>/<label>: beside the game folder, in the
+        # launcher's configured install folder (from settings.json; the launcher also passes
+        # EXMBO_ADDCONT_DIR), and in the launcher's default games folder (Games/PS4/addcont in the
+        # home and port folders; on Windows older launchers resolved it against their own folder,
+        # GitHub #13). Every installed title id is passed, the game's own first: an add-on installed
+        # for the other region's release (or a linked service's title id) belongs to the same game.
+        # A start with none installed says where they go, so a log shows why the game lists no
+        # add-ons.
         title = port_api.title_id(game)
-        addcont_roots = []
-        for root in (Path(base_game).resolve().parent / 'addcont',
-                     Path.home() / 'Games' / 'PS4' / 'addcont',
-                     PORT / 'Games' / 'PS4' / 'addcont',
-                     Path.cwd() / 'Games' / 'PS4' / 'addcont'):
-            if root.is_dir() and root.resolve() not in [r.resolve() for r in addcont_roots]:
-                addcont_roots.append(root)
-        titles = [title] if title else []
-        if 'EXMBO_ADDCONT_DIR' not in env:
-            found = None
-            for addcont_root in addcont_roots:
-                for candidate in titles:
-                    addcont = addcont_root / candidate
-                    if addcont.is_dir():
-                        found = addcont
-                        print(f'Add-ons: {addcont}', flush=True)
-                        break
-                if found:
-                    break
+        if not env.get('EXMBO_ADDCONT_DIR'):
+            configured = addons.settings_root(data)
+            found = addons.discover(base_game, title, PORT,
+                                    extra=[configured] if configured else [])
             if found:
-                env['EXMBO_ADDCONT_DIR'] = str(found)
+                env['EXMBO_ADDCONT_DIR'] = os.pathsep.join(str(path) for path in found)
+                for path in found:
+                    print(f'Add-ons: {path}', flush=True)
+            else:
+                print(f'Add-ons: none installed (expected {addons.expected(base_game, title)})',
+                      flush=True)
 
         from patches import game_profile_for, patch_requirements, patch_status, selected_patches
         profile = game_profile_for(game)
@@ -610,7 +609,7 @@ def main():
         # The window shows the game's icon (BMP: the format SDL loads without extra libraries); on
         # Linux the launcher's own icon (the AppImage ships the one chosen when it was built) and
         # an application id the desktop entry matches, so the shell shows the same icon.
-        icon_file = game / 'sce_sys' / 'icon0.png'
+        icon_file = game_files.file(game, 'sce_sys/icon0.png')
         if not WINDOWS:
             env.setdefault('SDL_APP_ID', 'robot-vs-exmbo')
             if (PORT / 'launcher' / 'robot-vs-exmbo.png').is_file():
@@ -668,11 +667,6 @@ def main():
             applied = status.get('applied', [])
             engine_fps = port_api.applied_engine_fps(applied)
             dmem, vblank = patch_requirements(patch_xml, applied, profile[2])
-            # Graphics > V-Sync (exmbo.ini vertical_sync), for every game profile: the shim
-            # reads EXMBO_VSYNC.
-            if 'EXMBO_VSYNC' not in caller_env:
-                vsync = port_api.read_ini(env['EXMBO_CONFIG']).get('vertical_sync') == '1'
-                env['EXMBO_VSYNC'] = '1' if vsync else '0'
             for key, value in (('EXMBO_DMEM_MB', dmem), ('EXMBO_VBLANK_HZ', vblank)):
                 if value and key not in env:
                     env[key] = str(value)
@@ -680,6 +674,14 @@ def main():
         if 'EXMBO_VBLANK_HZ' not in env:
             env['EXMBO_VBLANK_HZ'] = '60'
             derived.append('EXMBO_VBLANK_HZ')
+        # Startup switches the launcher keeps in exmbo.ini as well, so a direct run.sh start
+        # follows them: V-Sync (vertical_sync, which the in-game menu writes too) and Game MSAA
+        # (no_msaa; vk_instance.cpp reads EXMBO_NO_MSAA, the driver's default when it is unset).
+        # The shim reads EXMBO_VSYNC. An explicit one in the caller's environment still wins.
+        for key, value in graphics_options.startup_environment(port_api.read_ini(env['EXMBO_CONFIG']),
+                                                               caller_env).items():
+            env[key] = value
+            derived.append(key)
         # Without the frame rate patch the engine steps 1/60 s per frame: the present thread must
         # not flip faster (sanctuary_graphics.h PresentLimit), or the game speeds up. A game whose
         # engine steps by the real time (its profile sets the rate) keeps the profile's.

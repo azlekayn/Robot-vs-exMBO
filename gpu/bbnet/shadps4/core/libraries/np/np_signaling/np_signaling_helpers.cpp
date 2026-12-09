@@ -413,7 +413,18 @@ static void PingThreadMain() {
                 std::memcpy(ping.online_id, cs.online_id.data, ORBIS_NP_ONLINEID_MAX_LENGTH);
                 ping.local_ip = Stubs::AdvertisedAddr();
 
-                Stubs::SignalingSendTo(&ping, sizeof(ping), server_addr, server_port);
+                // The helper ping is the third STUN path; it must carry the same per-session
+                // token as the matching2/state pings or it would create a legacy binding.
+                u8 buf[sizeof(StunPing) + sizeof(u64)];
+                std::memcpy(buf, &ping, sizeof(ping));
+                size_t len = sizeof(ping);
+                const u64 token = Stubs::SessionToken();
+                if (token != 0) {
+                    for (int i = 0; i < 8; ++i)
+                        buf[len + i] = static_cast<u8>(token >> (8 * i));
+                    len += 8;
+                }
+                Stubs::SignalingSendTo(buf, static_cast<u32>(len), server_addr, server_port);
             }
         }
 

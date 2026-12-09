@@ -5,9 +5,11 @@ import struct
 from pathlib import Path
 from prepare import sfo
 
+import game_files
 
-def prepare(game, out, sku='full'):
-    values=sfo((game/'sce_sys/param.sfo').read_bytes())
+
+def prepare(game, out, sku='full', *, lower=None):
+    values=sfo(game_files.file(game,'sce_sys/param.sfo',lower=lower).read_bytes())
     params=[values.get(f'USER_DEFINED_PARAM_{i}',0) for i in range(1,5)]
     if any(type(v) is not int or not 0<=v<=0xffffffff for v in params):
         raise ValueError('invalid user-defined parameter')

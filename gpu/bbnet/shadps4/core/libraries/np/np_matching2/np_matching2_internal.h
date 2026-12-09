@@ -99,6 +99,9 @@ struct PeerInfo {
     bool sent_established = false;
     // The first Offer/Accept already tried to learn this peer's observed endpoint.
     bool endpoint_learned = false;
+    // Room id the current addr/port were learned or published in. A cached endpoint from another
+    // room (a leave and rejoin, or a new room) is never reused. 0 = no endpoint cached.
+    u64 endpoint_room_id = 0;
     u64 nonce = 0;
     u32 ping_us = 0;
     std::chrono::steady_clock::time_point last_check_send{};
@@ -118,6 +121,12 @@ struct PeerInfo {
     u32 unresolved_suppressed = 0;
     // The standard-P2P-port candidate was already tried (and logged) for this member.
     bool standard_port_tried = false;
+    // Last time the 0x1107 handler queued a restart for this member (1 Hz per member).
+    std::int64_t last_restart_ms = 0;
+    // Last time this peer's endpoint was confirmed by live evidence (an established direct link
+    // or a relayed game datagram from the member). Keeps a stable relay-only peer visible after
+    // the 20 s member-snapshot window (review v4-2).
+    std::int64_t endpoint_confirmed_ms = 0;
 };
 
 /* Marks a peer as attempting the direct handshake.
@@ -155,8 +164,96 @@ struct MemberCache {
     OrbisNpMatching2Flags flag_attr = 0;
     u32 addr = 0;
     u16 port = 0;
+    // Monotonic receipt time of addr/port. The server only pushes on a change, so a complete
+    // copy can outlive its server-side freshness; the client ages it out after
+    // kMemberEndpointFreshMs instead of dialling it forever (review v3-2).
+    std::int64_t endpoint_seen_ms = 0;
     std::map<OrbisNpMatching2AttributeId, MemberBinCache> bins;
 };
+
+/* Stores a current-room endpoint in the resolver's local peer copy and stamps it. Used for a
+ * fresh server result and for the member-cache fallback, so the room-aware return cannot reject
+ * an answer that was just accepted (review v2-4). */
+inline bool AdoptResolvedPeerEndpoint(PeerInfo& peer, u64 room_id, u32 addr, u16 port) {
+    if (!P2PHandshakePolicy::UsableEndpoint(addr, port)) {
+        return false;
+    }
+    peer.addr = addr;
+    peer.port = port;
+    peer.endpoint_room_id = room_id;
+    return true;
+}
+
+/* Applies a matching-server member endpoint to a peer cache and reports whether the cached
+ * endpoint changed. The rules are the ones the 2026-12-07 playtest needed: a port-0 advertisement
+ * is never stored, an endpoint stamped with another room is never reused (a rejoin still carried
+ * a 50-minute-old mapping), and an endpoint learned from the member's own datagram in *this* room
+ * wins over the server's older copy. */
+inline bool AdoptServerPeerEndpoint(PeerInfo& peer, u64 room_id, u32 addr, u16 port) {
+    const bool same_room =
+        P2PHandshakePolicy::EndpointFromThisRoom(peer.endpoint_room_id, room_id);
+    if (!same_room) {
+        peer.endpoint_learned = false;
+    }
+    if (!P2PHandshakePolicy::UsableEndpoint(addr, port) || peer.endpoint_learned) {
+        return false;
+    }
+    const bool changed = !same_room || peer.addr != addr || peer.port != port;
+    peer.addr = addr;
+    peer.port = port;
+    peer.endpoint_room_id = room_id;
+    return changed;
+}
+
+/* What sceNpMatching2SignalingGetConnectionStatus may hand the game. Only a complete endpoint is
+ * ever returned: the peer's own learned endpoint first, then the room's published one. When
+ * neither is known the caller reports "not connected" instead of addr:0, so the game stops
+ * sending one packet per frame to a destination the transport refuses (the 2026-12-07
+ * sys_sendto 65 storm). */
+inline bool Matching2GamePeerEndpoint(const PeerInfo& peer, const MemberCache& member,
+                                      std::int64_t now_ms, u32* out_addr, u16* out_port) {
+    if (out_addr == nullptr || out_port == nullptr) {
+        return false;
+    }
+    if (P2PHandshakePolicy::UsableEndpoint(peer.addr, peer.port)) {
+        *out_addr = peer.addr;
+        *out_port = peer.port;
+        return true;
+    }
+    // The member copy is a server snapshot: hold it out once it is stale rather than dial it.
+    if (P2PHandshakePolicy::UsableEndpoint(member.addr, member.port) &&
+        P2PHandshakePolicy::MemberEndpointFresh(member.endpoint_seen_ms, now_ms)) {
+        *out_addr = member.addr;
+        *out_port = member.port;
+        return true;
+    }
+    *out_addr = 0;
+    *out_port = 0;
+    return false;
+}
+
+/* Whether the game may be told this member is reachable. A learned endpoint is always trusted; a
+ * server-derived one needs recent evidence: a live direct/relay link, a fresh member snapshot or
+ * recent peer traffic. This is the single decision GetConnectionStatus and the resolver both
+ * apply, so a stable relay-only peer is never reported inactive after 20 s (review v4-2). */
+inline bool Matching2PeerEndpointConfirmed(const PeerInfo& peer, const MemberCache& member,
+                                           bool link_live, std::int64_t now_ms) {
+    return P2PHandshakePolicy::PeerEndpointFresh(
+        peer.endpoint_learned, link_live, member.endpoint_seen_ms,
+        peer.endpoint_confirmed_ms, now_ms);
+}
+
+// Marks the member/peer whose transport endpoint produced a locally delivered relayed game
+// datagram. Registered with the transport; live traffic confirms a server-derived endpoint
+// without waiting for a 0x1107 (review v4-2).
+void ConfirmMatching2EndpointTraffic(u32 src_addr_nbo, u16 src_port_nbo);
+
+// Milliseconds from a monotonic epoch for client-side endpoint receipt stamps.
+inline std::int64_t Matching2NowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 // A member's view of the room's direct links, exchanged so a destination can pick a relay for a
 // member it cannot reach. Bound to the room it was received in; reports expire after 10 s.
@@ -387,6 +484,8 @@ struct ContextObject {
     std::map<u32, RelayGrant> relay_grants; // inbound/forward, keyed (src<<16)|dst
     std::map<u16, P2PRelayPolicy::RateWindow> relay_assign_rates;
     std::map<u16, P2PRelayPolicy::RateWindow> relay_link_rates;
+    // Per-member throttle for the relay_skip diagnostic (the pass runs at 1 Hz).
+    std::map<u16, std::int64_t> relay_skip_log_ms;
     u64 relay_room_id = 0;
     // Bumped whenever the room or the member snapshot changes; a pass captures it and the
     // transport refuses an older snapshot that raced a leave/re-join.
@@ -443,6 +542,7 @@ struct ContextObject {
         relay_grants.clear();
         relay_assign_rates.clear();
         relay_link_rates.clear();
+        relay_skip_log_ms.clear();
         relay_room_id = 0;
         relay_roster_hash = 0;
         request_payload.Reset();
@@ -472,11 +572,25 @@ struct Matching2DuePeer {
     OrbisNpMatching2RoomMemberId member_id = 0;
     PeerInfo peer;
     bool timed_out = false;
+    // On a timeout, the learned endpoint that was dropped before the fallback to the room copy.
+    // The diagnostic reports this endpoint, not the fallback it was replaced with.
+    u32 cleared_addr = 0;
+    u16 cleared_port = 0;
+    bool cleared_learned = false;
 };
+
+// Re-resolves a member still in the room and not linked, before its server snapshot expires.
+// Unlike StartMatching2PeerHandshake it leaves the pending/expiry clock and the handshake sends
+// alone (review v4-2).
+void RefreshMatching2MemberEndpoint(ContextObject& ctx, OrbisNpMatching2RoomId room_id,
+                                    OrbisNpMatching2RoomMemberId member_id);
 
 struct Matching2PeerScan {
     OrbisNpMatching2RoomId room_id = 0;
     std::vector<Matching2DuePeer> due;
+    // Members still in the room, not linked, whose server-derived endpoint snapshot is close to
+    // its 20 s expiry. The worker re-resolves these before the gate holds them out (v4-2).
+    std::vector<OrbisNpMatching2RoomMemberId> refresh;
 };
 
 /* The handshake worker's peer pass: reads ctx.room_id and room_cache, walks peers and marks
@@ -509,19 +623,49 @@ inline Matching2PeerScan ScanMatching2Peers(ContextObject& ctx, std::int64_t now
             peer.handshake_started_ms = 0;
             // A learned endpoint that never produced a direct link expires with the handshake
             // budget: fall back to the server's current endpoint rather than dialling a dead
-            // NAT mapping forever (0003 review, stale learned endpoint).
+            // NAT mapping forever (0003 review, stale learned endpoint). Keep the dropped
+            // endpoint for the diagnostic; the fallback below overwrites `peer`.
+            const u32 cleared_addr = peer.addr;
+            const u16 cleared_port = peer.port;
+            const bool cleared_learned = peer.endpoint_learned;
             peer.endpoint_learned = false;
             if (const auto member_it = ctx.room_cache[scan.room_id].members.find(member_id);
                 member_it != ctx.room_cache[scan.room_id].members.end() &&
-                member_it->second.addr != 0 && member_it->second.port != 0) {
+                P2PHandshakePolicy::UsableEndpoint(member_it->second.addr,
+                                                   member_it->second.port)) {
                 peer.addr = member_it->second.addr;
                 peer.port = member_it->second.port;
+                peer.endpoint_room_id = scan.room_id;
             }
-            scan.due.push_back({member_id, peer, true});
+            scan.due.push_back(
+                {member_id, peer, true, cleared_addr, cleared_port, cleared_learned});
             continue;
         }
         if (action == P2PHandshakePolicy::Action::kRetry) {
             scan.due.push_back({member_id, peer, false});
+        }
+    }
+    // A stable peer whose server binding does not change produces no 0x1107, and a pending
+    // handshake with a cached endpoint does not re-resolve; refresh its member stamp before the
+    // 20 s window closes, but never for a member that already has a working path.
+    for (const auto& [member_id, member] : ctx.room_cache[scan.room_id].members) {
+        if (member_id == 0 || member_id == ctx.my_member_id) {
+            continue;
+        }
+        const auto peer_it = ctx.peers.find(member_id);
+        const auto rule_it = ctx.relay_rules.find(static_cast<u16>(member_id));
+        const auto grant_it =
+            ctx.relay_grants.find((static_cast<u32>(member_id) << 16) |
+                                  static_cast<u32>(ctx.my_member_id));
+        const bool linked =
+            (peer_it != ctx.peers.end() && peer_it->second.status == kMatching2ConnActive) ||
+            (rule_it != ctx.relay_rules.end() && rule_it->second.expires_ms > now_ms) ||
+            (grant_it != ctx.relay_grants.end() && grant_it->second.expires_ms > now_ms);
+        const std::int64_t last_refresh =
+            peer_it != ctx.peers.end() ? peer_it->second.last_resolve_ms : 0;
+        if (P2PHandshakePolicy::ShouldRefreshMemberEndpoint(now_ms, member.endpoint_seen_ms,
+                                                            last_refresh, linked)) {
+            scan.refresh.push_back(member_id);
         }
     }
     return scan;
@@ -542,6 +686,46 @@ struct RelayPassSelected {
     u16 relay = 0;
 };
 
+/* Why a blocked pair did not get a relay this pass. Emitted as `relay_skip` at most once per
+ * member per 10 s (the pass runs at 1 Hz). Reasons are the ones the 2026-12-07 report §5 asked
+ * for: the direct path has not passed its grace, no candidate is linked to both ends, the
+ * destination's advertised endpoint is not known yet, or the assignment rate table is full. */
+enum class RelaySkipReason : u8 {
+    kGrace = 0,
+    kNoReport = 1,
+    kNoLink = 2,
+    kNoCandidate = 3,
+    kZeroEndpoint = 4,
+    kRate = 5,
+};
+
+inline const char* RelaySkipReasonName(RelaySkipReason reason) {
+    switch (reason) {
+    case RelaySkipReason::kGrace:
+        return "grace";
+    case RelaySkipReason::kNoReport:
+        return "no_report";
+    case RelaySkipReason::kNoLink:
+        return "no_link";
+    case RelaySkipReason::kNoCandidate:
+        return "no_candidate";
+    case RelaySkipReason::kZeroEndpoint:
+        return "zero_endpoint";
+    case RelaySkipReason::kRate:
+        return "rate";
+    }
+    return "unknown";
+}
+
+struct RelaySkip {
+    u64 room_id = 0;
+    u16 dst = 0;
+    RelaySkipReason reason = RelaySkipReason::kNoCandidate;
+    // Counters only: how long the pair has been waiting and how many candidates were considered.
+    u32 wait_ms = 0;
+    u16 candidates = 0;
+};
+
 /* Everything the relay pass derives from the room/peer/link-report maps. Filling it also applies
  * the pass-owned state transitions (TTL prune, inbound-grant retirement/refresh, relay selection,
  * outbound-rule erase). `bump_epoch` is reported rather than applied so this header stays free of
@@ -552,6 +736,7 @@ struct RelaySnapshot {
     std::vector<P2PRelayPolicy::GrantEntry> grants;
     std::vector<RelayPassSend> sends;
     std::vector<RelayPassSelected> selected;
+    std::vector<RelaySkip> skips;
     std::vector<std::pair<u64, u16>> released;
     bool configure = false;
     bool clear_transport = false;
@@ -585,6 +770,7 @@ inline RelaySnapshot BuildRelaySnapshot(ContextObject& ctx, std::int64_t now_ms,
             ctx.link_reports.clear();
             ctx.relay_assign_rates.clear();
             ctx.relay_link_rates.clear();
+            ctx.relay_skip_log_ms.clear();
             ctx.relay_room_id = 0;
             ctx.relay_roster_hash = 0;
             snap.clear_transport = true;
@@ -599,6 +785,7 @@ inline RelaySnapshot BuildRelaySnapshot(ContextObject& ctx, std::int64_t now_ms,
         ctx.relay_grants.clear();
         ctx.relay_assign_rates.clear();
         ctx.relay_link_rates.clear();
+        ctx.relay_skip_log_ms.clear();
         ctx.relay_room_id = ctx.room_id;
         ctx.relay_roster_hash = 0;
     }
@@ -623,6 +810,7 @@ inline RelaySnapshot BuildRelaySnapshot(ContextObject& ctx, std::int64_t now_ms,
             ctx.link_reports.clear();
             ctx.relay_assign_rates.clear();
             ctx.relay_link_rates.clear();
+            ctx.relay_skip_log_ms.clear();
             snap.clear_transport = true;
         }
         return snap;
@@ -654,7 +842,8 @@ inline RelaySnapshot BuildRelaySnapshot(ContextObject& ctx, std::int64_t now_ms,
     }
     for (auto& [id, peer] : ctx.peers) {
         if (id == 0 || id == ctx.my_member_id || peer.status != kMatching2ConnActive ||
-            peer.addr == 0 || peer.port == 0) {
+            !P2PHandshakePolicy::UsableEndpoint(peer.addr, peer.port) ||
+            !P2PHandshakePolicy::EndpointFromThisRoom(peer.endpoint_room_id, ctx.room_id)) {
             continue;
         }
         snap.sends.push_back(RelayPassSend{peer.addr, peer.port, report_bytes});
@@ -669,7 +858,11 @@ inline RelaySnapshot BuildRelaySnapshot(ContextObject& ctx, std::int64_t now_ms,
         u16 port = member.port;
         bool active = id == ctx.my_member_id;
         if (const auto peer_it = ctx.peers.find(id); peer_it != ctx.peers.end()) {
-            if (peer_it->second.addr != 0 && peer_it->second.port != 0) {
+            // A cached endpoint is only trusted for the room it was learned/published in; the
+            // room copy is the fallback for a rejoin.
+            if (P2PHandshakePolicy::UsableEndpoint(peer_it->second.addr, peer_it->second.port) &&
+                P2PHandshakePolicy::EndpointFromThisRoom(peer_it->second.endpoint_room_id,
+                                                         ctx.room_id)) {
                 addr = peer_it->second.addr;
                 port = peer_it->second.port;
             }
@@ -728,6 +921,24 @@ inline RelaySnapshot BuildRelaySnapshot(ContextObject& ctx, std::int64_t now_ms,
     }
 
     constexpr std::int64_t kRelayGraceMs = 3000;
+    // At most one relay_skip per member per 10 s: the pass is 1 Hz and a permanently blocked
+    // pair must not turn the diagnostic into the thing it is meant to explain.
+    constexpr std::int64_t kRelaySkipLogMs = 10'000;
+    const auto note_skip = [&](u16 member_id, RelaySkipReason reason, std::int64_t wait_ms,
+                               u16 candidate_count) {
+        auto& last = ctx.relay_skip_log_ms[member_id];
+        if (last != 0 && now_ms - last < kRelaySkipLogMs) {
+            return;
+        }
+        last = now_ms;
+        RelaySkip skip{};
+        skip.room_id = ctx.room_id;
+        skip.dst = member_id;
+        skip.reason = reason;
+        skip.wait_ms = wait_ms < 0 ? 0 : static_cast<u32>(wait_ms);
+        skip.candidates = candidate_count;
+        snap.skips.push_back(skip);
+    };
     for (const auto& [id, peer] : ctx.peers) {
         if (id == 0 || id == ctx.my_member_id || peer.status == kMatching2ConnActive) {
             continue;
@@ -737,27 +948,34 @@ inline RelaySnapshot BuildRelaySnapshot(ContextObject& ctx, std::int64_t now_ms,
         if (!P2PRelayPolicy::PastRelayGrace(
                 peer.handshake_expired, peer.status == kMatching2ConnPending,
                 peer.handshake_started, peer.handshake_started_ms, now_ms, kRelayGraceMs)) {
+            if (peer.status == kMatching2ConnPending && peer.handshake_started_ms != 0) {
+                note_skip(static_cast<u16>(id), RelaySkipReason::kGrace,
+                          now_ms - peer.handshake_started_ms, 0);
+            }
+            continue;
+        }
+        // Only a current room member can be relayed for. MEMBER_LEFT erases the peer entry as
+        // well, so this is a belt-and-braces roster check (no cross-room forwarding).
+        const auto member_it = room->members.find(id);
+        if (member_it == room->members.end()) {
             continue;
         }
         u32 dst_addr = peer.addr;
         u16 dst_port = peer.port;
-        if (dst_addr == 0 || dst_port == 0) {
-            const auto member_it = room->members.find(id);
-            if (member_it == room->members.end()) {
-                continue;
-            }
+        if (!P2PHandshakePolicy::UsableEndpoint(dst_addr, dst_port)) {
             dst_addr = member_it->second.addr;
             dst_port = member_it->second.port;
         }
-        if (dst_addr == 0 || dst_port == 0) {
-            continue;
-        }
         std::array<P2PRelayPolicy::Candidate, 16> candidates{};
         size_t candidate_count = 0;
+        size_t report_count = 0;
         for (const auto& [candidate_id, candidate] : ctx.peers) {
             if (candidate_id == id || candidate_id == ctx.my_member_id ||
-                candidate.status != kMatching2ConnActive || candidate.addr == 0 ||
-                candidate.port == 0 || candidate_count >= candidates.size()) {
+                candidate.status != kMatching2ConnActive ||
+                !P2PHandshakePolicy::UsableEndpoint(candidate.addr, candidate.port) ||
+                !P2PHandshakePolicy::EndpointFromThisRoom(candidate.endpoint_room_id,
+                                                          ctx.room_id) ||
+                candidate_count >= candidates.size()) {
                 continue;
             }
             const auto report_it = ctx.link_reports.find(candidate_id);
@@ -765,6 +983,7 @@ inline RelaySnapshot BuildRelaySnapshot(ContextObject& ctx, std::int64_t now_ms,
                 report_it->second.room_id != ctx.room_id) {
                 continue;
             }
+            ++report_count;
             const auto link_it = report_it->second.active.find(id);
             if (link_it == report_it->second.active.end() || !link_it->second) {
                 continue;
@@ -776,6 +995,9 @@ inline RelaySnapshot BuildRelaySnapshot(ContextObject& ctx, std::int64_t now_ms,
         }
         const u16 relay = P2PRelayPolicy::ChooseRelay(candidates.data(), candidate_count);
         if (relay == 0) {
+            note_skip(static_cast<u16>(id),
+                      report_count == 0 ? RelaySkipReason::kNoReport : RelaySkipReason::kNoLink,
+                      0, static_cast<u16>(candidate_count));
             continue;
         }
         const u32 key =
@@ -788,10 +1010,28 @@ inline RelaySnapshot BuildRelaySnapshot(ContextObject& ctx, std::int64_t now_ms,
             snap.selected.push_back(
                 RelayPassSelected{ctx.room_id, static_cast<u16>(id), relay});
         }
+        if (!P2PHandshakePolicy::UsableEndpoint(dst_addr, dst_port)) {
+            // Selected, but this side has no endpoint for the source. The relay still carries the
+            // direction; delivery needs the game to know a source endpoint, so this is reported
+            // rather than papered over with port 0 (fix 3 keeps the game from being told one).
+            note_skip(static_cast<u16>(id), RelaySkipReason::kZeroEndpoint, 0,
+                      static_cast<u16>(candidate_count));
+        }
         // Assignment to the relay; it forwards to the source.
         const auto relay_peer = ctx.peers.find(relay);
-        if (relay_peer == ctx.peers.end() || relay_peer->second.addr == 0 ||
-            relay_peer->second.port == 0) {
+        if (relay_peer == ctx.peers.end() ||
+            !P2PHandshakePolicy::UsableEndpoint(relay_peer->second.addr,
+                                                relay_peer->second.port) ||
+            !P2PHandshakePolicy::EndpointFromThisRoom(relay_peer->second.endpoint_room_id,
+                                                      ctx.room_id)) {
+            continue;
+        }
+        // The assignment channel is rate-limited per sender on the receive side; the bounded
+        // table must have a slot for the relay before this pass sends to it.
+        if (ctx.relay_assign_rates.find(relay) == ctx.relay_assign_rates.end() &&
+            ctx.relay_assign_rates.size() >= P2PRelayPolicy::kMaxAssignRatePeers) {
+            note_skip(static_cast<u16>(id), RelaySkipReason::kRate, 0,
+                      static_cast<u16>(candidate_count));
             continue;
         }
         RelayAssignPacket assign{};
@@ -810,8 +1050,11 @@ inline RelaySnapshot BuildRelaySnapshot(ContextObject& ctx, std::int64_t now_ms,
         const u16 host_member = static_cast<u16>(room->signaling_main_member);
         if (host_member != 0 && host_member != ctx.my_member_id && host_member != relay) {
             const auto host_peer = ctx.peers.find(host_member);
-            if (host_peer != ctx.peers.end() && host_peer->second.addr != 0 &&
-                host_peer->second.port != 0) {
+            if (host_peer != ctx.peers.end() &&
+                P2PHandshakePolicy::UsableEndpoint(host_peer->second.addr,
+                                                   host_peer->second.port) &&
+                P2PHandshakePolicy::EndpointFromThisRoom(host_peer->second.endpoint_room_id,
+                                                          ctx.room_id)) {
                 snap.sends.push_back(RelayPassSend{host_peer->second.addr,
                                                    host_peer->second.port, std::move(bytes)});
             }
@@ -869,8 +1112,10 @@ inline P2PRelayPolicy::AssignView BuildRelayAssignView(const ContextObject& ctx,
     view.src_active = src_it != ctx.peers.end() &&
                       src_it->second.status == kMatching2ConnActive &&
                       src_it->second.addr != 0 && src_it->second.port != 0;
-    view.dst_known = dst_it != ctx.peers.end() && dst_it->second.addr != 0 &&
-                     dst_it->second.port != 0;
+    // "Known" is membership, not an advertised endpoint: the outbound rule is keyed by member id
+    // and the relay needs only the id to carry the pair. A destination published with port 0 is
+    // still a valid rule target (change 2); the endpoint is the relay's problem, not the source's.
+    view.dst_known = dst_it != ctx.peers.end();
     view.self_link_to_dst_active =
         dst_it != ctx.peers.end() && dst_it->second.status == kMatching2ConnActive;
     view.past_grace =

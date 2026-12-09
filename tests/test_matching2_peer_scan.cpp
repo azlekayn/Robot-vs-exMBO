@@ -111,6 +111,43 @@ void TestScanSnapshotAndTimeout() {
     assert(ScanMatching2Peers(fresh, NowMsAt(g_now)).due.empty());
 }
 
+// A member still in the room whose server snapshot is about to expire is re-resolved before the
+// 20 s gate can hide it; a linked member (direct or relay) is not (review v4-2).
+void TestScanRefreshesUnlinkedMember() {
+    ContextObject ctx{};
+    ctx.ctx_id = 3;
+    ctx.my_member_id = kSelf;
+    AddCachedRoom(ctx, 2);
+    const std::int64_t now = NowMsAt(g_now);
+    ctx.room_cache[kRoom].members[2].addr = 0x0A000001;
+    ctx.room_cache[kRoom].members[2].port = 0x1234;
+    ctx.room_cache[kRoom].members[2].endpoint_seen_ms =
+        now - P2PHandshakePolicy::kMemberEndpointFreshMs - 10'000;
+
+    auto scan = ScanMatching2Peers(ctx, now);
+    assert(scan.refresh.size() == 1 && scan.refresh[0] == 2);
+
+    // A direct link needs no refresh.
+    ctx.peers[2] = PendingPeer(2, std::chrono::seconds(1));
+    ctx.peers[2].status = kMatching2ConnActive;
+    assert(ScanMatching2Peers(ctx, now).refresh.empty());
+
+    // A relay-only pair is linked too: the relay rule keeps it visible and no re-resolve runs.
+    ctx.peers[2].status = kMatching2ConnInactive;
+    ctx.relay_rules[2] = RelayRule{2, 1, now + 5'000};
+    assert(ScanMatching2Peers(ctx, now).refresh.empty());
+    ctx.relay_rules.clear();
+
+    // A fresh snapshot is not refreshed early.
+    ctx.room_cache[kRoom].members[2].endpoint_seen_ms = now - 1'000;
+    assert(ScanMatching2Peers(ctx, now).refresh.empty());
+
+    // The same unlinked member is pending, so its refresh is paced by the last resolve.
+    ctx.room_cache[kRoom].members[2].endpoint_seen_ms = now - 30'000;
+    ctx.peers[2].last_resolve_ms = now - 1'000;
+    assert(ScanMatching2Peers(ctx, now).refresh.empty());
+}
+
 void TestScanWithoutCachedRoom() {
     ContextObject ctx{};
     ctx.my_member_id = kSelf;
@@ -193,6 +230,7 @@ void TestResetChurnAgainstScan() {
 
 int main() {
     TestScanSnapshotAndTimeout();
+    TestScanRefreshesUnlinkedMember();
     TestScanWithoutCachedRoom();
     TestScanAndResetTakeTheContextLock();
     TestResetChurnAgainstScan();

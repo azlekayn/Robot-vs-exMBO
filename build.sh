@@ -230,6 +230,12 @@ if [[ ${1:-} == --test ]]; then
         -Igpu/bbnet -Igpu/bbnet/include -Igpu/bbnet/shadps4 -Igpu/shim -Igpu/shadps4 \
         tests/test_matching2_relay_dispatch.cpp -o $OUT/matching2-relay-dispatch-test
     $OUT/matching2-relay-dispatch-test
+    # Four-member room through the production relay core with per-link loss/duplication/
+    # reordering, a port-0 destination, a mid-session endpoint change and host departure.
+    "$CXX" -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread \
+        -Igpu/bbnet/shadps4/core/libraries/network \
+        tests/p2p_relay_faults.cpp -o $OUT/p2p-relay-faults-test
+    $OUT/p2p-relay-faults-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_runtime.c "${runtime[@]}" "${ngs2[@]}" $OUT/libatrac9.a -lstdc++ -lm "${gpu[@]}" "${libraries[@]}" -o $OUT/runtime-test
     $OUT/runtime-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -Isrc tests/test_file_mods.c -o $OUT/file-mods-test
@@ -245,6 +251,8 @@ if [[ ${1:-} == --test ]]; then
     $OUT/sema-test
     "$CC" -std=c11 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror -I. -Isrc tests/test_content.c src/runtime_content.c -o $OUT/content-test
     $OUT/content-test
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -DDLC_PROBE_TESTING -I. -Isrc tests/test_dlc_probe.c src/runtime_dlc_probe.c src/runtime_memory.c -o $OUT/dlc-probe-test
+    $OUT/dlc-probe-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_mp3.c src/runtime_mp3.c $OUT/libatrac9.a -lm "${libraries[@]}" -o $OUT/mp3-test
     $OUT/mp3-test tests/data/sine.mp3
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_videodec.c "${libraries[@]}" -o $OUT/videodec-test

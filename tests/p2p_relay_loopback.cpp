@@ -402,6 +402,88 @@ int main() {
               "loopback: an active direct link bypasses the relay rule");
     }
 
+    // ---- a port-0 destination carried through the host --------------------------------
+    // B joined before its first STUN ping, so everyone was published (B_ip, 0) for it. A has an
+    // installed rule for B through C and the game addresses B at port 0; C has an authenticated
+    // link to B and therefore its real endpoint. The frame must arrive over that link, and B's
+    // game must see the same source endpoint as a direct packet.
+    {
+        // Loopback gives every socket the same address, so the advertised member endpoints use
+        // distinct documentation addresses (the real NAT case in which the port is unknown).
+        const MemberEntry members_a_zero[] = {
+            {kA, 0xCB007103, 40001, false},
+            {kC, c.addr, c.port, true},
+            {kB, 0xCB007105, 0, false}, // advertised before the first STUN ping
+        };
+        const RuleEntry rule_zero[] = {{kB, kC}};
+        P2PRelayTransport::Core core_a;
+        Check(core_a.Configure(kA, 13, core_a.Epoch(), members_a_zero, 3, rule_zero, 1, nullptr,
+                               0),
+              "loopback: port-0 source core configures");
+        P2PRelayTransport::SendPlan plan{};
+        Check(core_a.PrepareSend(0xCB007105, 0, 5000, &plan) && plan.relay_member == kC &&
+                  plan.dst_member == kB,
+              "loopback: a port-0 destination is sent to the relay");
+
+        Header h{};
+        h.src_member = kA;
+        h.dst_member = kB;
+        h.relay_member = kC;
+        h.src_addr_nbo = advertised.addr;
+        h.src_port_nbo = advertised.port;
+        h.src_vport = 0x1234;
+        std::uint32_t payload = 0x0BADF00D;
+        const auto frame = Wrap(h, kGameVPort, &payload, sizeof(payload));
+        const Endpoint relay_target{plan.addr_nbo, plan.port_nbo};
+        Check(Send(fd_a, relay_target, frame) > 0, "loopback: A sent the relayed frame to C");
+
+        std::vector<std::uint8_t> wire;
+        Endpoint from{};
+        Parsed parsed{};
+        Check(Receive(fd_c, &wire, &from) > 0 && Parse(wire.data(), wire.size(), &parsed),
+              "loopback: C received A's frame for the port-0 destination");
+        P2PRelayTransport::Core core_c;
+        Check(core_c.Configure(kC, 13, core_c.Epoch(), members_c, 3, nullptr, 0, relay_grant, 1),
+              "loopback: relay core configures for the port-0 destination");
+        const auto forwarded = core_c.Handle(parsed.header, parsed.dest_vport, wire.data(),
+                                             wire.size(), from.addr, from.port, 5001);
+        Check(forwarded.kind == P2PRelayTransport::Result::Kind::kForward &&
+                  forwarded.addr_nbo == b.addr && forwarded.port_nbo == b.port,
+              "loopback: C forwards to the endpoint its link to B proved, not port 0");
+        const Endpoint forward_target{forwarded.addr_nbo, forwarded.port_nbo};
+        Check(Send(fd_c, forward_target, wire) > 0, "loopback: C forwarded the frame to B");
+
+        P2PRelayTransport::Core core_b;
+        Check(core_b.Configure(kB, 13, core_b.Epoch(), members_b, 4, nullptr, 0, relay_grant, 1),
+              "loopback: destination core configures");
+        Check(Receive(fd_b, &wire, &from) > 0 && Parse(wire.data(), wire.size(), &parsed),
+              "loopback: B received the frame relayed for its port-0 advertisement");
+        const auto delivered = core_b.Handle(parsed.header, parsed.dest_vport, wire.data(),
+                                             wire.size(), from.addr, from.port, 5002);
+        Check(delivered.kind == P2PRelayTransport::Result::Kind::kDeliver,
+              "loopback: B delivers the relayed frame");
+        Check(delivered.delivery.src_addr_nbo == advertised.addr &&
+                  delivered.delivery.src_port_nbo == advertised.port,
+              "loopback: B's game sees A's stable endpoint, not port 0");
+        std::uint32_t seen = 0;
+        std::memcpy(&seen, delivered.delivery.payload, sizeof(seen));
+        Check(seen == payload, "loopback: port-0 relayed payload is intact");
+
+        // A day later the server publishes B's port: the same rule still matches. This is the
+        // stale-endpoint-replaced-on-rejoin case at the transport level.
+        const MemberEntry members_a_known[] = {
+            {kA, 0xCB007103, 40001, false},
+            {kC, c.addr, c.port, true},
+            {kB, 0xCB007105, 40005, false},
+        };
+        Check(core_a.Configure(kA, 13, core_a.Epoch(), members_a_known, 3, rule_zero, 1, nullptr,
+                               0),
+              "loopback: known-endpoint source core configures");
+        P2PRelayTransport::SendPlan known{};
+        Check(core_a.PrepareSend(0xCB007105, 40005, 5003, &known) && known.relay_member == kC,
+              "loopback: the rule still matches after the endpoint is published");
+    }
+
     ::close(fd_a);
     ::close(fd_c);
     ::close(fd_d);

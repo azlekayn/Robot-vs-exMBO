@@ -109,6 +109,163 @@ int main() {
               "a different room replaces the endpoint");
     }
 
+    // A port-0 (or address-0) endpoint is never usable: it is the matching server's "not known
+    // yet", not a destination. Arming the game or the transport with it produced the 2026-12-07
+    // sys_sendto 65 storm.
+    check(!UsableEndpoint(0xC0000203, 0), "address with port 0 is not an endpoint");
+    check(!UsableEndpoint(0, 3658), "port with no address is not an endpoint");
+    check(!UsableEndpoint(0, 0), "0:0 is not an endpoint");
+    check(UsableEndpoint(0xC0000203, 3658), "a complete endpoint is usable");
+
+    // An endpoint is cached per room; one from another room/session is never reused on rejoin.
+    check(EndpointFromThisRoom(7, 7), "an endpoint stamped with this room is reusable");
+    check(!EndpointFromThisRoom(6, 7), "an endpoint from another room is not reused");
+    check(!EndpointFromThisRoom(0, 7), "no stamp means no cached endpoint");
+    check(!EndpointFromThisRoom(7, 0), "no room means no reusable endpoint");
+
+    // A cached endpoint is usable for dialling only when complete and from this room. The resolve
+    // path and its last-resort fallback use this, not UsableEndpoint alone (review finding 3).
+    check(UsableCachedEndpoint(0xC0000203, 3658, 7, 7), "same-room complete endpoint is usable");
+    check(!UsableCachedEndpoint(0xC0000203, 0, 7, 7), "port 0 is not a usable cached endpoint");
+    check(!UsableCachedEndpoint(0xC0000203, 3658, 6, 7),
+          "another room's cached endpoint is not usable");
+    check(!UsableCachedEndpoint(0xC0000203, 3658, 0, 7), "an unstamped endpoint is not usable");
+
+    // A resolved endpoint must not overwrite one learned from an inbound Offer while the server
+    // request was in flight (review finding 6).
+    check(ShouldAdoptResolvedEndpoint(false, 0xC0000204, 3658),
+          "an unlearned peer takes the resolved endpoint");
+    check(!ShouldAdoptResolvedEndpoint(true, 0xC0000204, 3658),
+          "a learned endpoint wins over the resolved copy");
+    check(!ShouldAdoptResolvedEndpoint(false, 0xC0000204, 0),
+          "a port-0 resolve is not adopted");
+
+    // A pushed endpoint change redirects both keys a game may hold: the observed endpoint and the
+    // previously advertised one, including a previously advertised (addr, 0) key (review v2-5).
+    {
+        PeerRedirectKey keys[2]{};
+        int n = PeerRedirectKeys(0xC0000203, 40000, 0xC0000203, 3658, 0xC0000203, 41000, keys);
+        check(n == 2, "both old keys are redirected");
+        check(keys[0].port == 40000 && keys[1].port == 3658, "observed and advertised keys kept");
+        n = PeerRedirectKeys(0xC0000203, 41000, 0xC0000203, 3658, 0xC0000203, 41000, keys);
+        check(n == 1 && keys[0].port == 3658, "a key equal to the new endpoint is skipped");
+        n = PeerRedirectKeys(0xC0000203, 40000, 0xC0000203, 40000, 0xC0000203, 41000, keys);
+        check(n == 1, "duplicate old keys are collapsed");
+        n = PeerRedirectKeys(0xC0000203, 0, 0xC0000203, 3658, 0xC0000203, 41000, keys);
+        check(n == 2, "an old (addr, 0) key is redirected together with the advertised port");
+        check(keys[0].port == 0 && keys[1].port == 3658, "the port-0 key keeps its zero port");
+        n = PeerRedirectKeys(0xC0000203, 0, 0, 0, 0xC0000203, 41000, keys);
+        check(n == 1 && keys[0].port == 0, "a lone old (addr, 0) key is redirected");
+        n = PeerRedirectKeys(0, 0, 0, 0, 0xC0000203, 41000, keys);
+        check(n == 0, "an all-zero old key is not redirected");
+    }
+
+    // A complete member copy is a shortcut on a non-fresh attempt only; a fresh attempt must ask
+    // the server first and use the copy only as the fallback (review v2-4).
+    check(MemberEndpointShortcut(false, false, true),
+          "a non-fresh attempt may use a complete member copy");
+    check(!MemberEndpointShortcut(true, false, true),
+          "a fresh attempt must not shortcut the member copy");
+    check(!MemberEndpointShortcut(false, true, true),
+          "a cached endpoint wins over the member copy");
+    check(!MemberEndpointShortcut(false, false, false), "an incomplete member copy is not used");
+
+    // A fresh attempt re-asks the server even when an endpoint is cached, but not faster than
+    // the resolve back-off; a non-fresh attempt with a cached endpoint does not touch it.
+    check(ShouldRefreshEndpoint(true, true, 5000, 0),
+          "a fresh attempt refreshes a cached endpoint");
+    check(!ShouldRefreshEndpoint(false, true, 5000, 0),
+          "a retry does not re-ask for an endpoint it already has");
+    check(!ShouldRefreshEndpoint(true, true, 5000 + 999, 5000),
+          "refresh waits 1 s like any resolve");
+    check(ShouldRefreshEndpoint(false, false, 5000 + 1000, 5000),
+          "an unresolved member is retried on the normal back-off");
+    check(!ShouldRefreshEndpoint(true, false, 5000 + 999, 5000),
+          "an unresolved refresh also waits for the back-off");
+
+    // A client member-cache endpoint is a server snapshot with a receipt time; a stale complete
+    // copy is not dialled or handed to the game (review v3-2).
+    check(MemberEndpointFresh(10'000, 10'000), "a just-received member endpoint is fresh");
+    check(MemberEndpointFresh(10'000, 10'000 + kMemberEndpointFreshMs),
+          "a member endpoint is fresh at the boundary");
+    check(!MemberEndpointFresh(10'000, 10'000 + kMemberEndpointFreshMs + 1),
+          "a stale member endpoint is not fresh");
+    check(!MemberEndpointFresh(0, 10'000), "an unstamped member endpoint is not fresh");
+    check(!MemberEndpointFresh(10'000, 9'999), "a future receipt stamp is not fresh");
+
+    // A live link or recent peer traffic confirms a server-derived endpoint without a new
+    // 0x1107; only a copy with no evidence at all is held out (review v4-2).
+    {
+        const std::int64_t now = 40'000;
+        const std::int64_t stale = now - kMemberEndpointFreshMs - 10'000;
+        check(PeerEndpointFresh(false, false, now, now, now),
+              "a fresh member snapshot keeps a server-derived endpoint visible");
+        check(PeerEndpointFresh(false, true, stale, 0, now),
+              "a live relay link keeps a stale member snapshot visible after 30 s");
+        check(PeerEndpointFresh(false, false, stale, now, now),
+              "recent peer traffic keeps a stale member snapshot visible");
+        check(PeerEndpointFresh(true, false, stale, 0, now),
+              "a learned endpoint is always visible");
+        check(!PeerEndpointFresh(false, false, stale, 0, now),
+              "an unconfirmed stale endpoint is held out");
+        check(!PeerEndpointFresh(false, false, 0, 0, now),
+              "an unstamped server endpoint with no evidence is held out");
+    }
+
+    // A "not addressable" answer clears the server's copy, but an endpoint the peer itself sent
+    // from while the request was in flight survives (review v4-2).
+    check(ShouldClearPeerEndpointOnNotAddressable(false),
+          "not-addressable clears a server-derived peer endpoint");
+    check(!ShouldClearPeerEndpointOnNotAddressable(true),
+          "not-addressable keeps a learned in-flight Offer endpoint");
+
+    // A member that is still in the room but not linked re-resolves before the 20 s window
+    // closes, at most once per refresh window (review v4-2).
+    {
+        const std::int64_t now = 100'000;
+        check(!ShouldRefreshMemberEndpoint(now, now - 1'000, 0, false),
+              "a fresh member stamp is not refreshed");
+        check(ShouldRefreshMemberEndpoint(now, now - kMemberEndpointRefreshMs, 0, false),
+              "a member stamp at the refresh point is re-resolved");
+        check(!ShouldRefreshMemberEndpoint(now, now - kMemberEndpointRefreshMs, now - 5'000, false),
+              "a recent refresh suppresses another resolve");
+        check(ShouldRefreshMemberEndpoint(now, now - kMemberEndpointRefreshMs,
+                                          now - kMemberEndpointRefreshMs, false),
+              "the next refresh happens one window later");
+        check(!ShouldRefreshMemberEndpoint(now, now - 60'000, 0, true),
+              "a linked member is never refreshed");
+        check(!ShouldRefreshMemberEndpoint(now, 0, 0, false),
+              "a member with no endpoint is left to the handshake retry");
+    }
+
+    // The fresh server answer wins over the member copy; the fallback runs only after a failed
+    // or skipped refresh and only with the post-refresh cache still empty (review v3-1).
+    check(!ShouldUseMemberFallback(true, false, true),
+          "a successful server answer suppresses the member fallback");
+    check(!ShouldUseMemberFallback(true, false, true),
+          "a not-addressable server answer also suppresses the fallback");
+    check(ShouldUseMemberFallback(false, false, true),
+          "a failed refresh falls back to a fresh member copy");
+    check(!ShouldUseMemberFallback(false, true, true),
+          "a post-refresh cached endpoint wins over the member copy");
+    check(!ShouldUseMemberFallback(false, false, false),
+          "an incomplete member copy is not a fallback");
+    check(ShouldReturnResolvedEndpoint(true, false, false),
+          "a successful server answer is returned");
+    check(!ShouldReturnResolvedEndpoint(true, true, true),
+          "a not-addressable answer is not overridden by a cached endpoint");
+    check(ShouldReturnResolvedEndpoint(false, false, true),
+          "a failed refresh may return the cached endpoint");
+    check(!ShouldReturnResolvedEndpoint(false, false, false),
+          "a failed refresh with no cache returns no endpoint");
+
+    // The 0x1107 restart queue is throttled to one per member per second.
+    check(ShouldQueueHandshakeRestart(10'000, 0), "the first restart is queued");
+    check(!ShouldQueueHandshakeRestart(10'999, 10'000), "a restart inside 1 s is throttled");
+    check(ShouldQueueHandshakeRestart(11'000, 10'000), "a restart at 1 s is queued");
+    check(ShouldQueueHandshakeRestart(9'000, 10'000),
+          "a backwards clock does not wedge the queue");
+
     if (failures == 0) {
         std::printf("p2p handshake policy: OK\n");
     }

@@ -9,13 +9,13 @@ use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
 use thiserror::Error;
 
-use crate::core::controls::{table_rows, Kind, PAD_STYLES};
+use crate::core::controls::{control_changes, table_rows, Kind, LEGACY_KEY_DEFAULTS, PAD_STYLES};
 use crate::core::fs::atomic_write;
 use crate::core::pad_model::MAX_DEADZONE;
 
 /// The saved profiles, in the data folder.
 pub const FILENAME: &str = "control-profiles.json";
-const VERSION: u64 = 1;
+const VERSION: u64 = 2;
 /// What marks an exported profile.
 const FORMAT: &str = "spartanport-controls";
 /// No real profile comes near this; a bigger file is not one.
@@ -60,6 +60,12 @@ pub fn built_in(name: &str) -> Option<Profile> {
     match name {
         DEFAULT_PROFILE => {}
         MOUSE_SIDE_BUTTONS => {
+            // This explicit mouse preset keeps its previous layout; only Default changes.
+            profile.key.extend(
+                LEGACY_KEY_DEFAULTS
+                    .iter()
+                    .map(|(b, k)| (b.to_string(), k.to_string())),
+            );
             for (button, input) in [
                 ("l1", "Mouse Back"),
                 ("r1", "Mouse Forward"),
@@ -71,6 +77,7 @@ pub fn built_in(name: &str) -> Option<Profile> {
         }
         _ => return None,
     }
+    profile.key = control_changes(&profile.key, Kind::Key);
     Some(profile)
 }
 
@@ -125,15 +132,24 @@ fn alternatives(value: &Value, field: &str) -> Option<IndexMap<String, String>> 
         .map_or_else(|| Some(IndexMap::new()), |saved| table(saved, Kind::Key))
 }
 
-fn from_json(value: &Value) -> Option<Profile> {
-    Some(Profile {
+fn from_json(value: &Value, legacy: bool) -> Option<Profile> {
+    let mut profile = Profile {
         key: table(value.get("key")?, Kind::Key)?,
         key_alt: alternatives(value, "key_alt")?,
         key_alt2: alternatives(value, "key_alt2")?,
         pad: table(value.get("pad")?, Kind::Pad)?,
         deadzone_left: deadzone(value.get("deadzone_left")?)?,
         deadzone_right: deadzone(value.get("deadzone_right")?)?,
-    })
+    };
+    if legacy {
+        for &(button, input) in LEGACY_KEY_DEFAULTS {
+            profile
+                .key
+                .entry(button.to_string())
+                .or_insert_with(|| input.to_string());
+        }
+    }
+    Some(profile)
 }
 
 /// A usable profile name: trimmed, short, printable and not a built-in's.
@@ -176,7 +192,14 @@ pub fn load(path: &Path) -> Result<IndexMap<String, Profile>, ProfileError> {
         .iter()
         .map(|(name, profile)| {
             let name = clean_name(name)?;
-            Ok((name, from_json(profile).ok_or(ProfileError::Invalid)?))
+            Ok((
+                name,
+                from_json(
+                    profile,
+                    value.get("version").and_then(Value::as_u64).unwrap_or(1) < VERSION,
+                )
+                .ok_or(ProfileError::Invalid)?,
+            ))
         })
         .collect()
 }
@@ -206,7 +229,10 @@ pub fn import(path: &Path) -> Result<(String, Profile), ProfileError> {
     let bytes = read_limited(path)?;
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| ProfileError::Invalid)?;
     let marked = value.get("format").and_then(Value::as_str) == Some(FORMAT)
-        && value.get("version").and_then(Value::as_u64) == Some(VERSION);
+        && matches!(
+            value.get("version").and_then(Value::as_u64),
+            Some(1..=VERSION)
+        );
     if !marked {
         return Err(ProfileError::Invalid);
     }
@@ -215,7 +241,7 @@ pub fn import(path: &Path) -> Result<(String, Profile), ProfileError> {
         .and_then(Value::as_str)
         .ok_or(ProfileError::Invalid)?;
     let name = clean_name(name).map_err(|_| ProfileError::Invalid)?;
-    let profile = from_json(&value).ok_or(ProfileError::Invalid)?;
+    let profile = from_json(&value, value["version"] == 1).ok_or(ProfileError::Invalid)?;
     Ok((name, profile))
 }
 
@@ -234,6 +260,20 @@ mod tests {
         profile.key_alt2.insert("cross".into(), "Keypad 2".into());
         profile.deadzone_left = 7;
         profile
+    }
+
+    #[test]
+    fn legacy_profiles_keep_omitted_keys_and_new_profiles_keep_new_defaults() {
+        let value = json!({"key": {"square": "F"}, "key_alt": {"cross": "V"},
+                          "pad": {"cross": "b"}, "deadzone_left": 0, "deadzone_right": 0});
+        let legacy = from_json(&value, true).unwrap();
+        assert_eq!(legacy.key["square"], "F");
+        assert_eq!(legacy.key["cross"], "Space");
+        assert_eq!(legacy.key["touchpad_right"], "Escape");
+        assert_eq!(legacy.key_alt["cross"], "V");
+        assert_eq!(legacy.pad["cross"], "b");
+        assert_eq!(from_json(&value, false).unwrap().key.len(), 1);
+        assert!(built_in(DEFAULT_PROFILE).unwrap().key.is_empty());
     }
 
     #[test]
@@ -272,7 +312,7 @@ mod tests {
         });
         let cases: [(&str, Value); 9] = [
             ("format", json!("other")),
-            ("version", json!(2)),
+            ("version", json!(3)),
             ("name", json!("")),
             ("key", json!({"nothing": "Q"})),
             ("key", json!({"cross": "Q,square=E"})),

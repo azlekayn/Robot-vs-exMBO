@@ -65,6 +65,14 @@ class GameUpdateTests(unittest.TestCase):
         self.assertEqual((self.base / 'sce_sys/icon0.png').read_text(), 'old icon')
         self.assertEqual((self.update / 'SCE_SYS/param.sfo').read_text(), 'new sfo')
 
+    def test_update_without_eboot_uses_the_base_copy(self):
+        # A partial update may change only assets; prepare resolves its eboot through the base.
+        (self.update / 'eboot.bin').unlink()
+        with mock.patch('patches.game_title_id', side_effect=['CUSA18683', 'CUSA18683']):
+            base, update = game_update.check_pair(self.base, self.update)
+        self.assertEqual(update, self.update.resolve())
+        self.assertEqual(base, self.base.resolve())
+
     def test_dumps_are_not_modified(self):
         self.view()
         self.assertEqual((self.base / 'eboot.bin').read_text(), 'base eboot')

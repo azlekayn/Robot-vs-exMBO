@@ -21,13 +21,22 @@ mkdir -p "$cargo_home" "$LAUNCHER_OUT"
 # /src, /cargo and /target. Remap the host paths too, so diagnostics, debug info and panic
 # messages never carry the workspace or the .agent-work cargo cache.
 rustflags="${RUSTFLAGS:-} --remap-path-prefix=$PWD=/src --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$LAUNCHER_OUT=/target"
+# The release the launcher reports (`--version` and the log header) is the tag compiled in with
+# `option_env!("EXMBO_RELEASE_TAG")`, else the packaged version.txt. Forward the tag when the
+# release build sets it; an unset tag keeps the version.txt fallback.
+tag_env=()
+[[ -n ${EXMBO_RELEASE_TAG:-} ]] && tag_env=(-e "EXMBO_RELEASE_TAG=$EXMBO_RELEASE_TAG")
+# Same rule for the release feed override: an unset variable must stay unset so the launcher
+# compiles in its public GitHub default. Passing `-e VAR=` makes `option_env!` return
+# Some("") and the update check and crash-report link become empty URLs.
+[[ -n ${EXMBO_RELEASES_PAGE:-} ]] && tag_env+=(-e "EXMBO_RELEASES_PAGE=$EXMBO_RELEASES_PAGE")
+[[ -n ${EXMBO_RELEASES_API:-} ]] && tag_env+=(-e "EXMBO_RELEASES_API=$EXMBO_RELEASES_API")
 podman run --rm --security-opt label=disable \
     -v "$PWD:/src:ro" -w /src/launcher-rust \
     -v "$cargo_home:/cargo" -v "$LAUNCHER_OUT:/target" \
     -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/target -e TMPDIR=/tmp \
     -e RUSTFLAGS="$rustflags" \
-    -e EXMBO_RELEASES_PAGE="${EXMBO_RELEASES_PAGE:-}" \
-    -e EXMBO_RELEASES_API="${EXMBO_RELEASES_API:-}" \
+    "${tag_env[@]}" \
     "docker.io/library/rust:1-bookworm@$RUST_BOOKWORM_DIGEST" \
     sh -c 'apt-get update \
         && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libudev-dev pkg-config \

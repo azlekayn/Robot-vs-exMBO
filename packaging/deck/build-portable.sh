@@ -449,7 +449,7 @@ if [[ ${EXMBO_BUILD_NETWORK:-0} == 1 ]]; then
 fi
 echo "portable: build in $IMAGE (glibc <= $MAX_GLIBC, GLIBCXX <= $MAX_GLIBCXX)"
 podman run --rm --security-opt label=disable --security-opt no-new-privileges \
-    --cap-drop=ALL --cpus=2 --memory=4g "${network_args[@]}" \
+    --cap-drop=ALL --cpus="${EXMBO_BUILD_CPUS:-2}" --memory="${EXMBO_BUILD_MEMORY:-4g}" "${network_args[@]}" \
     -v "$SNAP/src:/src" -w /src \
     -v "$BUILD_TMP:$BUILD_TMP" -e TMPDIR="$BUILD_TMP" \
     -e SRC=/src \

@@ -57,8 +57,8 @@ def check_pair(base, update):
         raise ValueError(f'Game and update are not the same title: {base_id} / {update_id}')
     if base == update or base in update.parents or update in base.parents:
         raise ValueError('Choose two separate folders for the game and its update')
-    if not (update / 'eboot.bin').is_file():
-        raise ValueError('The update folder needs eboot.bin and sce_sys/param.sfo')
+    if not game_file((update, base), 'eboot.bin').is_file():
+        raise ValueError('The update folder and the game folder have no eboot.bin')
     return base, update
 
 

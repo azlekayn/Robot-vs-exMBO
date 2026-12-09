@@ -10,6 +10,8 @@ from pathlib import Path
 import struct
 from prepare import parse_self, read_self, span, unpack
 
+import game_files
+
 
 def encode_id(value):
     alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-'
@@ -71,9 +73,9 @@ def module(path):
                 sha256=hashlib.sha256(source).hexdigest(), missing=missing)
 
 
-def link(game, out):
-    main = module(game/'eboot.bin')
-    libc = module(game/'sce_module/libc.prx')
+def link(game, out, *, lower=None):
+    main = module(game_files.file(game, 'eboot.bin', lower=lower))
+    libc = module(game_files.file(game, 'sce_module/libc.prx', lower=lower))
     raw = (out/'boot.bin').read_bytes()
     magic, size, entry, ns, nr, ni, flags = unpack('<8s6Q', raw, 0)
     if magic != b'G3PROBE2':

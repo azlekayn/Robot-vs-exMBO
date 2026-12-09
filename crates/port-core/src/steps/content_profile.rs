@@ -38,7 +38,7 @@ impl Sku {
 
 /// `content_profile.prepare(game, out, sku)`.
 pub fn prepare(game: &Path, out: &Path, sku: Sku) -> Result<()> {
-    let values = match sfo::load(&game.join("sce_sys").join("param.sfo")) {
+    let values = match sfo::load(&crate::game_files::file(game, "sce_sys/param.sfo")) {
         Ok(Ok(values)) => values,
         Ok(Err(error)) => return Err(Error::message(error.python_message())),
         Err(error) => return Err(error.into()),

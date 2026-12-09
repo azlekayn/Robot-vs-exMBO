@@ -12,6 +12,7 @@ pub mod boot_linked;
 pub mod discord_presence;
 pub mod env;
 pub mod error;
+pub mod game_files;
 pub mod harness;
 pub mod io;
 pub mod link;

@@ -62,6 +62,33 @@ static uint32_t pressed_by(const ButtonMap *map, int source) {
 }
 
 int main(void) {
+    /* rc11 keyboard rows, Start and Select/right-touchpad, without old IJKL directions. */
+    const ButtonSource defaults[]={
+        {SDL_SCANCODE_I,BTN_SQUARE}, {SDL_SCANCODE_O,BTN_TRIANGLE},
+        {SDL_SCANCODE_P,BTN_R1}, {SDL_SCANCODE_LEFTBRACKET,BTN_L1},
+        {SDL_SCANCODE_J,BTN_CROSS}, {SDL_SCANCODE_K,BTN_CIRCLE},
+        {SDL_SCANCODE_L,BTN_R2}, {SDL_SCANCODE_SEMICOLON,BTN_L2},
+        {SDL_SCANCODE_RETURN,BTN_OPTIONS}, {SDL_SCANCODE_RSHIFT,CLICK_RIGHT},
+        {SDL_SCANCODE_TAB,CLICK_LEFT}, {SDL_SCANCODE_Z,BTN_L3}, {SDL_SCANCODE_C,BTN_R3},
+    };
+    assert(key_map.count==sizeof(defaults)/sizeof(*defaults));
+    for (size_t i=0;i<sizeof(defaults)/sizeof(*defaults);++i)
+        assert(pressed_by(&key_map,defaults[i].source)==defaults[i].ps);
+    assert(!pressed_by(&key_map,SDL_SCANCODE_SPACE));
+    assert(!pressed_by(&key_map,SDL_SCANCODE_LSHIFT));
+    assert(!pressed_by(&key_map,SDL_SCANCODE_BACKSPACE));
+    assert(SDL_GetScancodeFromName("[")==SDL_SCANCODE_LEFTBRACKET);
+    assert(SDL_GetScancodeFromName(";")==SDL_SCANCODE_SEMICOLON);
+    assert(SDL_GetScancodeFromName("Right Shift")==SDL_SCANCODE_RSHIFT);
+    PadData direction={0};
+    neutral(&direction);
+    key_axis(&direction.left_y,true,false);
+    key_axis(&direction.left_x,true,false);
+    assert(direction.left_y==0 && direction.left_x==0);
+    neutral(&direction);
+    key_axis(&direction.left_y,false,true);
+    key_axis(&direction.left_x,false,true);
+    assert(direction.left_y==255 && direction.left_x==255);
     ButtonMap keys=key_map;
     assert(apply_button_map(&keys,NULL,true)==0 && apply_button_map(&keys,"",true)==0);
     assert(keys.count==key_map.count);
@@ -70,7 +97,7 @@ int main(void) {
     assert(apply_button_map(&keys," cross = Q , triangle=Space",true)==2);
     assert(pressed_by(&keys,SDL_SCANCODE_Q)==BTN_CROSS);
     assert(pressed_by(&keys,SDL_SCANCODE_SPACE)==BTN_TRIANGLE);
-    assert(pressed_by(&keys,SDL_SCANCODE_E)==BTN_SQUARE);
+    assert(pressed_by(&keys,SDL_SCANCODE_I)==BTN_SQUARE);
 
     /* Names with spaces, any case; the last entry for a button wins. */
     ButtonMap again=key_map;
@@ -81,7 +108,7 @@ int main(void) {
     /* Bad entries are skipped and leave the defaults alone. */
     ButtonMap bad=key_map;
     assert(apply_button_map(&bad,"bogus=Q,cross=NotAKey,circle,=Q,square=,,",true)==0);
-    assert(bad.count==key_map.count && pressed_by(&bad,SDL_SCANCODE_SPACE)==BTN_CROSS);
+    assert(bad.count==key_map.count && pressed_by(&bad,SDL_SCANCODE_J)==BTN_CROSS);
 
     /* Gamepad: Xbox layout swap; 'touchpad' is the left click, Back stays the right click and
      * the real touchpad click keeps its fingers. */
@@ -97,10 +124,10 @@ int main(void) {
     assert(pressed_by(&pad,SDL_GAMEPAD_BUTTON_MISC1)==0 && pressed_by(&pad,SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1)==CLICK_LEFT);
     assert(apply_button_map(&pad,"cross=Space",false)==0); /* a key name is no gamepad button */
     /* Keyboard: each side has a key of its own. */
-    assert(pressed_by(&key_map,SDL_SCANCODE_TAB)==CLICK_LEFT && pressed_by(&key_map,SDL_SCANCODE_BACKSPACE)==CLICK_RIGHT);
+    assert(pressed_by(&key_map,SDL_SCANCODE_TAB)==CLICK_LEFT && pressed_by(&key_map,SDL_SCANCODE_RSHIFT)==CLICK_RIGHT);
     ButtonMap sides=key_map;
     assert(apply_button_map(&sides,"touchpad_right=Delete",true)==1);
-    assert(pressed_by(&sides,SDL_SCANCODE_BACKSPACE)==0 && pressed_by(&sides,SDL_SCANCODE_DELETE)==CLICK_RIGHT);
+    assert(pressed_by(&sides,SDL_SCANCODE_RSHIFT)==0 && pressed_by(&sides,SDL_SCANCODE_DELETE)==CLICK_RIGHT);
     /* Comma and Equals stand for the two separator keys; Escape is an ordinary key. */
     ButtonMap marks=key_map;
     assert(apply_button_map(&marks,"cross=Comma,circle=equals,square=Escape",true)==3);
@@ -111,14 +138,14 @@ int main(void) {
     ButtonMap mouse=key_map;
     assert(apply_button_map(&mouse,"square=Mouse Left,triangle=mouse right,circle=Mouse Middle,"
                                    "l1=Wheel Up,r1=wheel down,l2=Mouse Back,r2=Mouse Forward",true)==7);
-    assert(pressed_by(&mouse,MOUSE_LEFT)==BTN_SQUARE && pressed_by(&mouse,SDL_SCANCODE_E)==0);
+    assert(pressed_by(&mouse,MOUSE_LEFT)==BTN_SQUARE && pressed_by(&mouse,SDL_SCANCODE_I)==0);
     assert(pressed_by(&mouse,MOUSE_RIGHT)==BTN_TRIANGLE && pressed_by(&mouse,MOUSE_MIDDLE)==BTN_CIRCLE);
     assert(pressed_by(&mouse,WHEEL_UP)==BTN_L1 && pressed_by(&mouse,WHEEL_DOWN)==BTN_R1);
     assert(pressed_by(&mouse,MOUSE_BACK)==BTN_L2 && pressed_by(&mouse,MOUSE_FORWARD)==BTN_R2);
     assert(apply_button_map(&pad_map,"cross=Mouse Left",false)==0); /* the gamepad map has no mouse */
 
     /* Menu-less mouse clicks: left is Cross, right is Circle, and neither is left for the key
-     * map (the launcher's defaults bind them to Square/Triangle). Off, the key map keeps them;
+     * map when custom bindings use them. Off, the key map keeps them;
      * a focus click presses nothing. A known game menu keeps its own hit-tested pointer. */
     PadData click={0};
     assert(mouse_click_buttons(&click,SDL_BUTTON_LMASK|SDL_BUTTON_RMASK,1,false)==0);

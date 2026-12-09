@@ -98,6 +98,18 @@ s32 MmKickoutRoomMember(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2Reques
 u32 GetMmServerAddr();
 u16 GetMmServerUdpPort();
 
+// Tri-state so the resolver can tell "the server says this member has no endpoint right now"
+// from "the request failed/timed out". A not-addressable answer must not be overridden by a
+// possibly stale member copy (review v3-1).
+enum class SignalingInfoStatus : u8 {
+    kOk = 0,
+    kNotAddressable = 1,
+    kFailed = 2,
+};
+
+SignalingInfoStatus RequestSignalingInfosDetailed(std::string_view target_online_id, u32* out_addr,
+                                                  u16* out_port,
+                                                  u32 timeout_ms = 5000);
 bool RequestSignalingInfos(std::string_view target_online_id, u32* out_addr, u16* out_port);
 
 } // namespace Libraries::Np::NpMatching2

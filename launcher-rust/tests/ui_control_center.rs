@@ -346,7 +346,7 @@ fn without_sdl_the_page_says_so_and_the_keyboard_keeps_working() {
     assert!(!state.controls.status.is_empty());
 
     send(&mut state, ControlsMessage::Device(Shown::Keyboard));
-    send(&mut state, ControlsMessage::PartPressed("Space".into()));
+    send(&mut state, ControlsMessage::PartPressed("J".into()));
     assert_eq!(state.controls.capturing.as_deref(), Some("cross"));
 }
 
@@ -356,10 +356,7 @@ fn a_click_on_a_key_waits_on_its_row() {
     let mut state = state(dir.path());
     state.lang = "en".into();
     open(&mut state, Page::Controls);
-    send(
-        &mut state,
-        ControlsMessage::PartPressed("Mouse Left".into()),
-    );
+    send(&mut state, ControlsMessage::PartPressed("I".into()));
     assert_eq!(state.controls.capturing.as_deref(), Some("square"));
     send(&mut state, ControlsMessage::CaptureTimeout);
     send(&mut state, ControlsMessage::PartPressed("Y".into()));
@@ -399,7 +396,7 @@ fn profiles_save_load_and_a_bad_file_changes_nothing() {
     assert!(control_profiles::load(&file).unwrap().contains_key("Mine"));
 
     send(&mut state, ControlsMessage::ProfilePick("Default".into()));
-    assert_eq!(state.controls.key["l1"], "Q");
+    assert_eq!(state.controls.key["l1"], "[");
 
     let bad = dir.path().join("bad.json");
     std::fs::write(&bad, r#"{"format":"spartanport-controls","version":1}"#).unwrap();
@@ -422,14 +419,14 @@ fn alternative_keys_stay_with_the_profile_and_the_picture() {
     let mut state = state(dir.path());
     state.lang = "en".into();
     open(&mut state, Page::Controls);
-    state.controls.key_alt.insert("cross".into(), "K".into());
-    state.controls.key_alt2.insert("cross".into(), "J".into());
+    state.controls.key_alt.insert("cross".into(), "V".into());
+    state.controls.key_alt2.insert("cross".into(), "B".into());
 
-    send(&mut state, ControlsMessage::PartPressed("K".into()));
+    send(&mut state, ControlsMessage::PartPressed("V".into()));
     assert_eq!(state.controls.capturing.as_deref(), Some("cross"));
     assert_eq!(state.controls.capturing_slot, Slot::Alternative);
     send(&mut state, ControlsMessage::CaptureTimeout);
-    send(&mut state, ControlsMessage::PartPressed("J".into()));
+    send(&mut state, ControlsMessage::PartPressed("B".into()));
     assert_eq!(state.controls.capturing_slot, Slot::SecondAlternative);
     send(&mut state, ControlsMessage::CaptureTimeout);
 
@@ -437,15 +434,15 @@ fn alternative_keys_stay_with_the_profile_and_the_picture() {
     send(&mut state, ControlsMessage::ProfileSave);
     let file = state.paths.data_dir.join(control_profiles::FILENAME);
     let saved = control_profiles::load(&file).unwrap();
-    assert_eq!(saved["Mine"].key_alt["cross"], "K");
-    assert_eq!(saved["Mine"].key_alt2["cross"], "J");
+    assert_eq!(saved["Mine"].key_alt["cross"], "V");
+    assert_eq!(saved["Mine"].key_alt2["cross"], "B");
 
     send(&mut state, ControlsMessage::ProfilePick("Default".into()));
     assert!(state.controls.key_alt.is_empty());
     assert!(state.controls.key_alt2.is_empty());
     send(&mut state, ControlsMessage::ProfilePick("Mine".into()));
-    assert_eq!(state.controls.key_alt["cross"], "K");
-    assert_eq!(state.controls.key_alt2["cross"], "J");
+    assert_eq!(state.controls.key_alt["cross"], "V");
+    assert_eq!(state.controls.key_alt2["cross"], "B");
 }
 
 #[test]

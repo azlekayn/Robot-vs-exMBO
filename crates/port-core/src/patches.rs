@@ -1578,7 +1578,7 @@ pub const REFERENCE_SHA256S: &[&str] = &[
 /// SHA-256 of the game's `eboot.bin`, or None when it cannot be read.
 pub fn eboot_sha256(game: &Path) -> Option<String> {
     use std::io::Read;
-    let mut file = std::fs::File::open(game.join("eboot.bin")).ok()?;
+    let mut file = std::fs::File::open(crate::game_files::file(game, "eboot.bin")).ok()?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {

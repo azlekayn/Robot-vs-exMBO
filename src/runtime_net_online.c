@@ -215,6 +215,7 @@ static void module_load_once(void) {
         snprintf(path,sizeof(path),"%s/gpu/libexmbonet.so",exe);
 #endif
     }
+    runtime_host_path(path);
 #ifdef _WIN32
     wchar_t *wide_path=utf8_to_wide(path);
     if (!wide_path || !verify_module_hash(wide_path)) {

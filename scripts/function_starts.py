@@ -17,6 +17,8 @@ from pathlib import Path
 import struct
 import sys
 
+import game_files
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 from prepare import parse_self  # noqa: E402
 from link_modules import DEFAULT_MODULES  # noqa: E402
@@ -81,13 +83,14 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--modules', nargs='*', default=list(DEFAULT_MODULES))  # as link_modules.py
     args = parser.parse_args()
-    elf, _, ph, _, _ = parse_self((args.game / 'eboot.bin').read_bytes())
+    elf, _, ph, _, _ = parse_self(game_files.file(args.game, 'eboot.bin').read_bytes())
     starts = function_starts(elf, ph, 0)
     bases = module_bases(args.out / 'boot-linked.bin')
     if len(bases) != len(args.modules):
         raise ValueError(f'{len(bases)} linked modules, expected {len(args.modules)}')
     for name, base in zip(args.modules, bases):
-        path = game_profiles.module_path(args.game, name) or args.game / 'sce_module' / name
+        path = (game_profiles.module_path(args.game, name)
+                or game_files.file(args.game, f'sce_module/{name}'))
         elf, _, ph, _, _ = parse_self(path.read_bytes())
         starts += function_starts(elf, ph, base)
     starts = sorted(set(starts))

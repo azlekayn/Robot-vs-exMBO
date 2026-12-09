@@ -191,6 +191,30 @@ fn environment_with_auto_join(
     if !update_dir.is_empty() {
         env.insert(var("update_dir").into(), update_dir.clone());
     }
+    // Add-ons installed by the launcher live in `<install_dir>/addcont`; run.py's own roots only
+    // cover the default games folder. Pass the real root when it exists. A caller's value (either
+    // spelling) wins, like EXMBO_DMEM_MB in run.py; an empty value is unset, as everywhere else.
+    let caller_addcont = ["EXMBO_ADDCONT_DIR", "SANCTUARY_ADDCONT_DIR"]
+        .iter()
+        .any(|key| env.get(*key).is_some_and(|value| !value.is_empty()));
+    if !caller_addcont {
+        let mut install_dir = crate::core::install_dir::resolve(
+            &settings.get_str("install_dir"),
+            paths.install_dir_default(),
+        );
+        if !install_dir.is_absolute()
+            && !crate::core::install_dir::is_drive_relative_or_root_relative(&install_dir)
+        {
+            install_dir = std::env::current_dir().unwrap_or_default().join(install_dir);
+        }
+        let addcont = install_dir.join("addcont");
+        if addcont.is_dir() {
+            env.insert(
+                "EXMBO_ADDCONT_DIR".into(),
+                addcont.to_string_lossy().into_owned(),
+            );
+        }
+    }
     if !windows {
         let backend = settings.text("video_backend");
         if backend == "wayland" || backend == "x11" {
@@ -505,9 +529,15 @@ fn environment_with_auto_join(
     }
     // Always written (#980): the runner copies it into the ini once, as `0` too.
     put_switch(&mut env, settings, "hdr");
+    // An empty choice is the game's own default ("Automatic", "Relaxed"): drop the variable,
+    // including one inherited from the launcher's environment. A stale EXMBO_NO_MSAA=1 (the
+    // issue-65 workaround, exported once in a shell or a desktop file) otherwise kept MSAA off
+    // while the launcher showed "Automatic" (#2).
     for key in ["draw_pipe", "readbacks", "no_msaa"] {
         if settings.flag(key) {
             env.insert(var(key).into(), settings.get_str(key));
+        } else {
+            env.shift_remove(var(key));
         }
     }
     // The saved UI choice wins over inherited diagnostic overrides, including when reverting.
@@ -718,6 +748,29 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn automatic_choices_drop_an_inherited_switch() {
+        // #2: a stale EXMBO_NO_MSAA=1 (the issue-65 workaround, exported once) kept the game's
+        // MSAA off while the launcher showed "Automatic".
+        let (settings, paths, _dir) = setup(json!({"no_msaa": "", "readbacks": "", "draw_pipe": ""}));
+        let inherited = base(&[
+            ("EXMBO_NO_MSAA", "1"),
+            ("EXMBO_READBACKS", "0"),
+            ("EXMBO_DRAW_PIPE", "0"),
+        ]);
+        let env = game_environment(&settings, &paths, "en", &inherited, true);
+        assert!(!env.contains_key("EXMBO_NO_MSAA"));
+        assert!(!env.contains_key("EXMBO_READBACKS"));
+        assert!(!env.contains_key("EXMBO_DRAW_PIPE"));
+
+        let (settings, paths, _dir) =
+            setup(json!({"no_msaa": "0", "readbacks": "2", "draw_pipe": "1"}));
+        let env = game_environment(&settings, &paths, "en", &inherited, true);
+        assert_eq!(env["EXMBO_NO_MSAA"], "0");
+        assert_eq!(env["EXMBO_READBACKS"], "2");
+        assert_eq!(env["EXMBO_DRAW_PIPE"], "1");
     }
 
     #[test]
@@ -1178,13 +1231,13 @@ mod tests {
             "key_alt": {"cross": "K", "circle": "L", "square": "J", "triangle": "I"}
         }}));
         let env = game_environment(&settings, &paths, "en", &IndexMap::new(), true);
-        assert!(env["EXMBO_KEY_MAP"].contains(
-            "cross=Space|K,circle=Left Ctrl|L,square=Mouse Left|J,triangle=Mouse Right|I,"
-        ));
+        assert!(
+            env["EXMBO_KEY_MAP"].contains("cross=J|K,circle=Left Ctrl|L,square=I|J,triangle=O|I")
+        );
         // Without alternatives the map has no `|`, and the gamepad map never has one.
         let (plain, paths, _dir) = setup(json!({}));
         let env = game_environment(&plain, &paths, "en", &IndexMap::new(), true);
-        assert!(!env["EXMBO_KEY_MAP"].contains('|'));
+        assert!(!env.contains_key("EXMBO_KEY_MAP"));
         assert!(!env.contains_key("EXMBO_PAD_MAP"));
     }
 
@@ -1197,7 +1250,7 @@ mod tests {
         }}));
         let env = game_environment(&settings, &paths, "en", &IndexMap::new(), true);
         assert!(env["EXMBO_KEY_MAP"].contains(
-            "cross=Space|9|Keypad 2,circle=Left Ctrl|0|Keypad 6,square=Mouse Left|7|Keypad 4,triangle=Mouse Right|8|Keypad 8,"
+            "cross=J|9|Keypad 2,circle=Left Ctrl|0|Keypad 6,square=I|7|Keypad 4,triangle=O|8|Keypad 8"
         ));
     }
 
@@ -1303,6 +1356,63 @@ mod tests {
             env.get("EXMBO_USER_DIR").map(String::as_str),
             Some(custom_str.as_str())
         );
+    }
+
+    #[test]
+    fn a_custom_install_folder_passes_its_addcont_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let games = dir.path().join("custom-games");
+        std::fs::create_dir_all(games.join("addcont")).unwrap();
+        let games_str = games.to_string_lossy().into_owned();
+        let (mut settings, paths, _data) = setup(json!({}));
+        settings.set("install_dir", json!(games_str));
+
+        let env = game_environment(&settings, &paths, "en", &IndexMap::new(), true);
+        let expected = games.join("addcont").to_string_lossy().into_owned();
+        assert_eq!(
+            env.get("EXMBO_ADDCONT_DIR").map(String::as_str),
+            Some(expected.as_str())
+        );
+    }
+
+    #[test]
+    fn a_missing_addcont_root_is_not_passed() {
+        let dir = tempfile::tempdir().unwrap();
+        let games = dir.path().join("custom-games");
+        std::fs::create_dir_all(&games).unwrap();
+        let (mut settings, paths, _data) = setup(json!({}));
+        settings.set("install_dir", json!(games.to_string_lossy().into_owned()));
+
+        let env = game_environment(&settings, &paths, "en", &IndexMap::new(), true);
+        assert!(!env.contains_key("EXMBO_ADDCONT_DIR"));
+    }
+
+    #[test]
+    fn a_caller_addcont_value_wins_over_the_install_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let games = dir.path().join("custom-games");
+        std::fs::create_dir_all(games.join("addcont")).unwrap();
+        let (mut settings, paths, _data) = setup(json!({}));
+        settings.set("install_dir", json!(games.to_string_lossy().into_owned()));
+
+        let inherited = base(&[("EXMBO_ADDCONT_DIR", "player-value")]);
+        let env = game_environment(&settings, &paths, "en", &inherited, true);
+        assert_eq!(env["EXMBO_ADDCONT_DIR"], "player-value");
+
+        // An empty value is unset (the EXMBO_* rule), so the install folder is passed instead.
+        let inherited = base(&[("EXMBO_ADDCONT_DIR", "")]);
+        let env = game_environment(&settings, &paths, "en", &inherited, true);
+        let expected = games.join("addcont").to_string_lossy().into_owned();
+        assert_eq!(
+            env.get("EXMBO_ADDCONT_DIR").map(String::as_str),
+            Some(expected.as_str())
+        );
+
+        // A legacy name also counts as the caller's choice; run.py normalizes it at start-up.
+        let inherited = base(&[("SANCTUARY_ADDCONT_DIR", "legacy-value")]);
+        let env = game_environment(&settings, &paths, "en", &inherited, true);
+        assert!(!env.contains_key("EXMBO_ADDCONT_DIR"));
+        assert_eq!(env["SANCTUARY_ADDCONT_DIR"], "legacy-value");
     }
 
     #[test]

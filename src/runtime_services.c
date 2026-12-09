@@ -6,6 +6,7 @@
  * Every entry here is an explicit contract; unknown functions still stop. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_dlc_diag.h"
 #include "gpu/exmbogpu.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -175,6 +176,7 @@ static ABI int32_t system_event(void *event) {
     pthread_mutex_lock(&lock); entitlement_event_sent=1; pthread_mutex_unlock(&lock);
     memset(event,0,256);
     memcpy(event,&type,4);
+    runtime_dlc_diag_log("event deliver type=0x%x",(unsigned)type);
     note("SystemService: entitlement update event sent (installed add-ons)");
     return 0;
 }
@@ -318,7 +320,31 @@ static int32_t dialog_term(int i) {
     static ABI int32_t tag##_open(const void *p) { (void)p; return dialog_open(i); } \
     static ABI int32_t tag##_status(void) { return dialog_status(i); } \
     static ABI int32_t tag##_term(void) { return dialog_term(i); }
-DIALOG(profile,3) DIALOG(commerce,4)
+DIALOG(profile,3)
+/* Commerce dialog: same generic state machine, plus opt-in call/result records. The game
+ * tries this path for store/entitlement content; the records show whether it is reached and
+ * what the offline stub answers, without changing any return value. */
+static ABI int32_t commerce_init(void) {
+    const int32_t r=dialog_init(4);
+    runtime_dlc_diag_log("commerce sceNpCommerceDialogInitialize result=0x%08x",(unsigned)r);
+    return r;
+}
+static ABI int32_t commerce_open(const void *p) {
+    (void)p;
+    const int32_t r=dialog_open(4);
+    runtime_dlc_diag_log("commerce sceNpCommerceDialogOpen result=0x%08x",(unsigned)r);
+    return r;
+}
+static ABI int32_t commerce_status(void) {
+    const int32_t r=dialog_status(4);
+    runtime_dlc_diag_log("commerce sceNpCommerceDialogUpdateStatus status=%d",(int)r);
+    return r;
+}
+static ABI int32_t commerce_term(void) {
+    const int32_t r=dialog_term(4);
+    runtime_dlc_diag_log("commerce sceNpCommerceDialogTerminate result=0x%08x",(unsigned)r);
+    return r;
+}
 /* ---- PSN sign-in dialog (sceSigninDialog) ----
  * MAXIBOOST ON opens this dialog to make sure the user is signed in to PSN. The generic
  * runtime_extra.c fallback answered sceSigninDialogOpen with COMMON_DIALOG_NOT_AVAILABLE
@@ -650,7 +676,7 @@ static struct { char name[96]; char tier; int group; } trophy_list[128]; /* tier
 static void trophies_load(void) {
     if (trophies_loaded) return;
     trophies_loaded=1;
-    snprintf(trophy_path,sizeof(trophy_path),"%s/trophies.txt",runtime_file_user_dir());
+    snprintf(trophy_path,sizeof(trophy_path),"%s/trophies.txt",runtime_file_user_dir()); runtime_host_path(trophy_path);
     FILE *file=fopen(trophy_path,"r");
     char row[64];
     for (int id; file && fgets(row,sizeof(row),file);)

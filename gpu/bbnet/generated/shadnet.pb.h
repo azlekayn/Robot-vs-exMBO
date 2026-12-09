@@ -7566,6 +7566,7 @@ class  PROTOBUF_FUTURE_ADD_EARLY_WARN_UNUSED LoginRequest final : public ::googl
     kTitleIdFieldNumber = 4,
     kTitleNameFieldNumber = 5,
     kAppearOfflineFieldNumber = 6,
+    kUdpTokenCapableFieldNumber = 7,
   };
   // string npid = 1;
   void clear_npid() ;
@@ -7652,11 +7653,21 @@ class  PROTOBUF_FUTURE_ADD_EARLY_WARN_UNUSED LoginRequest final : public ::googl
   void _internal_set_appear_offline(bool value);
 
   public:
+  // bool udp_token_capable = 7;
+  void clear_udp_token_capable() ;
+  [[nodiscard]] bool udp_token_capable() const;
+  void set_udp_token_capable(bool value);
+
+  private:
+  bool _internal_udp_token_capable() const;
+  void _internal_set_udp_token_capable(bool value);
+
+  public:
   // @@protoc_insertion_point(class_scope:shadnet.LoginRequest)
  private:
   class _Internal;
   using ParseTableT_ =
-      ::google::protobuf::internal::TcParseTable<3, 6,
+      ::google::protobuf::internal::TcParseTable<3, 7,
                           0, 64,
                           2>;
   static constexpr ParseTableT_ InternalGenerateParseTable_(
@@ -7691,6 +7702,7 @@ class  PROTOBUF_FUTURE_ADD_EARLY_WARN_UNUSED LoginRequest final : public ::googl
     ::google::protobuf::internal::ArenaStringPtr title_id_;
     ::google::protobuf::internal::ArenaStringPtr title_name_;
     bool appear_offline_;
+    bool udp_token_capable_;
     PROTOBUF_TSAN_DECLARE_MEMBER
   };
   union { Impl_ _impl_; };
@@ -18503,6 +18515,30 @@ inline bool LoginRequest::_internal_appear_offline() const {
 inline void LoginRequest::_internal_set_appear_offline(bool value) {
   ::google::protobuf::internal::TSanWrite(&_impl_);
   _impl_.appear_offline_ = value;
+}
+
+// bool udp_token_capable = 7;
+inline void LoginRequest::clear_udp_token_capable() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.udp_token_capable_ = false;
+  ClearHasBit(_impl_._has_bits_[0], 0x00000040U);
+}
+inline bool LoginRequest::udp_token_capable() const {
+  // @@protoc_insertion_point(field_get:shadnet.LoginRequest.udp_token_capable)
+  return _internal_udp_token_capable();
+}
+inline void LoginRequest::set_udp_token_capable(bool value) {
+  _internal_set_udp_token_capable(value);
+  SetHasBit(_impl_._has_bits_[0], 0x00000040U);
+  // @@protoc_insertion_point(field_set:shadnet.LoginRequest.udp_token_capable)
+}
+inline bool LoginRequest::_internal_udp_token_capable() const {
+  ::google::protobuf::internal::TSanRead(&_impl_);
+  return _impl_.udp_token_capable_;
+}
+inline void LoginRequest::_internal_set_udp_token_capable(bool value) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.udp_token_capable_ = value;
 }
 
 // -------------------------------------------------------------------

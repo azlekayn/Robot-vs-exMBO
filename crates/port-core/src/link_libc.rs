@@ -413,8 +413,11 @@ pub fn build(main: &Module, libc: &Module, boot: &BootImage) -> Result<LinkLibcO
 
 /// `link_libc.link(game, out)` for one game folder; returns the line the Python script prints.
 pub fn link(game: &Path, out: &Path) -> Result<String> {
-    let main = link_module::module(&game.join("eboot.bin"))?;
-    let libc = link_module::module(&game.join("sce_module").join(DEFAULT_LIBC))?;
+    let main = link_module::module(&crate::game_files::file(game, "eboot.bin"))?;
+    let libc = link_module::module(&crate::game_files::file(
+        game,
+        Path::new("sce_module").join(DEFAULT_LIBC),
+    ))?;
     let boot_path = out.join("boot.bin");
     let boot_bytes = link_boot::read_boot(&boot_path)?;
     let boot = link_boot::parse(&boot_bytes)?;

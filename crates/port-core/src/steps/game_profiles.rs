@@ -39,9 +39,18 @@ pub fn title_id(game: &Path) -> Option<String> {
 
 /// `game_profiles.module_path(game, name)`: `sce_module/<name>`, else the folder's root.
 pub fn module_path(game: &Path, name: &str) -> Option<PathBuf> {
-    [game.join("sce_module").join(name), game.join(name)]
-        .into_iter()
-        .find(|path| path.is_file())
+    let lower = env::get(env::APP0_LOWER).map(PathBuf::from);
+    module_path_with(game, name, lower.as_deref())
+}
+
+/// [`module_path`] with the base passed explicitly.
+pub fn module_path_with(game: &Path, name: &str, lower: Option<&Path>) -> Option<PathBuf> {
+    for relative in [Path::new("sce_module").join(name), PathBuf::from(name)] {
+        if let Some(path) = crate::game_files::find_with(game, lower, relative) {
+            return Some(path);
+        }
+    }
+    None
 }
 
 /// `game_profiles.profile(game)`: the title's profile with only the modules the dump ships.
@@ -168,6 +177,18 @@ mod tests {
         assert_eq!(profile.name, Some(MBON_NAME));
         assert_eq!(profile.modules, vec!["libc.prx", "libSceFios2.prx"]);
         assert_eq!(profile.env.len(), 4);
+    }
+
+    #[test]
+    fn a_base_module_is_found_when_the_update_has_no_sce_module() {
+        let update = game("CUSA18683");
+        let base = game("CUSA18683");
+        std::fs::create_dir_all(base.path().join("sce_module")).unwrap();
+        std::fs::write(base.path().join("sce_module/libc.prx"), b"").unwrap();
+        assert_eq!(
+            module_path_with(update.path(), "libc.prx", Some(base.path())),
+            Some(base.path().join("sce_module/libc.prx"))
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@
 #define _GNU_SOURCE
 #define _CRT_RAND_S /* rand_s */
 #include "runtime.h"
+#include "runtime_dlc_diag.h"
 #include "gpu/exmbogpu.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -394,7 +395,7 @@ static ABI int32_t temp_mount2(uint32_t option, MountPoint *mount) {
     (void)option;
     if (!mount) return (int32_t)0x80D90002; /* SCE_APP_CONTENT_ERROR_PARAMETER */
     char host[1024];
-    snprintf(host,sizeof(host),"%s/temp0",runtime_file_user_dir());
+    snprintf(host,sizeof(host),"%s/temp0",runtime_file_user_dir()); runtime_host_path(host);
     mkdir(host,0755);
     if (runtime_file_mount("/temp0",host)) return (int32_t)0x80D90007; /* BUSY */
     memset(mount,0,sizeof(*mount));
@@ -553,6 +554,20 @@ static ABI int32_t http_bad_url(void) { return (int32_t)0x80431061; } /* SCE_HTT
 /* ---- Dialogs the offline console never shows: opening fails, status stays idle ---- */
 static ABI int32_t dialog_unavailable(void) { return (int32_t)0x80B80001; } /* COMMON_DIALOG not available */
 static ABI int32_t dialog_none(void) { return 0; }                           /* status NONE */
+/* Commerce calls owned by this table: same return values, plus opt-in records. */
+static ABI int32_t commerce_dialog_get_result(void) {
+    const int32_t r=(int32_t)0x80B80001; /* COMMON_DIALOG not available */
+    runtime_dlc_diag_log("commerce sceNpCommerceDialogGetResult result=0x%08x",(unsigned)r);
+    return r;
+}
+static ABI int32_t commerce_show_store_icon(void) {
+    runtime_dlc_diag_log("commerce sceNpCommerceShowPsStoreIcon result=0");
+    return 0;
+}
+static ABI int32_t commerce_hide_store_icon(void) {
+    runtime_dlc_diag_log("commerce sceNpCommerceHidePsStoreIcon result=0");
+    return 0;
+}
 
 /* ---- Misc devices ---- */
 static ABI int32_t net_mac(uint8_t *mac, int32_t flags) {
@@ -589,7 +604,7 @@ static const RuntimeExport exports[]={
      * implementation, so the dialog cannot silently fall back to COMMON_DIALOG_NOT_AVAILABLE. */
     {"sceNpSnsFacebookDialogOpen",dialog_unavailable}, {"sceNpSnsFacebookDialogUpdateStatus",dialog_none},
     {"sceNpSnsFacebookDialogGetResult",dialog_unavailable},
-    {"sceNpProfileDialogOpenA",dialog_unavailable}, {"sceNpCommerceDialogGetResult",dialog_unavailable},
+    {"sceNpProfileDialogOpenA",dialog_unavailable}, {"sceNpCommerceDialogGetResult",commerce_dialog_get_result},
     {"sceImeDialogGetPanelSizeExtended",dialog_unavailable},
     {"sceNetGetMacAddress",net_mac}, {"sceNetGetSockInfo",socket_badf},
     {"sceMoveGetDeviceInfo",move_absent}, {"sceMoveSetVibration",move_absent},
@@ -608,7 +623,7 @@ static const RuntimeExport exports[]={
     {"sceSharePlayInitialize",ok_noop}, {"sceSharePlaySetProhibition",ok_noop}, {"sceSharePlayTerminate",ok_noop},
     {"sceGameLiveStreamingInitialize",ok_noop}, {"sceGameLiveStreamingTerminate",ok_noop},
     {"sceGameLiveStreamingEnableLiveStreaming",ok_noop},
-    {"sceNetCtlTerm",ok_noop}, {"sceNpCommerceShowPsStoreIcon",ok_noop}, {"sceNpCommerceHidePsStoreIcon",ok_noop},
+    {"sceNetCtlTerm",ok_noop}, {"sceNpCommerceShowPsStoreIcon",commerce_show_store_icon}, {"sceNpCommerceHidePsStoreIcon",commerce_hide_store_icon},
     {"sceSystemServiceGetPlatformPrivacySetting",privacy_setting},
     {"sceContentExportInit",ok_noop}, {"sceContentExportTerm",ok_noop},
     {"sceErrorDialogInitialize",ok_noop}, {"sceErrorDialogTerminate",ok_noop},
@@ -670,7 +685,9 @@ static const RuntimeExport exports[]={
     {"scePlayGoDialogUpdateStatus",dialog_finished}, {"scePlayGoDialogGetStatus",dialog_finished},
     {"sceErrorDialogGetStatus",error_dialog_status_get}, {"sceErrorDialogClose",ok_noop},
     {"sceNpSnsFacebookDialogInitialize",ok_noop}, {"sceNpSnsFacebookDialogTerminate",ok_noop},
-    /* No add-ons: downloads are accepted but never arrive, and no entitlement key exists. */
+    /* No add-ons: downloads are accepted but never arrive. The entitlement key itself is served
+     * by runtime_content.c for libSceAppContent's NID (XTWR0UXvcgs); this name-based entry only
+     * covers a module that imports the symbol inside another library. */
     {"sceAppContentAddcontEnqueueDownload",ok_noop}, {"sceAppContentGetEntitlementKey",no_entitlement},
     /* HTTP settings are accepted; every request still fails with SCE_HTTP_ERROR_NETWORK. */
     {"sceHttpsGetCaList",https_ca_list}, {"sceHttpsSetSslCallback",ok_noop},

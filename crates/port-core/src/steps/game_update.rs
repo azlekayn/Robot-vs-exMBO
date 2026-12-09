@@ -72,9 +72,9 @@ pub fn check_pair(base: &Path, update: &Path) -> Result<(PathBuf, PathBuf)> {
             "Choose two separate folders for the game and its update",
         ));
     }
-    if !update.join("eboot.bin").is_file() {
+    if !crate::game_files::file_with(&update, Some(&base), "eboot.bin").is_file() {
         return Err(Error::message(
-            "The update folder needs eboot.bin and sce_sys/param.sfo",
+            "The update folder and the game folder have no eboot.bin",
         ));
     }
     Ok((base, update))
@@ -391,6 +391,14 @@ mod tests {
         let empty = tempfile::tempdir().unwrap();
         let error = check_pair(base.path(), empty.path()).unwrap_err();
         assert!(error.to_string().contains("not the same title"));
+    }
+
+    #[test]
+    fn check_pair_accepts_an_update_without_eboot_when_the_base_has_it() {
+        let base = game("CUSA18758");
+        let update = game("CUSA18758");
+        fs::remove_file(update.path().join("eboot.bin")).unwrap();
+        assert!(check_pair(base.path(), update.path()).is_ok());
     }
 
     #[test]

@@ -173,6 +173,9 @@ constexpr const MemberEntry* FindMemberById(const Snapshot& snapshot, std::uint1
 constexpr const MemberEntry* FindMemberByEndpoint(const Snapshot& snapshot,
                                                   std::uint32_t addr_nbo,
                                                   std::uint16_t port_nbo) {
+    // Strict by construction: a complete endpoint is required. This is the only matcher used to
+    // authenticate a received datagram's UDP source, so a zero port (an endpoint the matching
+    // server has not learned yet) must never authenticate anything.
     if (addr_nbo == 0 || port_nbo == 0) {
         return nullptr;
     }
@@ -182,6 +185,45 @@ constexpr const MemberEntry* FindMemberByEndpoint(const Snapshot& snapshot,
         }
     }
     return nullptr;
+}
+
+// Outbound game-traffic matcher for a member the game addresses by an endpoint the matching
+// server published. When that endpoint is known (port != 0) it must match exactly one member.
+// When the advertised port is 0 the game may still be sending to that member (session that
+// joined before its first STUN ping, or a peer whose mapping never reached the server); the
+// pair is then a *relay candidate*, so the member is identified by its address alone. An
+// address shared by two members is ambiguous and is refused: guessing could deliver one
+// member's game traffic to another, and there is no relay rule that authorises it.
+constexpr bool MatchRuleDestination(const Snapshot& snapshot, std::uint32_t addr_nbo,
+                                    std::uint16_t port_nbo, std::uint16_t* dst_member) {
+    if (dst_member == nullptr) {
+        return false;
+    }
+    *dst_member = 0;
+    if (port_nbo != 0) {
+        const MemberEntry* member = FindMemberByEndpoint(snapshot, addr_nbo, port_nbo);
+        if (member == nullptr) {
+            return false;
+        }
+        *dst_member = member->id;
+        return true;
+    }
+    if (addr_nbo == 0) {
+        return false; // no member identity at all: never guess a destination
+    }
+    std::uint16_t found = 0;
+    for (std::size_t i = 0; i < snapshot.member_count; ++i) {
+        const MemberEntry& member = snapshot.members[i];
+        if (member.addr_nbo != addr_nbo || member.id == 0 || member.id == snapshot.self_member) {
+            continue;
+        }
+        if (found != 0) {
+            return false; // two room members behind one address: not attributable
+        }
+        found = member.id;
+    }
+    *dst_member = found;
+    return found != 0;
 }
 
 constexpr std::uint16_t OutboundRelay(const Snapshot& snapshot, std::uint16_t dst_member) {
@@ -235,7 +277,7 @@ constexpr Route DecideRoute(const Snapshot& snapshot, const Header& header,
         return Route::kDrop; // the UDP source is not a current room member endpoint
     }
     const MemberEntry* src = FindMemberById(snapshot, header.src_member);
-    if (src == nullptr || src->addr_nbo == 0 || src->port_nbo == 0) {
+    if (src == nullptr) {
         return Route::kDrop;
     }
     const MemberEntry* relay = FindMemberById(snapshot, header.relay_member);
@@ -269,7 +311,16 @@ constexpr Route DecideRoute(const Snapshot& snapshot, const Header& header,
             return Route::kDrop;
         }
         const MemberEntry* dst = FindMemberById(snapshot, header.dst_member);
-        if (dst == nullptr || !dst->active || dst->addr_nbo == 0 || dst->port_nbo == 0) {
+        // The destination only has to be an active member of this room. Its *advertised* endpoint
+        // may be unknown (port 0): what matters here is the authenticated direct link, which is
+        // exactly what lets the relay carry the pair. The forward target below is the endpoint
+        // the relay learned on that link, never the advertised one.
+        if (dst == nullptr || !dst->active) {
+            return Route::kDrop;
+        }
+        if (dst->addr_nbo == 0 || dst->port_nbo == 0) {
+            // An active link always yields an endpoint in the snapshot the pass builds; without
+            // one there is nothing to send to. Never broadcast and never reflect.
             return Route::kDrop;
         }
         if (!rate_ok) {
@@ -329,6 +380,9 @@ struct AssignView {
     std::uint16_t assigner = 0;
     bool from_active = false;
     bool src_active = false;
+    // The destination member exists in this room's peer view. Its advertised endpoint does not
+    // have to be known: an outbound rule is keyed by member id, so a pair whose destination is
+    // published with port 0 can still be carried by the relay.
     bool dst_known = false;
     // The receiver has (or is still trying to get) a direct link to the destination.
     bool self_link_to_dst_active = false;

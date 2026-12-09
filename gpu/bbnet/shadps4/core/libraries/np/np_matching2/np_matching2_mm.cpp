@@ -57,6 +57,10 @@ struct MmClientState {
     std::mutex sig_mutex;
     std::condition_variable sig_cv;
     std::map<u64, std::pair<ShadNet::ErrorType, std::vector<u8>>> sig_replies;
+    // pkt_ids a caller is still waiting for. OnMatchingReply stores a reply only for an id in
+    // this set, so a reply that arrives after the caller timed out is dropped instead of
+    // accumulating in sig_replies for the rest of the session (review n5-1).
+    std::set<u64> sig_waiters;
 };
 
 MmClientState g_mm;
@@ -440,6 +444,9 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
         bool add_known = false;
         u32 known_addr = 0;
         u16 known_port = 0;
+        bool published_endpoint = false;
+        u32 published_addr = 0;
+        u16 published_port = 0;
         {
             // The handshake worker iterates room_cache.members and peers: publish the new member
             // under the context lock, keep a copy for the payload, and touch the transport after.
@@ -457,6 +464,7 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
             mc.join_date = n.member_join_date;
             mc.addr = IpStringToAddr(n.member_addr);
             mc.port = Libraries::Net::sceNetHtons(static_cast<u16>(n.member_port));
+            mc.endpoint_seen_ms = Matching2NowMs();
             SetNpId(mc.np_id, n.member_npid);
             mc.account_id = static_cast<Libraries::Np::OrbisNpAccountId>(n.member_account_id);
             mc.platform = static_cast<Libraries::Np::OrbisNpPlatformType>(n.member_platform);
@@ -476,13 +484,15 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
             room_it->second.members[member_id] = mc;
 
             // A member notification repeats for every join and re-join. An endpoint learned from
-            // that member's own Offer/Accept (a symmetric-NAT source port) must survive the
-            // server's older copy; only an unlearned peer takes the server's endpoint. Writing a
-            // server endpoint with port 0 is never useful.
+            // that member's own Offer/Accept in *this* room (a symmetric-NAT source port) must
+            // survive the server's older copy; only an unlearned peer takes the server's
+            // endpoint. A cached endpoint stamped with another room belongs to a peer session
+            // that is over and is dropped. Writing a server endpoint with port 0 is never useful.
             PeerInfo& peer = ctx->peers[member_id];
-            if (!peer.endpoint_learned && mc.addr != 0 && mc.port != 0) {
-                peer.addr = mc.addr;
-                peer.port = mc.port;
+            published_endpoint = AdoptServerPeerEndpoint(peer, room_id, mc.addr, mc.port);
+            if (published_endpoint) {
+                published_addr = mc.addr;
+                published_port = mc.port;
             }
             peer.member_id = member_id;
             SetNpOnlineId(peer.online_id, n.member_npid);
@@ -512,6 +522,15 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
             const std::string fields =
                 "\"room\":\"" + room_alias + "\",\"member\":\"" + member_alias + "\"";
             sanctuary_net_diag_event("matching", "room_member_join", fields.c_str());
+            if (published_endpoint) {
+                const std::string endpoint_fields =
+                    "\"member\":\"" + member_alias +
+                    "\",\"source\":\"join\",\"known\":true,\"port\":" +
+                    std::to_string(Libraries::Net::sceNetNtohs(published_port));
+                sanctuary_net_diag_peer_event("signaling", "endpoint_published",
+                                              published_addr, published_port,
+                                              endpoint_fields.c_str());
+            }
         }
 
         BuildMemberUpdate(p, have_group ? &group : nullptr, mc, cause, ctx->a_variant);
@@ -545,9 +564,13 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
             }
             room_it->second.members.erase(mem_it);
             ctx->peers.erase(member_id);
-            // Drop relay rules/grants that named the departed member.
+            // Drop relay rules/grants that named the departed member. A rule is keyed by its
+            // destination, so a departing *relay* is removed by the relay field; leaving it
+            // would keep pointing traffic at a member that is no longer in the room.
             for (auto it = ctx->relay_rules.begin(); it != ctx->relay_rules.end();) {
-                it = it->first == member_id ? ctx->relay_rules.erase(it) : std::next(it);
+                it = (it->first == member_id || it->second.relay_member == member_id)
+                         ? ctx->relay_rules.erase(it)
+                         : std::next(it);
             }
             for (auto it = ctx->relay_grants.begin(); it != ctx->relay_grants.end();) {
                 it = (it->second.src_member == member_id || it->second.dst_member == member_id ||
@@ -586,6 +609,121 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
         u.eventCause = cause;
         u.errorCode = n.error_code;
         p.room_event_data = p.room_update.get();
+        break;
+    }
+    case ORBIS_NP_MATCHING2_ROOM_EVENT_UPDATED_ROOM_MEMBER_DATA_INTERNAL: {
+        // The matching server pushes the member's live UDP binding when it appears or changes
+        // (first STUN ping after a join, or a NAT rebinding). Without this a member that joined
+        // with port 0 stayed unreachable for everyone until it rejoined, and a peer kept dialling
+        // an endpoint that no longer existed.
+        MemberCache mc{};
+        OrbisNpMatching2RoomGroup group{};
+        bool have_group = false;
+        bool endpoint_changed = false;
+        bool restart_handshake = false;
+        u32 restart_ctx_id = 0;
+        u32 old_addr = 0;
+        u16 old_port = 0;
+        u32 published_addr = 0;
+        u16 published_port = 0;
+        u32 new_addr = 0;
+        u16 new_port = 0;
+        {
+            std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
+            auto room_it = ctx->room_cache.find(room_id);
+            if (room_it == ctx->room_cache.end()) {
+                return;
+            }
+            auto mem_it = room_it->second.members.find(member_id);
+            if (mem_it == room_it->second.members.end()) {
+                return;
+            }
+            mc = mem_it->second;
+            // The endpoint the room published before this update (what a game that saw the member
+            // data may still be dialling). `mc` is overwritten below, so capture it here.
+            published_addr = mc.addr;
+            published_port = mc.port;
+            const u32 addr = IpStringToAddr(n.member_addr);
+            const u16 port = Libraries::Net::sceNetHtons(static_cast<u16>(n.member_port));
+            if (P2PHandshakePolicy::UsableEndpoint(addr, port)) {
+                new_addr = addr;
+                new_port = port;
+                mc.addr = addr;
+                mc.port = port;
+                mc.endpoint_seen_ms = Matching2NowMs();
+                mem_it->second.addr = addr;
+                mem_it->second.port = port;
+                mem_it->second.endpoint_seen_ms = Matching2NowMs();
+                if (member_id != ctx->my_member_id) {
+                    PeerInfo& peer = ctx->peers[member_id];
+                    // An active direct link has proved its endpoint with traffic; a server copy
+                    // does not replace it. For every other peer the pushed binding is the current
+                    // one, and any previously learned endpoint is abandoned.
+                    if (peer.status != kMatching2ConnActive) {
+                        old_addr = peer.addr;
+                        old_port = peer.port;
+                        // A pushed binding supersedes any learned endpoint for a peer that is not
+                        // active: it is the authoritative current mapping.
+                        peer.endpoint_learned = false;
+                        endpoint_changed = AdoptServerPeerEndpoint(peer, room_id, addr, port);
+                        peer.standard_port_tried = false;
+                        if (endpoint_changed) {
+                            const std::int64_t now_ms = Matching2NowMs();
+                            if (P2PHandshakePolicy::ShouldQueueHandshakeRestart(
+                                    now_ms, peer.last_restart_ms)) {
+                                peer.last_restart_ms = now_ms;
+                                restart_handshake = true;
+                                restart_ctx_id = ctx->ctx_id;
+                            }
+                        }
+                    }
+                }
+            }
+            if (mc.group_id != 0) {
+                const auto grp_it = room_it->second.groups.find(mc.group_id);
+                if (grp_it != room_it->second.groups.end()) {
+                    group = grp_it->second;
+                    have_group = true;
+                }
+            }
+        }
+        if (endpoint_changed) {
+            if (sanctuary_net_diag_enabled()) {
+                const std::string member_alias = sanctuary_net_diag_alias("member", member_id);
+                const std::string fields =
+                    "\"member\":\"" + member_alias +
+                    "\",\"source\":\"server_update\",\"old_known\":" +
+                    (P2PHandshakePolicy::UsableEndpoint(old_addr, old_port) ? "true" : "false") +
+                    ",\"old_port\":" +
+                    std::to_string(
+                        P2PHandshakePolicy::UsableEndpoint(old_addr, old_port)
+                            ? Libraries::Net::sceNetNtohs(old_port)
+                            : 0) +
+                    ",\"port\":" + std::to_string(Libraries::Net::sceNetNtohs(new_port));
+                sanctuary_net_diag_peer_event("signaling", "endpoint_updated", new_addr,
+                                              new_port, fields.c_str());
+            }
+            // A game that already cached an old endpoint keeps sending to it. Redirect both
+            // keys it may hold -- the observed (learned) endpoint and the previously advertised
+            // room endpoint -- to the live one, exactly like a symmetric-NAT learned endpoint.
+            // The rewrite table bounds the entries and the transport still requires the same
+            // source IP.
+            P2PHandshakePolicy::PeerRedirectKey redirect_keys[2];
+            const int redirect_count = P2PHandshakePolicy::PeerRedirectKeys(
+                old_addr, old_port, published_addr, published_port, new_addr, new_port,
+                redirect_keys);
+            for (int i = 0; i < redirect_count; ++i) {
+                Net::P2PLearnPeerEndpoint(redirect_keys[i].addr, redirect_keys[i].port, new_addr,
+                                          new_port);
+            }
+            Net::P2PAddKnownPeerEndpoint(new_addr, new_port);
+            if (restart_handshake) {
+                // Never block the ShadNet notification thread on RequestSignalingInfos: the
+                // handshake worker drains this queue and may take up to the 5 s server timeout.
+                QueueMatching2PeerHandshakeRestart(restart_ctx_id, room_id, member_id);
+            }
+        }
+        BuildMemberUpdate(p, have_group ? &group : nullptr, mc, cause, ctx->a_variant);
         break;
     }
     case ORBIS_NP_MATCHING2_ROOM_EVENT_UPDATED_ROOM_DATA_INTERNAL: {
@@ -809,6 +947,12 @@ void OnMatchingReply(ShadNet::CommandType cmd, u64 pkt_id, ShadNet::ErrorType er
                      const std::vector<u8>& body) {
     if (cmd == ShadNet::CommandType::RequestSignalingInfos) {
         std::lock_guard lock(g_mm.sig_mutex);
+        if (g_mm.sig_waiters.erase(pkt_id) == 0) {
+            // The caller already gave up (timed out). Keeping the reply would leak one map entry
+            // per abandoned request for the rest of the session (review n5-1).
+            LOG_DEBUG(Lib_NpMatching2, "dropping late signaling reply pkt_id={}", pkt_id);
+            return;
+        }
         g_mm.sig_replies[pkt_id] = {error, body};
         g_mm.sig_cv.notify_all();
         return;
@@ -838,6 +982,13 @@ void OnMatchingReply(ShadNet::CommandType cmd, u64 pkt_id, ShadNet::ErrorType er
     DispatchRequestComplete(pr, error, body);
 }
 
+// Reads the live token each ping: the server delivers it as a notification after the login
+// reply, which can arrive after this session installed its transport hooks.
+u64 MmSessionToken() {
+    std::lock_guard lock(g_mm.mutex);
+    return g_mm.client ? g_mm.client->UdpToken() : 0;
+}
+
 void SetMmShadNetClient(std::shared_ptr<ShadNet::ShadNetClient> client,
                         std::string_view server_host, u16 tcp_port) {
     std::lock_guard lifecycle(g_mm.lifecycle_mutex);
@@ -859,10 +1010,16 @@ void SetMmShadNetClient(std::shared_ptr<ShadNet::ShadNetClient> client,
         server_udp_port = g_mm.server_udp_port;
     }
     LOG_INFO(Lib_NpMatching2, "ShadNet features: matching2_enabled={}", matching2_enabled);
+    if (matching2_enabled) {
+        // The token-bearing ping path is now wired. Future logins may advertise capability; the
+        // current login already did, or will fall back through DeclareUdpLegacy.
+        ShadNet::ShadNetClient::SetUdpTokenPathWired(true);
+    }
     Net::UPnPClient::Instance().SetP2PFeaturesEnabled(matching2_enabled);
 
     if (!client) {
         NpSignaling::Stubs::SetTransportHooks({});
+        Net::P2PSetRelayDeliveredHook(nullptr);
         NpSignaling::Stubs::SetPeerResolver(nullptr);
         NpSignaling::Stubs::SetMatching2Enabled(false);
         NpSignaling::Stubs::SetMmServerEndpoint(0, 0);
@@ -879,7 +1036,9 @@ void SetMmShadNetClient(std::shared_ptr<ShadNet::ShadNetClient> client,
         .configured_port = Net::GetP2PConfiguredPort,
         .advertised_addr = Net::GetP2PAdvertisedAddr,
         .ensure_transport = Net::EnsureP2PTransport,
+        .session_token = MmSessionToken,
     });
+    Net::P2PSetRelayDeliveredHook(matching2_enabled ? ConfirmMatching2EndpointTraffic : nullptr);
     NpSignaling::Stubs::SetPeerResolver(matching2_enabled ? RequestSignalingInfos : nullptr);
     NpSignaling::Stubs::SetMatching2Enabled(matching2_enabled);
     NpSignaling::Stubs::SetMmServerEndpoint(server_addr, server_udp_port);
@@ -918,6 +1077,7 @@ void ClearMmShadNetClient(const std::shared_ptr<ShadNet::ShadNetClient>& expecte
         old_client->onRoomMessage = nullptr;
     }
     NpSignaling::Stubs::SetTransportHooks({});
+    Net::P2PSetRelayDeliveredHook(nullptr);
     NpSignaling::Stubs::SetPeerResolver(nullptr);
     NpSignaling::Stubs::SetMatching2Enabled(false);
     NpSignaling::Stubs::SetMmServerEndpoint(0, 0);
@@ -930,6 +1090,7 @@ void ClearMmShadNetClient(const std::shared_ptr<ShadNet::ShadNetClient>& expecte
     {
         std::lock_guard lock(g_mm.sig_mutex);
         g_mm.sig_replies.clear();
+        g_mm.sig_waiters.clear();
     }
     g_mm.sig_cv.notify_all();
 }
@@ -1394,12 +1555,14 @@ u16 GetMmServerUdpPort() {
     return g_mm.server_udp_port;
 }
 
-bool RequestSignalingInfos(std::string_view target_online_id, u32* out_addr, u16* out_port) {
+SignalingInfoStatus RequestSignalingInfosDetailed(std::string_view target_online_id,
+                                                  u32* out_addr, u16* out_port,
+                                                  u32 timeout_ms) {
     if (!out_addr || !out_port) {
-        return false;
+        return SignalingInfoStatus::kFailed;
     }
     if (IsMatching2BackendDisabled()) {
-        return false;
+        return SignalingInfoStatus::kFailed;
     }
     std::shared_ptr<ShadNet::ShadNetClient> client;
     {
@@ -1407,48 +1570,76 @@ bool RequestSignalingInfos(std::string_view target_online_id, u32* out_addr, u16
         client = g_mm.client;
     }
     if (!client || !client->IsAuthenticated()) {
-        return false;
+        return SignalingInfoStatus::kFailed;
     }
 
     shadnet::RequestSignalingInfosRequest req;
     req.set_target_npid(std::string(target_online_id));
-    const u64 pkt_id =
-        client->SubmitRequest(ShadNet::CommandType::RequestSignalingInfos, MakeProtoPayload(req));
+    // Reserve the id and register the waiter before the packet is visible to the reply thread,
+    // so an immediate reply cannot be mistaken for a late one (review n5-1).
+    const u64 pkt_id = client->ReservePacketId();
+    {
+        std::lock_guard lock(g_mm.sig_mutex);
+        g_mm.sig_waiters.insert(pkt_id);
+    }
+    if (!client->SubmitRequestWithId(ShadNet::CommandType::RequestSignalingInfos, pkt_id,
+                                     MakeProtoPayload(req))) {
+        std::lock_guard lock(g_mm.sig_mutex);
+        g_mm.sig_waiters.erase(pkt_id);
+        return SignalingInfoStatus::kFailed;
+    }
 
     std::pair<ShadNet::ErrorType, std::vector<u8>> reply;
     {
         std::unique_lock lock(g_mm.sig_mutex);
-        if (!g_mm.sig_cv.wait_for(lock, std::chrono::seconds(5),
+        // The handshake worker also dispatches control datagrams and scans peers, so it must not
+        // sit on a 5 s request; callers that can afford it keep the default (review v4-4).
+        if (!g_mm.sig_cv.wait_for(lock,
+                                  std::chrono::milliseconds(timeout_ms == 0 ? 1 : timeout_ms),
                                   [&] { return g_mm.sig_replies.count(pkt_id) > 0; })) {
+            // Abandon the id: drop a reply that already arrived, and make OnMatchingReply drop
+            // any later one (review n5-1).
+            g_mm.sig_waiters.erase(pkt_id);
+            g_mm.sig_replies.erase(pkt_id);
             LOG_WARNING(Lib_NpMatching2, "timed out for '{}'", target_online_id);
-            return false;
+            return SignalingInfoStatus::kFailed;
         }
+        g_mm.sig_waiters.erase(pkt_id);
         reply = std::move(g_mm.sig_replies[pkt_id]);
         g_mm.sig_replies.erase(pkt_id);
     }
     if (reply.first != ShadNet::ErrorType::NoError) {
-        return false;
+        // The server deliberately answers NotFound when the member's live binding is absent or
+        // stale. That is authoritative: the caller must not fall back to an old member copy.
+        return reply.first == ShadNet::ErrorType::NotFound ? SignalingInfoStatus::kNotAddressable
+                                                           : SignalingInfoStatus::kFailed;
     }
 
     shadnet::RequestSignalingInfosReply rep;
     const std::string proto = ExtractProtoBytes(reply.second);
     if (proto.empty() || !rep.ParseFromString(proto)) {
-        return false;
+        return SignalingInfoStatus::kFailed;
     }
     const std::string addr_str = rep.target_ip();
     const u16 port_host = static_cast<u16>(rep.target_port());
     if (addr_str.empty() || port_host == 0) {
-        return false;
+        // A successful reply with no complete endpoint means "not addressable right now".
+        return SignalingInfoStatus::kNotAddressable;
     }
 
     u32 addr_nbo = 0;
     if (Libraries::Net::sceNetInetPton(Net::ORBIS_NET_AF_INET, addr_str.c_str(), &addr_nbo) <= 0) {
-        return false;
+        return SignalingInfoStatus::kFailed;
     }
     *out_addr = addr_nbo;
     *out_port = Libraries::Net::sceNetHtons(port_host);
     LOG_DEBUG(Lib_NpMatching2, "'{}' -> {}:{}", target_online_id, addr_str, port_host);
-    return true;
+    return SignalingInfoStatus::kOk;
+}
+
+bool RequestSignalingInfos(std::string_view target_online_id, u32* out_addr, u16* out_port) {
+    return RequestSignalingInfosDetailed(target_online_id, out_addr, out_port) ==
+           SignalingInfoStatus::kOk;
 }
 
 } // namespace Libraries::Np::NpMatching2

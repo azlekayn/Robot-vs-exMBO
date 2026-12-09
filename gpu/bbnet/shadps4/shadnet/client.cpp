@@ -37,6 +37,21 @@ static void PlatformInit() {}
 
 namespace ShadNet {
 
+namespace {
+// True when this build's client can both receive Notification 12 and carry the token in a
+// STUN ping. The code path is compiled in, so the default is true; the matching2 hook install
+// can keep it true, and a reduced build/test can clear it before login.
+std::atomic<bool> g_udp_token_path_wired{true};
+} // namespace
+
+void ShadNetClient::SetUdpTokenPathWired(bool wired) {
+    g_udp_token_path_wired.store(wired);
+}
+
+bool ShadNetClient::UdpTokenPathWired() {
+    return g_udp_token_path_wired.load();
+}
+
 // Build a u32-LE-prefixed proto blob payload for a request packet.
 template <typename T>
 static std::vector<u8> MakeProtoPayload(const T& msg) {
@@ -94,6 +109,9 @@ void ShadNetClient::Start(const std::string& host, u16 port, const std::string& 
     m_rejected.store(false);
     m_state.store(ShadNetState::Ok);
     m_server_protocol_version.store(0);
+    m_udp_token.store(0);
+    m_login_declared_udp_capable = false;
+    m_udp_legacy_sent = false;
     m_user_id = 0;
     m_avatar_url.clear();
     {
@@ -330,6 +348,12 @@ void ShadNetClient::ConnectThread() {
     req.set_title_name(std::string(Common::ElfInfo::Instance().Title()));
     // Appear-Offline preference. shadNet handles us as offline for everyone else while set.
     req.set_appear_offline(m_appear_offline);
+    // We understand Notification 12 and append the UDP binding token to every STUN ping, but
+    // only advertise that when the token path is actually wired. If the server then sends no
+    // Notification 12, HandleLoginReply asks it to use the legacy rules instead of never binding.
+    m_login_declared_udp_capable = UdpTokenPathWired();
+    m_udp_legacy_sent = false;
+    req.set_udp_token_capable(m_login_declared_udp_capable);
 
     const u64 id = m_pkt_counter.fetch_add(1);
     if (!SendAll(BuildPacket(CommandType::Login, id, MakeProtoPayload(req)))) {
@@ -901,6 +925,20 @@ void ShadNetClient::HandleLoginReply(const std::vector<u8>& payload) {
                 LOG_INFO(ShadNet, "Logged in npid='{}' userId={} friends={}", m_npid, m_user_id,
                          m_friends.size());
 
+                // A capable login that received no token must not be left unable to bind. The
+                // token notification is sent before this reply, so a zero here means it is not
+                // coming; ask the server to use the legacy rules for this session.
+                if (m_login_declared_udp_capable && m_udp_token.load() == 0 &&
+                    !m_udp_legacy_sent) {
+                    m_udp_legacy_sent = true;
+                    // Stop appending a token the server has just stopped accepting; the session
+                    // is legacy now.
+                    m_udp_token.store(0);
+                    SubmitRequest(CommandType::DeclareUdpLegacy, {});
+                    LOG_WARNING(ShadNet,
+                                "No UDP session token in the login reply; using legacy binding");
+                }
+
                 // First, before the server's version timeout runs out.
                 ReportClientVersion();
 
@@ -1211,6 +1249,20 @@ void ShadNetClient::HandleNotification(u16 cmd_raw, const std::vector<u8>& paylo
         std::printf("Online: the shadNet server %s does not accept this build: %s\n", m_host.c_str(),
                     pb.message().c_str());
         std::fflush(stdout);
+        break;
+    }
+    case NotificationType::StunToken: {
+        // The payload's blob is exactly the 8-byte little-endian u64 token. It is a fresh
+        // per-login secret (the server rotates it on every login/reconnect), sent in clear TCP
+        // and replayed in clear UDP. Explicit non-claim: it defends the UDP binding against an
+        // off-path same-public-IP attacker, not an on-path observer who can read and replay it.
+        if (blob.size() < 8) {
+            LOG_WARNING(ShadNet, "StunToken notification too short ({} bytes)", blob.size());
+            break;
+        }
+        const u64 token = GetLE64(reinterpret_cast<const u8*>(blob.data()));
+        m_udp_token.store(token);
+        LOG_DEBUG(ShadNet, "Received UDP session token");
         break;
     }
     default:

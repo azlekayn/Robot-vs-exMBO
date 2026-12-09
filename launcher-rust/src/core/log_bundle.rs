@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
+use crate::core::build_info::BuildInfo;
 use crate::core::paths::{legacy_root_name, legacy_user_dirs, Paths};
 use crate::core::platform;
 use crate::core::store::Store;
@@ -941,14 +942,23 @@ fn write_bundle(
     }
 
     // BUILD-INFO names the source commit, toolchain and approved packages; no player data.
+    // A package extracted over an older install leaves the old BUILD-INFO behind, so the
+    // identity lines are regenerated from the running build instead of copying a stale file.
     if entries < MAX_ENTRIES {
         let path = port_dir.join("BUILD-INFO.txt");
         match read_limit(&path, MAX_BUILD_BYTES) {
             Ok(Some(data)) => {
+                let packaged = String::from_utf8_lossy(&data);
+                let info = BuildInfo::live(Some(port_dir));
+                let refreshed = regenerated_build_info(&packaged, &info);
                 zip.start_file("BUILD-INFO.txt", options)
                     .map_err(|error| error.to_string())?;
-                zip.write_all(&data).map_err(|error| error.to_string())?;
-                notes.push(format!("BUILD-INFO.txt: {} bytes", data.len()));
+                zip.write_all(refreshed.as_bytes())
+                    .map_err(|error| error.to_string())?;
+                notes.push(format!(
+                    "BUILD-INFO.txt: regenerated ({} bytes)",
+                    refreshed.len()
+                ));
             }
             Ok(None) => notes.push("BUILD-INFO.txt: not present".to_string()),
             Err(error) => notes.push(format!("BUILD-INFO.txt: skipped ({error})")),
@@ -1185,6 +1195,40 @@ fn list_net_sessions(net_dir: &Path, notes: &mut Vec<String>) -> Vec<PathBuf> {
     sessions
 }
 
+/// Rewrite the identity lines of a packaged `BUILD-INFO.txt` from the running build.
+///
+/// Unzipping a new release over an old folder leaves the old file behind, so a copied file named
+/// the previous release and commit in every log bundle. The title's release label and the
+/// `Source commit:` line are authoritative from the running launcher; the remaining provenance
+/// (toolchain, package hashes) is kept from the packaged file.
+fn regenerated_build_info(packaged: &str, info: &BuildInfo) -> String {
+    let mut lines: Vec<String> = packaged.lines().map(str::to_string).collect();
+    if let Some(index) = lines.iter().position(|line| !line.trim().is_empty()) {
+        if lines[index].to_ascii_lowercase().contains("build information") {
+            let base = match lines[index].rfind(" (") {
+                Some(start) if lines[index].ends_with(')') => &lines[index][..start],
+                _ => lines[index].as_str(),
+            };
+            lines[index] = format!("{} ({})", base.trim_end(), info.release);
+        }
+    }
+    let commit = info
+        .commit
+        .as_deref()
+        .map(str::trim)
+        .filter(|commit| !commit.is_empty())
+        .unwrap_or("unknown");
+    if let Some(line) = lines
+        .iter_mut()
+        .find(|line| line.trim_start().starts_with("Source commit:"))
+    {
+        *line = format!("Source commit: {commit}");
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
 fn included_text(notes: &[String], game_running: bool) -> String {
     let mut text = String::from(
         "Robot vs exMBO log bundle\n\
@@ -1223,7 +1267,8 @@ fn included_text(notes: &[String], game_running: bool) -> String {
          string is found.\n\n\
          pre-migration/<root>/: sessions and logs found in each pre-rename data folder are\n\
          included once, under that folder's name.\n\n\
-         BUILD-INFO.txt: copied unchanged.\n\n\
+         BUILD-INFO.txt: regenerated from the running build. The release and source commit come\n\
+         from the launcher; toolchain and package lines come from the package's file.\n\n\
          LOBBY.txt: whether an invite/lobby code was applied and the first 4 hex characters\n\
          of a SHA-256 hash of the normalized code. The code itself is not included.\n\n\
          Inputs are opened without following links; only regular files are read, each with a\n\
@@ -3010,6 +3055,54 @@ mod tests {
                 "{text:?} -> {out:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_stale_packaged_build_info_is_regenerated_from_the_running_build() {
+        let stale = "Robot vs exMBO for Windows - build information (rc9)\n\
+                     ===================================================\n\n\
+                     Source commit: a2947c9544708993178aa67ebce9a6438430a457 (online-lan)\n\
+                     Build date: 2026-12-05\n\
+                     Toolchain: clang 23.1.6\n";
+        let info = BuildInfo {
+            release: "0.8.0-rc10".to_string(),
+            commit: Some("22dd50623d9582ccac7a11d137cd385aacb81ce2".to_string()),
+        };
+        let out = regenerated_build_info(stale, &info);
+        assert!(
+            out.starts_with("Robot vs exMBO for Windows - build information (0.8.0-rc10)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Source commit: 22dd50623d9582ccac7a11d137cd385aacb81ce2"),
+            "{out}"
+        );
+        assert!(out.contains("Toolchain: clang 23.1.6"), "{out}");
+        assert!(!out.contains("rc9") && !out.contains("a2947c9"), "{out}");
+    }
+
+    #[test]
+    fn a_bundle_reports_the_running_release_not_a_stale_packaged_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let port = dir.path().join("port");
+        let user = dir.path().join("user");
+        let out = dir.path().join("out");
+        fs::create_dir_all(&port).unwrap();
+        fs::create_dir_all(&user).unwrap();
+        fs::write(port.join("version.txt"), "v0.8.0-rc10\n").unwrap();
+        fs::write(
+            port.join("BUILD-INFO.txt"),
+            "Robot vs exMBO for Windows - build information (rc9)\n\
+             ===================================================\n\n\
+             Source commit: a2947c9544708993178aa67ebce9a6438430a457\n",
+        )
+        .unwrap();
+
+        let path = collect_to(&port, &user, &out).unwrap();
+        let text = zip_text(&path, "BUILD-INFO.txt");
+        assert!(text.contains("(0.8.0-rc10)"), "{text}");
+        assert!(!text.contains("rc9") && !text.contains("a2947c9"), "{text}");
+        assert!(text.contains("Source commit:"), "{text}");
     }
 
     #[test]

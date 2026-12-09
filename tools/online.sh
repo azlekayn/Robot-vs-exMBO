@@ -92,8 +92,9 @@ if [[ $mode != join && ( $server_host == 127.0.0.1 || $server_host == localhost 
     # the status endpoint stays loopback-only (EXMBO_GVNET_STATUS_PORT, default 31336).
     gvnet_args=()
     if [[ ${bind:-127.0.0.1} == 0.0.0.0 ]]; then
-        gvnet_args+=(--announce --name "${EXMBO_GVNET_NAME:-$(hostname 2>/dev/null || echo 'MBO host')}")
-        echo "Online: announcing on the LAN (name: ${EXMBO_GVNET_NAME:-$(hostname 2>/dev/null || echo 'MBO host')})"
+        # The announced name is an explicit setting or the neutral default, never the host name.
+        gvnet_args+=(--announce --name "$(gvnet_default_name)")
+        echo "Online: announcing on the LAN (name: $(gvnet_default_name))"
     fi
     gvnet_start "${bind:-127.0.0.1}" "$server_port" "$log" "${gvnet_args[@]}" || true
     # The server owns the host mappings. Keep the game module from adding a second UDP 3658

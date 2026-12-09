@@ -15,6 +15,7 @@ use sha1::{Digest as Sha1Digest, Sha1};
 use sha2::Sha256;
 
 use crate::error::{Error, Result};
+use crate::game_files;
 use crate::io as files;
 use crate::py;
 use crate::self_format::{span, u16_at, u32_at, u64_at, ParsedSelf, ProgramHeader};
@@ -276,49 +277,9 @@ fn format_thousands(value: u64) -> String {
     out
 }
 
-fn add_resource(
-    directory: &Path,
-    root: &Path,
-    counts: &mut IndexMap<String, u64>,
-    total: &mut u64,
-) -> Result<()> {
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    };
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        // `Path.is_file()`/`is_dir()` are False for a broken link: skip it instead of failing
-        // the whole dump (a mod or a dump can carry a dead symlink).
-        let metadata = match fs::metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(_) => continue,
-        };
-        if metadata.is_dir() {
-            add_resource(&path, root, counts, total)?;
-        } else if metadata.is_file() {
-            let relative = path
-                .strip_prefix(root)
-                .map_err(|_| Error::message("resource outside dvdroot_ps4"))?;
-            let first = relative
-                .components()
-                .next()
-                .map(|component| component.as_os_str().to_string_lossy().into_owned())
-                .unwrap_or_default();
-            *counts.entry(first).or_insert(0) += 1;
-            *total = total
-                .checked_add(metadata.len())
-                .ok_or_else(|| Error::message("resource size overflow"))?;
-        }
-    }
-    Ok(())
-}
-
 /// `prepare.prepare(game, out)`.
 pub fn prepare(game: &Path, out: &Path) -> Result<()> {
-    let source = crate::self_format::read_self(&game.join("eboot.bin"))?;
+    let source = crate::self_format::read_self(&game_files::file(game, "eboot.bin"))?;
     let parsed = crate::self_format::parse_self(&source)?;
     let elf = &parsed.elf;
     let header = &parsed.header;
@@ -615,7 +576,7 @@ pub fn prepare(game: &Path, out: &Path) -> Result<()> {
     for name in candidates {
         known.insert(nid(name), name.to_string());
     }
-    let libc_evidence = inspect_libc(&game.join("sce_module").join("libc.prx"))?;
+    let libc_evidence = inspect_libc(&game_files::file(game, "sce_module/libc.prx"))?;
     fs::create_dir_all(out)?;
     let init_ret = libc_evidence
         .get("init_env_is_ret")
@@ -667,9 +628,24 @@ pub fn prepare(game: &Path, out: &Path) -> Result<()> {
     fs::write(out.join("entry.bin"), &image[..image.len().min(1024)])?;
     let mut resources: IndexMap<String, u64> = IndexMap::new();
     let mut resource_bytes = 0u64;
-    let dvdroot = game.join("dvdroot_ps4");
-    add_resource(&dvdroot, &dvdroot, &mut resources, &mut resource_bytes)?;
-    let sfo_values = match sfo::load(&game.join("sce_sys").join("param.sfo")) {
+    for (relative, path) in game_files::walk(game, "dvdroot_ps4") {
+        let Ok(metadata) = fs::metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let first = relative
+            .components()
+            .next()
+            .map(|component| component.as_os_str().to_string_lossy().into_owned())
+            .unwrap_or_default();
+        *resources.entry(first).or_insert(0) += 1;
+        resource_bytes = resource_bytes
+            .checked_add(metadata.len())
+            .ok_or_else(|| Error::message("resource size overflow"))?;
+    }
+    let sfo_values = match sfo::load(&game_files::file(game, "sce_sys/param.sfo")) {
         Ok(Ok(values)) => values,
         Ok(Err(error)) => return Err(Error::message(error.python_message())),
         Err(error) => return Err(error.into()),
@@ -693,9 +669,10 @@ pub fn prepare(game: &Path, out: &Path) -> Result<()> {
             hints.insert(name.clone(), Value::String(known_name.clone()));
         }
     }
-    let mut modules: Vec<String> = fs::read_dir(game.join("sce_module"))?
-        .flatten()
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+    let mut modules: Vec<String> = game_files::read_dir(game, "sce_module")
+        .iter()
+        .filter_map(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
         .collect();
     modules.sort();
     let mut resource_map = Map::new();

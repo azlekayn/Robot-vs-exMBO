@@ -22,6 +22,7 @@
 #else
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/uio.h>
 #include <unistd.h>
 #endif
 /* sceKernelGetDirectMemorySize on retail PS4: 5056 MiB. EXMBO_DMEM_MB raises it (the resolution
@@ -1087,12 +1088,58 @@ void runtime_memory_gpu_protect(uintptr_t address, uint64_t size, int read, int 
 }
 /* Host view of a guest range, for the GPU backend: the range must be mapped. */
 int runtime_memory_is_mapped(uintptr_t address, uint64_t size) {
+    /* A wrapped [address,address+size) is not a range: covered() would see an empty interval
+     * and answer "mapped" (the diagnostic calls this on caller-supplied pointers). */
+    if (size > (uint64_t)UINTPTR_MAX - (uint64_t)address) return 0;
     const CachedRegion *c=(runtime_disabled_optimizations & 1) ? NULL : cached_region(address);
     if (c && c->kind!=KIND_RESERVED && size<=c->end-address) return 1;
     read_lock();
     int result=covered(address,address+size,0);
     read_unlock();
     return result;
+}
+/* Copy guest memory without faulting, including memory the VMA tracker does not know: guest
+ * thread stacks (runtime_low_map), the main stack and the loaded module images. The probe reads
+ * labels, cache pointers and map nodes from those, so it must not dereference them directly.
+ * process_vm_readv on ourselves is the primary path; the pipe-write trick covers kernels or
+ * sandboxes where that call is unavailable; the tracker+memcpy path is a last resort. Returns
+ * 0 when all `size` bytes were copied, -1 otherwise. */
+int64_t runtime_host_read_some(uintptr_t address, void *dst, uint64_t size) {
+    if (!dst || !size) return -1;
+    if (size > (uint64_t)UINTPTR_MAX - (uint64_t)address) return -1;
+#ifdef _WIN32
+    SIZE_T got = 0;
+    if (ReadProcessMemory(GetCurrentProcess(), (LPCVOID)address, dst, (SIZE_T)size, &got))
+        return got ? (int64_t)got : -1;
+    if (GetLastError() == ERROR_PARTIAL_COPY && got) return (int64_t)got;
+    return -1;
+#else
+    struct iovec local = { dst, (size_t)size };
+    struct iovec remote = { (void *)address, (size_t)size };
+    const ssize_t got = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
+    if (got >= 0) return (int64_t)got;
+    if (errno != ENOSYS && errno != EPERM && errno != EACCES) return -1; /* EFAULT etc. */
+    if (size <= 4096) {
+        int fds[2];
+        if (pipe(fds) == 0) {
+            const ssize_t wrote = write(fds[1], (const void *)address, (size_t)size);
+            int64_t result = -1;
+            if (wrote == (ssize_t)size && read(fds[0], dst, (size_t)size) == (ssize_t)size)
+                result = (int64_t)size;
+            close(fds[0]);
+            close(fds[1]);
+            return result;
+        }
+    }
+    if (!runtime_memory_is_mapped(address, size)) return -1;
+    memcpy(dst, (const void *)address, (size_t)size);
+    return (int64_t)size;
+#endif
+}
+
+int runtime_host_read(uintptr_t address, void *dst, uint64_t size) {
+    const int64_t got = runtime_host_read_some(address, dst, size);
+    return got >= 0 && (uint64_t)got == size ? 0 : -1;
 }
 void runtime_memory_report(void) {
     read_lock();

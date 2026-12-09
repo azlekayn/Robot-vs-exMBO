@@ -272,6 +272,22 @@ private:
     }
 
     bool HandleLogin(int fd, const Request& req) {
+        // Capture the capability declaration the client put in the login request. The payload is
+        // a u32 LE blob length followed by LoginRequest.
+        login_seen.store(true);
+        last_login_token_capable.store(false);
+        if (req.payload.size() >= 4) {
+            const u32 len = static_cast<u32>(req.payload[0]) |
+                            (static_cast<u32>(req.payload[1]) << 8) |
+                            (static_cast<u32>(req.payload[2]) << 16) |
+                            (static_cast<u32>(req.payload[3]) << 24);
+            if (len <= req.payload.size() - 4) {
+                shadnet::LoginRequest lr;
+                if (lr.ParseFromArray(req.payload.data() + 4, static_cast<int>(len))) {
+                    last_login_token_capable.store(lr.udp_token_capable());
+                }
+            }
+        }
         if (login_override_)
             return SendPacket(fd, 1, req.cmd, req.id, login_payload_override_);
         if (login_error_ != ErrorType::NoError) {
@@ -290,6 +306,8 @@ public:
     ErrorType login_error_ = ErrorType::NoError;
     bool login_override_ = false;
     std::vector<u8> login_payload_override_;
+    std::atomic<bool> login_seen{false};
+    std::atomic<bool> last_login_token_capable{false};
 
 private:
     Handler handler_;
@@ -495,6 +513,23 @@ int main() {
         assert(c.WaitForServerFeatures(1000));
         assert(!c.IsMatching2Enabled());
         c.Stop();
+    }
+
+    // v3-3: the login declares UDP token capability only when the token path is wired.
+    {
+        ShadNetClient::SetUdpTokenPathWired(false);
+        FakePeer peer([](FakePeer&, int) {});
+        ShadNetClient c;
+        c.Start("127.0.0.1", peer.Start(), "Player1", "local");
+        assert(c.WaitForAuthenticated() == ShadNetState::Ok);
+        for (int i = 0; i < 200 && !peer.login_seen.load(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        assert(peer.login_seen.load());
+        assert(!peer.last_login_token_capable.load());
+        c.Stop();
+        ShadNetClient::SetUdpTokenPathWired(true);
+        assert(ShadNetClient::UdpTokenPathWired());
     }
 
     std::puts("shadnet lifecycle fake-peer: ok");

@@ -1383,7 +1383,18 @@ void SendStunPing(s32 ctx_id) {
     LOG_DEBUG(Lib_NpSignaling, "ctxId={} online_id='{}' server={:#x}:{} local_ip={:#x}", ctx_id,
               OnlineIdToString(online_id), server_addr, sceNetNtohs(server_udp), ping.local_ip);
 
-    Stubs::SignalingSendTo(&ping, sizeof(ping), server_addr, server_udp);
+    // The binding token from the authenticated TCP session follows the legacy 21-byte head. It is
+    // what makes the binding belong to this session, so a same-public-IP attacker cannot move it.
+    u8 buf[sizeof(StunPing) + sizeof(u64)];
+    std::memcpy(buf, &ping, sizeof(ping));
+    size_t len = sizeof(ping);
+    const u64 token = Stubs::SessionToken();
+    if (token != 0) {
+        for (int i = 0; i < 8; ++i)
+            buf[len + i] = static_cast<u8>(token >> (8 * i));
+        len += 8;
+    }
+    Stubs::SignalingSendTo(buf, static_cast<u32>(len), server_addr, server_udp);
 }
 
 s32 GetActiveConnectionIdForPeer(std::string_view online_id) {

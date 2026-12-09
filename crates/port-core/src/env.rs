@@ -16,6 +16,7 @@ use std::ffi::OsString;
 pub const CONFIG: &str = "EXMBO_CONFIG";
 pub const GAME_DIR: &str = "EXMBO_GAME_DIR";
 pub const PATCH_DIR: &str = "EXMBO_PATCH_DIR";
+pub const APP0_LOWER: &str = "EXMBO_APP0_LOWER";
 pub const DATA_DIR: &str = "EXMBO_DATA_DIR";
 pub const USER_DIR: &str = "EXMBO_USER_DIR";
 pub const MODS_DIR: &str = "EXMBO_MODS_DIR";

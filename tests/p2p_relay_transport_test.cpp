@@ -110,6 +110,70 @@ int main() {
               "direct path stays selected after the switch-over");
     }
 
+    // ---- a destination published with port 0 is relayed ------------------------------
+    {
+        // A's view: B is a room member whose advertised endpoint is (addr, 0). The rule and the
+        // grant exist because the destination selected C; the game still addresses B at port 0.
+        const MemberEntry zero_dst[] = {
+            Member(kA, kAddrA, kPortA, false),
+            Member(kC, kAddrC, kPortC, true),
+            Member(kB, kAddrB, 0, false),
+        };
+        Core core;
+        Check(core.Configure(kA, 9, core.Epoch(), zero_dst, 3, kRuleAB, 1, nullptr, 0),
+              "port-0 destination snapshot configures");
+        P2PRelayTransport::SendPlan plan{};
+        Check(core.PrepareSend(kAddrB, 0, 5000, &plan) && plan.ok && plan.dst_member == kB &&
+                  plan.relay_member == kC && plan.addr_nbo == kAddrC &&
+                  plan.port_nbo == kPortC,
+              "a port-0 destination is sent through the relay");
+
+        // The same member once the server publishes its port: the rule still matches by endpoint.
+        const MemberEntry known_dst[] = {
+            Member(kA, kAddrA, kPortA, false),
+            Member(kC, kAddrC, kPortC, true),
+            Member(kB, kAddrB, kPortB, false),
+        };
+        Check(core.Configure(kA, 9, core.Epoch(), known_dst, 3, kRuleAB, 1, nullptr, 0),
+              "known-endpoint snapshot configures");
+        P2PRelayTransport::SendPlan known{};
+        Check(core.PrepareSend(kAddrB, kPortB, 5001, &known) && known.dst_member == kB &&
+                  known.relay_member == kC,
+              "the rule also matches the member once its endpoint is known");
+
+        // Two members behind one address and no port: not attributable, so never relayed.
+        const MemberEntry ambiguous[] = {
+            Member(kA, kAddrA, kPortA, false),
+            Member(kC, kAddrC, kPortC, true),
+            Member(kB, kAddrB, 0, false),
+            Member(7, kAddrB, 0, false),
+        };
+        Core ambiguous_core;
+        Check(ambiguous_core.Configure(kA, 9, ambiguous_core.Epoch(), ambiguous, 4, kRuleAB, 1,
+                                       nullptr, 0),
+              "ambiguous-address snapshot configures");
+        P2PRelayTransport::SendPlan no_plan{};
+        Check(!ambiguous_core.PrepareSend(kAddrB, 0, 5002, &no_plan),
+              "an address shared by two members is refused, not guessed");
+
+        // Relay leg: the destination is active but its endpoint is unknown in this snapshot.
+        // There is nothing to send to; the frame is dropped rather than broadcast.
+        const MemberEntry relay_zero_dst[] = {
+            Member(kA, kAddrA, kPortA, true),
+            Member(kC, kAddrC, kPortC, true),
+            Member(kB, kAddrB, 0, true),
+        };
+        Core relay_core;
+        Check(relay_core.Configure(kC, 9, relay_core.Epoch(), relay_zero_dst, 3, nullptr, 0,
+                                   kGrantAB, 1),
+              "relay port-0 destination snapshot configures");
+        const auto wire = Wire(Frame(kA, kB, kC));
+        const auto unroutable = relay_core.Handle(Frame(kA, kB, kC), kGameVPort, wire.data(),
+                                                  wire.size(), kAddrA, kPortA, 7000);
+        Check(unroutable.kind == Result::Kind::kDrop,
+              "an active destination without any endpoint is not a forward target");
+    }
+
     // ---- epoch: stale snapshots are refused -------------------------------------------
     {
         Core epoch_core;

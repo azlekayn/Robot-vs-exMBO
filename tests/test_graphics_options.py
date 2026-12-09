@@ -234,6 +234,41 @@ class GraphicsOptionsTest(unittest.TestCase):
             },
         )
 
+    def test_startup_environment_is_read_from_the_ini(self):
+        # Unset: V-Sync off (the launcher's default), MSAA left to the driver.
+        self.assertEqual(g.startup_environment({}), {'EXMBO_VSYNC': '0'})
+        ini = {'vertical_sync': '1', 'vsync': '0', 'no_msaa': '0'}
+        self.assertEqual(
+            g.startup_environment(ini),
+            {'EXMBO_VSYNC': '1', 'EXMBO_NO_MSAA': '0'},
+        )
+        # An explicit value in the caller's environment is an A/B test: it wins and is not ours.
+        self.assertEqual(
+            g.startup_environment(ini, {'EXMBO_NO_MSAA'}),
+            {'EXMBO_VSYNC': '1'},
+        )
+        # Empty or unknown is "Automatic": never exported (the driver decides).
+        self.assertEqual(g.startup_environment({'no_msaa': ''}), {'EXMBO_VSYNC': '0'})
+        self.assertEqual(g.startup_environment({'no_msaa': 'bogus'}), {'EXMBO_VSYNC': '0'})
+        # The in-game menu's key alone is not the launcher's key: the menu now writes both.
+        self.assertEqual(g.startup_environment({'vsync': '1'}), {'EXMBO_VSYNC': '0'})
+
+    def test_a_restart_derives_the_startup_names_again(self):
+        # Launch A derives MSAA off / V-Sync on and passes them to the game as EXMBO_DERIVED.
+        first = g.startup_environment({'no_msaa': '1', 'vertical_sync': '1'})
+        environ = dict(first, EXMBO_DERIVED=','.join(first))
+        # "Apply and restart" inherits that environment; the ini now says MSAA on / V-Sync off.
+        g.drop_derived(environ)
+        second = g.startup_environment({'no_msaa': '0', 'vertical_sync': '0'}, environ)
+        self.assertEqual(second, {'EXMBO_VSYNC': '0', 'EXMBO_NO_MSAA': '0'})
+        self.assertNotIn('EXMBO_NO_MSAA', environ)  # dropped, not inherited by the new launch
+
+    def test_an_explicit_environment_value_survives_a_restart(self):
+        # A value the caller set itself is not in EXMBO_DERIVED, so it is not dropped.
+        environ = {'EXMBO_STALE_READBACK': '0', 'EXMBO_DERIVED': 'EXMBO_VSYNC'}
+        g.drop_derived(environ)
+        self.assertEqual(environ, {'EXMBO_STALE_READBACK': '0'})
+
 
 class WindowSizeTest(unittest.TestCase):
     def test_the_game_knows_the_launcher_sizes(self):

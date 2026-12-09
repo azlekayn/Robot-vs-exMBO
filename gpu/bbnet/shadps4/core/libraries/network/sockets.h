@@ -280,6 +280,11 @@ void P2PAddKnownPeerEndpoint(u32 addr_nbo, u16 port_nbo);
 // same-IP attacker can still race that first packet. Network byte order.
 void P2PLearnPeerEndpoint(u32 signaled_addr_nbo, u16 signaled_port_nbo, u32 observed_addr_nbo,
                           u16 observed_port_nbo);
+// Look up the observed UDP source endpoint learned for a member's advertised endpoint. Used when
+// the matching server never published a port for that member and the game asks for a peer
+// endpoint: only a complete (addr, port) is returned. Network byte order.
+bool P2PObservedPeerEndpoint(u32 signaled_addr_nbo, u16 signaled_port_nbo, u32* out_addr_nbo,
+                             u16* out_port_nbo);
 // Forget one member's redirect (member left) or every redirect (room leave, transport stop).
 void P2PClearPeerEndpoint(u32 signaled_addr_nbo, u16 signaled_port_nbo);
 void P2PClearPeerEndpoints();
@@ -294,6 +299,10 @@ int P2PMatching2RecvFrom(void* buf, u32 len, u32* from_addr, u16* from_port);
 // Optional diagnostics: the matching2 handshake's ping_us for this UDP endpoint. Ignored
 // unless EXMBO_NET_DIAGNOSTICS=1. Never sent to the game.
 void P2PSetPeerRtt(u32 addr, u16 port, s32 rtt_us);
+// Optional: called when a relayed game datagram is delivered locally, with the origin member's
+// transport endpoint (network byte order). Matching2 uses it as live evidence that the member's
+// endpoint is current; pass nullptr to clear (transport stop, matching2 disabled).
+void P2PSetRelayDeliveredHook(void (*hook)(u32 src_addr_nbo, u16 src_port_nbo));
 
 // ---- one-hop peer relay --------------------------------------------------------------
 // The matching2 signaling layer owns membership, links and grants; it pushes a snapshot here
@@ -308,7 +317,9 @@ using P2PRelayGrant = P2PRelayPolicy::GrantEntry;
 // `epoch` is captured under the matching2 context lock. A snapshot that is not exactly the
 // current transport epoch (a pass that raced a leave/re-join, a teardown or a new context) is
 // refused by the transport.
-void P2PRelayConfigure(u16 self_member, u64 room_id, u64 epoch,
+// Returns false when the snapshot was refused (stale epoch after a clear/reset/restart, or a
+// table larger than the transport bounds). The caller reports the refusal; nothing is installed.
+bool P2PRelayConfigure(u16 self_member, u64 room_id, u64 epoch,
                        const P2PRelayMember* members, u32 member_count,
                        const P2PRelayRule* rules, u32 rule_count,
                        const P2PRelayGrant* grants, u32 grant_count);

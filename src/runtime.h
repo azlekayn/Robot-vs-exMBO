@@ -2,6 +2,7 @@
 #define EXMBO_RUNTIME_H
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 #ifdef _WIN32
 #include "compat_win.h"
 /* No signals on Windows: the exception handler resumes the thread in sanctuary_longjmp
@@ -32,6 +33,14 @@ void runtime_mutex_report(void);
 uintptr_t runtime_memory_resolve(const char *name);
 void runtime_memory_report(void);
 int runtime_memory_is_mapped(uintptr_t address, uint64_t size);
+/* Whether the host's configured add-on scan lists this 16-character entitlement label as
+ * installed (the caller passes a validated label). Thread-safe. */
+int runtime_content_addon_installed(const char *label);
+/* Fault-free copy of guest memory: 0 when all bytes were copied, -1 otherwise. Works for
+ * stacks and module images that the guest VMA tracker does not know. */
+int runtime_host_read(uintptr_t address, void *dst, uint64_t size);
+/* As runtime_host_read, but returns the byte count copied (0..size) or -1. */
+int64_t runtime_host_read_some(uintptr_t address, void *dst, uint64_t size);
 const char *runtime_import_name(const char *name);
 uintptr_t runtime_rwlock_resolve(const char *name);
 void runtime_rwlock_report(void);
@@ -99,6 +108,40 @@ void runtime_file_configure(const char *app0, const char *user);
 int runtime_file_mount(const char *guest, const char *host);
 void runtime_file_unmount(const char *guest);
 int runtime_file_translate(const char *guest, char *out, size_t size);
+/* A host path the file APIs can take on this platform. After the Windows extended-length
+ * "\\?\" prefix (a game on a network share arrives as \\?\UNC\host\share\...) a '/' is a
+ * literal character, not a separator, so a guest path appended with '/' names nothing. Only
+ * "\\"-rooted paths are rewritten; a normal path keeps its '/' (Windows accepts it) and other
+ * platforms (no POSIX path starts with a double backslash) are untouched. Inline: the standalone
+ * contract tests include one source file each. */
+static inline void runtime_host_path(char *path) {
+    if (!path || path[0]!='\\' || path[1]!='\\') return;
+    for (char *p=path; *p; ++p) if (*p=='/') *p='\\';
+}
+/* Length of a host path's root prefix ("/", "C:", "\\server\share\", "\\?\C:\" or
+ * "\\?\UNC\server\share\"): the part runtime_savedata.c's make_dirs must not create. */
+static inline size_t runtime_host_root(const char *path) {
+    if (!path || !path[0]) return 0;
+    const char *p=path;
+    if (p[0]=='/') return 1;
+    if (p[0]=='\\' && p[1]=='\\') {
+        const char *at=p+2;
+        if (at[0]=='?' && at[1]=='\\') at+=2;
+        /* "UNC\" is case-insensitive: Windows also accepts \\?\unc\server\share. */
+        if ((at[0]=='U'||at[0]=='u') && (at[1]=='N'||at[1]=='n') &&
+            (at[2]=='C'||at[2]=='c') && at[3]=='\\') {
+            at+=4;
+            at=strchr(at,'\\'); if (!at) return strlen(p); ++at;   /* server */
+            at=strchr(at,'\\'); if (!at) return strlen(p); ++at;   /* share */
+            return (size_t)(at-p);
+        }
+        at=strchr(at,'\\'); if (!at) return strlen(p); ++at;                  /* C: or \\server */
+        if (p[2]!='?') { at=strchr(at,'\\'); if (!at) return strlen(p); ++at; } /* share */
+        return (size_t)(at-p);
+    }
+    if (p[0] && p[1]==':') return 2;
+    return 0;
+}
 int64_t runtime_file_open(const char *path, int flags, int mode);
 int64_t runtime_file_close(int fd);
 int64_t runtime_file_read(int fd, void *buffer, uint64_t size);

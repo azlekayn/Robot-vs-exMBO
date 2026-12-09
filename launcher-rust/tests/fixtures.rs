@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-//! Parity tests: the Rust core must reproduce what the Python launcher wrote into `fixtures/`.
+//! Parity tests, with user-approved defaults. rc11 control expectations preserve saved layouts
+//! explicitly against the new runtime defaults; the remaining fixtures retain Python parity.
 
 use std::fs;
 use std::path::PathBuf;
@@ -78,7 +79,8 @@ fn expected_settings(case: &str, input: &serde_json::Value) -> String {
         let line_end = text[at..].find('\n').expect("newline after online_server") + at + 1;
         text.insert_str(line_end, "  \"net_diagnostics\": true,\n");
     }
-    text
+    // serde_json's settings writer does not append a terminal newline.
+    text.trim_end_matches('\n').to_string()
 }
 
 #[test]

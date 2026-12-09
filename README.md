@@ -32,6 +32,144 @@ extraction from the user's dump, and the launcher's MBON branding.
 > This project is not affiliated with or endorsed by Bandai Namco Entertainment or Sony Interactive
 > Entertainment. Gundam and Mobile Suit Gundam are trademarks of their respective owners.
 
+## How to install
+
+You need your own copy of the game; the port does not include it. See
+[Your game files](#your-game-files) below.
+
+### Windows
+
+1. Download `Robot-vs-exMBO-windows.zip` from
+   [Releases](https://github.com/azlekayn/Robot-vs-exMBO/releases), unzip it anywhere (for example
+   `C:\Games\Robot-vs-exMBO`) and run `exMBO-Launcher.exe`. Do not run it from inside the ZIP.
+2. If Windows shows "Windows protected your PC", choose **More info** → **Run anyway**. The build
+   is not code-signed.
+3. On the **Game** tab, choose the **Game folder** (the folder with `eboot.bin`, `sce_module` and
+   `sce_sys`) and, if your update is in a separate folder, the **Update folder (optional)**. Or use
+   **Install from PKG…** with your own PKG files.
+4. Press **PLAY**. The first start takes a little longer while the game image is prepared.
+
+You need Windows 10 (1903 or newer) or Windows 11, 64-bit, and a graphics driver with Vulkan 1.3.
+
+### Linux
+
+1. Download `Robot-vs-exMBO-linux-x86_64.AppImage` from
+   [Releases](https://github.com/azlekayn/Robot-vs-exMBO/releases), make it executable
+   (`chmod +x Robot-vs-exMBO-linux-x86_64.AppImage`) and run it.
+2. Or download `Robot-vs-exMBO-linux-x86_64.tar.gz`, extract it and run `./Robot-vs-exMBO`
+   (or `./AppRun`) from the extracted folder. Both open the launcher.
+3. On the **Game** tab, choose your **Game folder** and **Update folder (optional)**, or use
+   **Install from PKG…**, then press **PLAY**.
+
+You need Linux x86-64, Vulkan 1.3 and Python 3.10+ on `PATH` (the AppImage does not bundle Python).
+The AppImage uses your system's Vulkan driver and `libudev`, plus the kernel's FUSE support and the
+`fusermount`/`fusermount3` helper, which desktop distros and SteamOS provide.
+
+If it reports that FUSE is unavailable, use the `.tar.gz` download instead (it needs no FUSE), or
+unpack the AppImage once with
+`./Robot-vs-exMBO-linux-x86_64.AppImage --appimage-extract`. That creates a `squashfs-root` folder;
+start `squashfs-root/AppRun` from then on. Saves in that copy live in `squashfs-root/exmbo-data`:
+copy that folder out before re-extracting or deleting `squashfs-root`, or they are lost.
+
+### Steam Deck
+
+1. In **Desktop Mode**, download the AppImage, make it executable and run it; then point the
+   launcher at your game folder and press **PLAY**.
+2. To start it from **Game Mode**, add the AppImage to Steam as a non-Steam game.
+
+### Your game files
+
+You need your own legally dumped copy of **MOBILE SUIT GUNDAM EXTREME VS. MAXIBOOST ON**:
+**CUSA18683** (EU) or **CUSA18758** (US), base **1.00**, plus update **1.15**. The launcher reads
+the update over the base and never changes either folder.
+
+The launcher expects a folder with `eboot.bin` and its `-UPDATE` folder beside it:
+
+```text
+~/Games/PS4/CUSA18683/          # base 1.00: eboot.bin, sce_module, sce_sys, ...
+~/Games/PS4/CUSA18683-UPDATE/   # update 1.15
+# or the same with CUSA18758 / CUSA18758-UPDATE for the US release
+```
+
+Point **Game folder** at the first one and **Update folder** at the second, or install your PKG
+files with **Game → Install from PKG…**. Full instructions, including the PKG command line:
+[Getting your game ready](#getting-your-game-ready). This project does not provide the game or
+help obtaining it.
+
+#### Add-ons (DLC)
+
+Extra units and costumes are add-ons: the game asks the system which add-ons are installed and
+unlocks those. Each one is a folder, not a running download, so the PKG has to be installed (a
+downloaded `.pkg` that was never installed does nothing).
+
+**Windows:** use **Game → Install from PKG…** for the add-on PKG too, with the base game, its
+update and its add-ons in the same games folder — the launcher puts each add-on in
+`addcont\<TITLE_ID>\<label>`:
+
+```text
+%USERPROFILE%\Games\PS4\
+  CUSA18758\                     base 1.00
+  CUSA18758-UPDATE\              update 1.15
+  addcont\CUSA18758\<label>\     each add-on
+```
+
+**Linux (this repository):** the game is in `extracted\CUSA18758`, so the `addcont` folder goes
+beside it — `extracted\addcont\CUSA18758\<label>\` — next to `extracted\CUSA18683-UPDATE` /
+`CUSA18758-UPDATE`.
+
+A folder copied by hand works too when it holds the add-on's `sce_sys\param.sfo`: the label in
+that file is what the game sees, so the folder name does not have to match. Add-ons installed for
+the EU title id also load with the US release (the same content), and vice versa.
+
+The start log says what was found: `Add-ons: <folder>` for each add-on folder, then
+`Runtime: AppContent add-on <label>`; with none installed, `Add-ons: none installed (expected
+...)` names the folder it looked in.
+
+### Verifying a download (optional)
+
+`SHA256SUMS` is on the release page. Compare the file you downloaded (`sha256sum -c SHA256SUMS`
+on Linux, `Get-FileHash` in PowerShell), or verify the minisign signature with the release public
+key:
+
+```text
+RWQlT8FXa+Vht0QsoimTeQzzWPPdWhlgEiJTAQiVVMmP95Sd+9N4U1yX
+```
+
+```sh
+minisign -Vm <file> -P RWQlT8FXa+Vht0QsoimTeQzzWPPdWhlgEiJTAQiVVMmP95Sd+9N4U1yX
+```
+
+The checksum catches a damaged download; the signature is the authenticity check. The key id is
+`B761E56B57C14F25`.
+
+### Updating
+
+The launcher checks for releases. When a newer build is available, the version button in the
+top-right corner says so; click it and the launcher downloads, verifies and installs the update,
+keeping your saves and settings.
+
+To update by hand, replace the program files and keep your data:
+
+- **Windows:** keep `user\` and `exmbo.ini` next to `exMBO-Launcher.exe`.
+- **AppImage:** replace the AppImage file; your data stays outside it.
+- **Tarball or Deck:** keep the `exmbo-data` folder (copy it out before replacing the extracted
+  folder).
+- **Extracted AppImage:** copy `squashfs-root/exmbo-data` out before re-extracting or replacing
+  `squashfs-root`, then copy it back.
+
+### Uninstalling and saves
+
+- **Windows:** saves, logs and the shader cache are in `user\`; settings are in `exmbo.ini`. Delete
+  the extracted folder. If you added firewall rules for online play, run
+  `.\firewall.ps1 -Action Remove` first.
+- **Linux:** the AppImage keeps saves and settings in `~/.local/share/exmbo`, or in `exmbo-data`
+  beside it; delete the AppImage and that folder. The tarball keeps everything in its extracted
+  folder. An extracted AppImage keeps saves in `squashfs-root/exmbo-data`: copy it out before
+  deleting `squashfs-root`.
+- **Steam Deck:** same folders as Linux for the AppImage (`~/.local/share/exmbo`, or `exmbo-data`
+  beside it); an extracted copy keeps saves in `squashfs-root/exmbo-data`, so copy it out before
+  deleting `squashfs-root`.
+
 ## Testing online
 
 Windows testers: one player chooses **Host** and shares the invite code; the others choose
@@ -235,12 +373,12 @@ The build scripts stage the portable tree and record the current stage pointer i
 scratch area; see `packaging/deck/PORTABLE.md` for the compatibility ceilings and RUNPATH policy.
 
 To run the AppImage you need Linux x86-64, Vulkan 1.3, and **Python 3.10+ on `PATH`**
-(`python3 --version`). The AppImage does not bundle Python. FUSE (`libfuse2`) is needed unless
-you run it with `--appimage-extract`.
+(`python3 --version`). The AppImage does not bundle Python. It uses the system's FUSE support; if
+that is unavailable, the `.tar.gz` needs no FUSE (see [How to install](#how-to-install)).
 
 Put `CUSA18683/` or `CUSA18758/` next to the AppImage (or in `extracted/`), with its `-UPDATE/`
-folder (or set `EXMBO_GAME_DIR`), and run it. The AppImage can also be extracted so it works on SteamOS
-without `libfuse2`; in that layout, `packaging/deck/play.sh` is the development wrapper. It sets
+folder (or set `EXMBO_GAME_DIR`), and run it. The AppImage can also be extracted; in that layout,
+`packaging/deck/play.sh` is the development wrapper. It sets
 the game folders, enables LAN play by default (`LAN=0`, or an exported `EXMBO_LAN=0`,
 turns it off) and adds the diagnostics below.
 
@@ -270,16 +408,20 @@ keyboard mapping is:
 | --- | --- |
 | W A S D | left stick |
 | Arrow keys | right stick |
-| Space | Cross |
-| Left Shift | Circle |
-| E | Square |
-| Q | Triangle |
-| 1 / 3 | L1 / R1 |
-| R / F | L2 / R2 |
+| J | Cross (Xbox A) |
+| K | Circle (Xbox B) |
+| I | Square (Xbox X) |
+| O | Triangle (Xbox Y) |
+| [ / P | L1 / R1 (LB / RB) |
+| ; / L | L2 / R2 (LT / RT) |
 | Z / C | L3 / R3 |
-| I / K / J / L | d-pad up / down / left / right |
+| Unbound | d-pad (WASD remains the left stick) |
 | Enter | Options |
-| Tab / Backspace | touchpad left / right |
+| Tab / Right Shift | touchpad left / right (Select equivalent) |
+
+The attack rows are **I O P [** and **J K L ;**. Right Shift presses the existing right
+touchpad click, not a separate PS Share action. Saved custom layouts and controller bindings
+are retained; **Reset keyboard & mouse to defaults** selects this layout.
 
 The mapping can be changed in the launcher's **Controls** tab, or with `EXMBO_KEY_MAP` and
 `EXMBO_PAD_MAP` (for example `EXMBO_KEY_MAP="cross=Q,square=Left Shift"`). Sticks, triggers

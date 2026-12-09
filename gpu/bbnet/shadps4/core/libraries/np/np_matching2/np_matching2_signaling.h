@@ -24,6 +24,8 @@ bool DispatchMatching2ControlDatagram(u32 from_addr, u16 from_port, const u8* da
 
 bool SendMatching2StunPing(const ContextObject& ctx);
 
+void QueueMatching2PeerHandshakeRestart(u32 ctx_id, OrbisNpMatching2RoomId room_id,
+                                        OrbisNpMatching2RoomMemberId member_id);
 void StartMatching2PeerHandshake(ContextObject& ctx, OrbisNpMatching2RoomId room_id,
                                  OrbisNpMatching2RoomMemberId member_id);
 void StartMatching2SignalingForRoomPeers(ContextObject& ctx, OrbisNpMatching2RoomId room_id);

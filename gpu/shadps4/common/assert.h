@@ -5,11 +5,42 @@
 
 #pragma once
 
+#include <string>
+#include <utility>
+
+#include <fmt/format.h>
+
 #include "common/logging/log.h"
 
 // Sometimes we want to try to continue even after hitting an assert.
 // However touching this file yields a global recompilation as this header is included almost
 // everywhere. So let's just move the handling of the failed assert to a single cpp file.
+
+namespace Common::Assert {
+
+/// The check that failed on this thread, for the STOP line the exit-23 path prints.
+struct Failure {
+    const char* file = "";
+    int line = 0;
+    const char* message = "";
+};
+
+inline std::string& FailureMessage() {
+    static thread_local std::string message;
+    return message;
+}
+
+inline Failure& CurrentFailure() {
+    static thread_local Failure failure{};
+    return failure;
+}
+
+inline void SetFailure(const char* file, int line, std::string message) {
+    FailureMessage() = std::move(message);
+    CurrentFailure() = Failure{file, line, FailureMessage().c_str()};
+}
+
+} // namespace Common::Assert
 
 void assert_fail_impl();
 [[noreturn]] void unreachable_impl();
@@ -24,6 +55,7 @@ void assert_fail_impl();
     do {                                                                                           \
         if (!(_a_)) [[unlikely]] {                                                                 \
             LOG_CRITICAL(Debug, "Assertion Failed!");                                              \
+            Common::Assert::SetFailure(__FILE__, __LINE__, #_a_);                                  \
             assert_fail_impl();                                                                    \
         }                                                                                          \
     } while (false)
@@ -31,7 +63,12 @@ void assert_fail_impl();
 #define ASSERT_MSG(_a_, ...)                                                                       \
     do {                                                                                           \
         if (!(_a_)) [[unlikely]] {                                                                 \
-            LOG_CRITICAL(Debug, "Assertion Failed!\n" __VA_ARGS__);                                \
+            std::string _assert_message = fmt::format("" __VA_OPT__(__VA_ARGS__));                 \
+            if (_assert_message.empty()) {                                                         \
+                _assert_message = #_a_;                                                            \
+            }                                                                                      \
+            LOG_CRITICAL(Debug, "Assertion Failed!\n{}", _assert_message);                         \
+            Common::Assert::SetFailure(__FILE__, __LINE__, std::move(_assert_message));            \
             assert_fail_impl();                                                                    \
         }                                                                                          \
     } while (false)
@@ -39,12 +76,18 @@ void assert_fail_impl();
 #define UNREACHABLE()                                                                              \
     do {                                                                                           \
         LOG_CRITICAL(Debug, "Unreachable code!");                                                  \
+        Common::Assert::SetFailure(__FILE__, __LINE__, "unreachable code");                        \
         unreachable_impl();                                                                        \
     } while (0)
 
 #define UNREACHABLE_MSG(...)                                                                       \
     do {                                                                                           \
-        LOG_CRITICAL(Debug, "Unreachable code!\n" __VA_ARGS__);                                    \
+        std::string _assert_message = fmt::format("" __VA_OPT__(__VA_ARGS__));                     \
+        if (_assert_message.empty()) {                                                             \
+            _assert_message = "unreachable code";                                                  \
+        }                                                                                          \
+        LOG_CRITICAL(Debug, "Unreachable code!\n{}", _assert_message);                             \
+        Common::Assert::SetFailure(__FILE__, __LINE__, std::move(_assert_message));                \
         unreachable_impl();                                                                        \
     } while (0)
 

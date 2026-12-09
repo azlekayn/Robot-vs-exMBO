@@ -18,6 +18,7 @@ import struct
 from prepare import parse_self, read_self, span, unpack
 from link_libc import encode_id
 import boot_linked
+import game_files
 import game_profiles
 
 DEFAULT_MODULES = ('libc.prx', 'libSceFios2.prx')
@@ -126,8 +127,8 @@ def unwind_sections(image, base, ph):
     return (eh_frame, header, at - eh_frame)
 
 
-def link(game, out, module_names=DEFAULT_MODULES):
-    main = module(game / 'eboot.bin')
+def link(game, out, module_names=DEFAULT_MODULES, *, lower=None):
+    main = module(game_files.file(game, 'eboot.bin', lower=lower))
     raw = (out / 'boot.bin').read_bytes()
     magic, size, entry, ns, nr, ni, flags = unpack('<8s6Q', raw, 0)
     if magic != b'G3PROBE2':
@@ -160,7 +161,8 @@ def link(game, out, module_names=DEFAULT_MODULES):
     fs_patched = patch_fs_loads(image, main['ph'], 0)
     tls_module = 2
     for filename in module_names:
-        m = module(game_profiles.module_path(game, filename) or game / 'sce_module' / filename)
+        m = module(game_profiles.module_path(game, filename, lower=lower)
+                   or game_files.file(game, f'sce_module/{filename}', lower=lower))
         loads = [p for p in m['ph'] if p['type'] in (1, 0x61000010)]
         modsize = max(p['vaddr'] + p['memsz'] for p in loads)
         if base + modsize > 512 * 1024 * 1024:

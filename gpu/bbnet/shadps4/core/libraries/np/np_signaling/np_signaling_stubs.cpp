@@ -92,6 +92,10 @@ u32 MmServerAddr() {
     return g_mm_server_addr;
 }
 
+u64 SessionToken() {
+    return g_transport.session_token ? g_transport.session_token() : 0;
+}
+
 u16 MmServerUdpPort() {
     return g_mm_server_udp_port;
 }

@@ -6,6 +6,7 @@
 #include <string.h>
 #include <inttypes.h>
 #include "runtime.h"
+#include "runtime_dlc_probe.h"
 #include "cpu_check.h"
 #include "crash_handler.h"
 #include "env_compat.h"
@@ -883,6 +884,7 @@ int main(int argc, char **argv) {
         }
         char sfo[4096], id[16]="";
         snprintf(sfo,sizeof(sfo),"%s/sce_sys/param.sfo",app0);
+        runtime_host_path(sfo);
         if (sfo_value(sfo,"INSTALL_DIR_SAVEDATA",id,sizeof(id),NULL) || sfo_value(sfo,"TITLE_ID",id,sizeof(id),NULL))
             runtime_savedata_configure(id);
         /* Online module identity (EXMBO_ONLINE=1): param.sfo's title, serial and version,
@@ -1055,6 +1057,7 @@ int main(int argc, char **argv) {
         char title[128]="Robot vs exMBO", serial[16]="UNKNOWN", sfo[4096];
         uint32_t attributes=0;
         snprintf(sfo,sizeof(sfo),"%s/sce_sys/param.sfo",app0 ? app0 : ".");
+        runtime_host_path(sfo);
         sfo_value(sfo,"TITLE",title,sizeof(title),NULL);
         sfo_value(sfo,"TITLE_ID",serial,sizeof(serial),NULL);
         snprintf(diag_serial,sizeof(diag_serial),"%s",serial);
@@ -1108,6 +1111,28 @@ int main(int argc, char **argv) {
      * exact byte checks run before the ISA rewrite and any XML patch. On any mismatch this
      * installs nothing and the game runs normally. */
     runtime_rollback_diag_install(image, size, diag_serial);
+    /* Opt-in DLC probe: only the Toolkit2 pointer slot that is already bound inside a linked
+     * module is eligible. The probe independently checks title, image size, code windows and
+     * the comparator vtable, and installs nothing on any mismatch. */
+    {
+        uint64_t toolkit = 0;
+        uintptr_t toolkit_lo = 0, toolkit_hi = 0;
+        if ((uint64_t)RUNTIME_DLC_PROBE_TOOLKIT_SLOT + sizeof toolkit <= size) {
+            memcpy(&toolkit, image + RUNTIME_DLC_PROBE_TOOLKIT_SLOT, sizeof toolkit);
+            for (uint64_t m = 0; m < module_count; ++m) {
+                const uintptr_t start = (uintptr_t)image + modules[m].base;
+                const uintptr_t end = start + modules[m].size;
+                if (toolkit >= start && toolkit < end) {
+                    toolkit_lo = start;
+                    toolkit_hi = end;
+                    break;
+                }
+            }
+        }
+        runtime_dlc_probe_set_reader(runtime_host_read);
+        runtime_dlc_probe_set_addon_check(runtime_content_addon_installed);
+        runtime_dlc_probe_install(image, size, diag_serial, toolkit_lo, toolkit_hi);
+    }
     if (check_imports) {
         /* Lists every import the game would stop at, without running it (needs the GPU
          * library: without --cpu-only its symbols are registered above). */

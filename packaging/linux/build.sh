@@ -79,10 +79,26 @@ if [[ -f $runtime_out/gpu/libexmbonet.so && -f $runtime_out/gpu/gvnet-server ]];
 fi
 install -m755 run.sh "$share/run.sh"
 cp run.py LICENSE README.md COMO_JOGAR.md THIRD-PARTY-NOTICES.txt "$share/"
+# The release the launcher's log header shows, read from the port folder (the Windows package
+# ships the same file beside its launcher).
+install -m644 version.txt "$share/"
 cp -r scripts patches "$share/"
 cp -r assets/glyphs "$share/assets/"
 # Trophy data is extracted from the user dump; ship the directory only when it exists.
 [[ -d assets/trophies ]] && cp -r assets/trophies "$share/assets/" || true
+# The game's title-service get_env reply (from MaxiboostPort, GPL-2.0). The runtime looks for
+# <port>/data/maxiboost_env.json and the launcher points EXMBO_GAME_ENV at that path; without
+# the file the module answers get_env with a 404. The portable stage
+# (packaging/deck/stage-portable-inner.sh) and packaging/deck/build.sh ship it; this builder
+# assembles its own tree from the runtime, so it must copy it too.
+install -d "$share/data"
+install -m644 data/maxiboost_env.json data/NOTICE.txt "$share/data/"
+# Online hosting: run.sh sources tools/gvnet-start.sh, which launches the packaged
+# bin/gvnet-server (already in bin/). The portable stage and packaging/deck/build.sh ship
+# tools/; this builder assembles its own tree, so without this the AppImage prints
+# "tools/gvnet-start.sh is missing; online play unavailable" and cannot host.
+install -d "$share/tools"
+install -m755 tools/gvnet-start.sh "$share/tools/"
 # launcher/robot-vs-exmbo-port.png marks the port folder for the launcher (paths::default_port_dir).
 for file in robot-vs-exmbo-port.png robot-vs-exmbo.png Cinzel-Black.ttf OFL-Cinzel.txt; do
     install -m644 "launcher/$file" "$share/launcher/$file"
@@ -173,6 +189,13 @@ ln -sfn AppRun "$appdir/Robot-vs-exMBO"
 python3 -I packaging/release/asset-gate.py --mode release \
     --manifest packaging/release/game-asset-manifest.json "$appdir" || {
     echo 'Final AppDir failed the game-asset gate; not packaging' >&2
+    exit 1
+}
+# The AppImage assembles its own tree from the runtime, so a file the portable stage ships can
+# still be missing here: rc11 shipped without data/maxiboost_env.json and the online module
+# answered the game's get_env with a 404. Fail closed on the configuration and its attribution.
+python3 -I packaging/linux/check_appimage_config.py --repo . "$appdir" || {
+    echo 'AppImage is missing the title-service configuration; not packaging' >&2
     exit 1
 }
 

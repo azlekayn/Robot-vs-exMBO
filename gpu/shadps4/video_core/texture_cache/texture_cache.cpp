@@ -916,15 +916,16 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
             return {merged_image_id, -1, -1};
         }
 
-        // sanctuary: same image, bigger guest footprint (seen in WipEout Pro mode after a frame-buffer
-        // reallocation: dimensions, format, pitch and tile mode match, only the guest size grew).
-        // Treat it the same as the tiling-mode mismatch above: free the cached image when safe
-        // and let the caller allocate a fresh one at the new size.
-        if (image_info.type == cache_image.info.type &&
-            image_info.pixel_format == cache_image.info.pixel_format &&
-            image_info.size == cache_image.info.size &&
-            image_info.resources == cache_image.info.resources &&
-            image_info.pitch == cache_image.info.pitch) {
+        // Guest pool reuse can also change how the same footprint is split between mip levels and
+        // array layers: a 32x32 BC3 texture with 5 levels replaced by a 6-layer array with 1 level
+        // at the same address (issue #2). Dimensions, format, type, pitch, tiling and block layout
+        // match while the guest size grew (is_pow2 padding is part of that size), but the cached
+        // image cannot serve the request as a view (it is smaller) or be expanded (the resource
+        // split is not an ordered superset), so treat it like the block-size and tiling-mismatch
+        // cases above: free the stale image when it is no longer referenced and let the caller
+        // allocate the new layout. This still covers the bigger-footprint-only case (same
+        // resources) this branch handled before.
+        if (IsSameImagePoolReuse(image_info, cache_image.info)) {
             if (safe_to_delete) {
                 FreeImage(cache_image_id);
             }
@@ -932,10 +933,12 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
         }
 
         // Enhanced debug logging for unreachable case
-        // Calculate expected size based on format and dimensions
-        u64 expected_size =
-            (static_cast<u64>(image_info.size.width) * static_cast<u64>(image_info.size.height) *
-             static_cast<u64>(image_info.size.depth) * static_cast<u64>(image_info.num_bits) / 8);
+        // Base-level size from the extent and format: block-compressed formats store one block
+        // (BlockDim()) per num_bits bits, not one pixel, and multisampling stores guest_samples.
+        const Extent2D blocks = image_info.BlockDim();
+        const u64 expected_size = static_cast<u64>(std::max(blocks.width, 1u)) *
+                                  std::max(blocks.height, 1u) * image_info.size.depth *
+                                  image_info.num_bits * image_info.guest_samples / 8;
         LOG_ERROR(Render_Vulkan,
                   "Unresolvable image overlap with equal memory address:\n"
                   "=== OLD IMAGE (cached) ===\n"
@@ -989,7 +992,7 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
                   "  Same alt tile:         {}\n"
                   "  Old resources <= new:  {} (old: {}, new: {})\n"
                   "  Old size <= new size:  {}\n"
-                  "  Expected size (calc):  {} bytes\n"
+                  "  Expected size (base level): {} bytes\n"
                   "  Size ratio (new/expected): {:.2f}x\n"
                   "  Size ratio (new/old):  {:.2f}x\n"
                   "  Old vs expected diff:  {} bytes ({:+.2f}%)\n"
@@ -1002,7 +1005,7 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
                   // Old image details
                   cache_image.info.guest_address, cache_image.info.guest_size,
                   vk::to_string(cache_image.info.pixel_format),
-                  static_cast<int>(cache_image.info.type), cache_image.info.size.width,
+                  AmdGpu::NameOf(cache_image.info.type), cache_image.info.size.width,
                   cache_image.info.size.height, cache_image.info.size.depth, cache_image.info.pitch,
                   cache_image.info.resources.levels, cache_image.info.resources.layers,
                   cache_image.info.num_samples, static_cast<u32>(cache_image.info.tile_mode),
@@ -1012,7 +1015,7 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
 
                   // New image details
                   image_info.guest_address, image_info.guest_size,
-                  vk::to_string(image_info.pixel_format), static_cast<int>(image_info.type),
+                  vk::to_string(image_info.pixel_format), AmdGpu::NameOf(image_info.type),
                   image_info.size.width, image_info.size.height, image_info.size.depth,
                   image_info.pitch, image_info.resources.levels, image_info.resources.layers,
                   image_info.num_samples, static_cast<u32>(image_info.tile_mode),

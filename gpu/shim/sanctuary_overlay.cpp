@@ -602,19 +602,21 @@ void ControlsTab() {
         InfoRow("Button glyphs", PadText("PlayStation", "Xbox", "Nintendo"));
         ImGui::EndTable();
     }
-    ImGui::SeparatorText("Bindings");
+    ImGui::SeparatorText("Default bindings");
     if (ImGui::BeginTable("##bindings", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
         ImGui::TableSetupColumn("ps4");
         ImGui::TableSetupColumn("gamepad");
         ImGui::TableSetupColumn("keyboard");
         ImGui::TableHeadersRow();
         static const char* const rows[][3] = {
-            {"Cross", "South (A / B)", "Space"},      {"Circle", "East (B / A)", "Left Shift"},
-            {"Square", "West (X / Y)", "E"},          {"Triangle", "North (Y / X)", "Q"},
-            {"L1 / R1", "LB / RB", "1 / 3"},          {"L2 / R2", "LT / RT", "R / F"},
+            {"Cross", "South (A / B)", "J"},          {"Circle", "East (B / A)", "K"},
+            {"Square", "West (X / Y)", "I"},          {"Triangle", "North (Y / X)", "O"},
+            {"L1 / R1", "LB / RB", "[ / P"},          {"L2 / R2", "LT / RT", "; / L"},
             {"L3 / R3", "Stick clicks", "Z / C"},     {"Options", "Menu / Start", "Enter"},
-            {"Touchpad left", "Touchpad click", "Tab"}, {"Touchpad right", "View / Share", "Backspace"},
-            {"D-pad", "D-pad", "I / K / J / L"},
+            {"Touchpad left", "Touchpad click", "Tab"}, {"Touchpad right", "View / Share", "Right Shift"},
+            {"Left stick", "Left stick", "W / A / S / D"},
+            {"Right stick", "Right stick", "Arrow keys"},
+            {"D-pad", "D-pad", "Unbound"},
         };
         for (const auto& row : rows) {
             ImGui::TableNextRow();

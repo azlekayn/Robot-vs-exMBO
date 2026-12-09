@@ -1116,20 +1116,20 @@ fn binding_a_used_key_swaps_the_buttons_in_the_view() {
     capture(&mut state, "square");
     press_key(&mut state, char_key("g"), Location::Standard);
     assert_eq!(state.controls.key["square"], "G");
-    // Cross's box shows Space; clicking it waits for an input for Cross.
-    click_tall(&mut state, "Space");
+    // Cross's box shows J; clicking it waits for an input for Cross.
+    click_tall(&mut state, "J");
     assert_eq!(state.controls.capturing.as_deref(), Some("cross"));
     assert!(tall_has(&state, "Press a key or mouse (5)"));
     press_key(&mut state, char_key("g"), Location::Standard);
     assert_eq!(state.controls.key["cross"], "G");
-    assert_eq!(state.controls.key["square"], "Space");
-    // The rendered boxes swapped too: G is Cross's box, Space is Square's.
+    assert_eq!(state.controls.key["square"], "J");
+    // The rendered boxes swapped too: G is Cross's box, J is Square's.
     assert!(matches!(
         tall_messages(&state, "G").as_slice(),
         [Message::Controls(ControlsMessage::Capture(button, Slot::Main))] if button == "cross"
     ));
     assert!(matches!(
-        tall_messages(&state, "Space").as_slice(),
+        tall_messages(&state, "J").as_slice(),
         [Message::Controls(ControlsMessage::Capture(button, Slot::Main))] if button == "square"
     ));
     let rows = controls::key_rows(&state, "en");
@@ -1140,10 +1140,7 @@ fn binding_a_used_key_swaps_the_buttons_in_the_view() {
             .input
             .clone()
     };
-    assert_eq!(
-        (input("cross"), input("square")),
-        ("G".into(), "Space".into())
-    );
+    assert_eq!((input("cross"), input("square")), ("G".into(), "J".into()));
 }
 
 #[test]
@@ -1330,8 +1327,8 @@ fn capture_takes_the_mouse_and_gives_up_in_time() {
         Message::Tick(started + std::time::Duration::from_secs(CAPTURE_SECONDS)),
     );
     assert!(state.controls.capturing.is_none());
-    assert_eq!(state.controls.key["circle"], "Left Shift");
-    assert!(tall_has(&state, "Left Shift"));
+    assert_eq!(state.controls.key["circle"], "K");
+    assert!(tall_has(&state, "K"));
 }
 
 #[test]
@@ -1339,21 +1336,21 @@ fn reset_buttons_put_the_defaults_back() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = controls_state(dir.path());
     let defaults = state.controls.key.clone();
-    assert_eq!(defaults["square"], "Mouse Left");
-    assert_eq!(defaults["r3"], "X");
+    assert_eq!(defaults["square"], "I");
+    assert_eq!(defaults["r3"], "C");
     // The arrow puts one button back on its default, swapping with the button that had it.
     capture(&mut state, "cross");
     press_key(&mut state, char_key("h"), Location::Standard);
     assert_eq!(state.controls.key["cross"], "H");
     controls_update(&mut state, ControlsMessage::ResetKey("cross".into()));
-    assert_eq!(state.controls.key["cross"], "Space");
-    // L1 leaves Q, R1 takes it: L1's arrow gives L1 its Q back and R1 the old H.
+    assert_eq!(state.controls.key["cross"], "J");
+    // L1 leaves [, R1 takes it: L1's arrow gives L1 its [ back and R1 the old H.
     capture(&mut state, "l1");
     press_key(&mut state, char_key("h"), Location::Standard);
     capture(&mut state, "r1");
-    press_key(&mut state, char_key("q"), Location::Standard);
+    press_key(&mut state, char_key("["), Location::Standard);
     controls_update(&mut state, ControlsMessage::ResetKey("l1".into()));
-    assert_eq!(state.controls.key["l1"], "Q");
+    assert_eq!(state.controls.key["l1"], "[");
     assert_eq!(state.controls.key["r1"], "H");
     click_tall(&mut state, "Reset keyboard & mouse to defaults");
     assert_eq!(state.controls.key, defaults);
@@ -1411,7 +1408,7 @@ fn the_keyboard_reset_works_in_the_window_as_it_opens() {
     for message in sent {
         let _ = app::update(&mut state, message);
     }
-    assert_eq!(state.controls.key["cross"], "Space");
+    assert_eq!(state.controls.key["cross"], "J");
     assert!(exmbo_launcher::ui::persist::dirty(&state));
 }
 
@@ -1449,16 +1446,13 @@ fn an_alternative_box_binds_next_to_the_main_key() {
         "Press a key or mouse (5)"
     );
     // Only the clicked box waits: the main one still shows its input.
-    assert_eq!(key_row(&state, "square").input, "Mouse Left");
+    assert_eq!(key_row(&state, "square").input, "I");
     press_key(&mut state, char_key("j"), Location::Standard);
     assert_eq!(state.controls.key_alt["square"], "J");
-    assert_eq!(state.controls.key["square"], "Mouse Left");
+    assert_eq!(state.controls.key["square"], "I");
     assert!(state.controls.capturing.is_none());
     let row = key_row(&state, "square");
-    assert_eq!(
-        (row.input.as_str(), row.alternative.as_str()),
-        ("Mouse Left", "J")
-    );
+    assert_eq!((row.input.as_str(), row.alternative.as_str()), ("I", "J"));
     assert!(row.has_alternative && !key_row(&state, "cross").has_alternative);
     // A mouse button or the wheel is an alternative too.
     capture_alternative(&mut state, "cross");
@@ -1494,7 +1488,7 @@ fn the_third_box_binds_a_second_alternative_next_to_the_other_two() {
             row.alternative.as_str(),
             row.second_alternative.as_str()
         ),
-        ("Mouse Left", "J", "K")
+        ("I", "J", "K")
     );
     assert!(row.has_second_alternative && !key_row(&state, "cross").has_second_alternative);
     assert_eq!(state.controls.key_alt2["square"], "K");
@@ -1538,6 +1532,8 @@ fn an_input_for_the_other_box_of_the_row_binds_nothing() {
 fn an_alternative_in_use_swaps_with_the_other_button() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = controls_state(dir.path());
+    // Use a custom main Cross key so J is free for the alternative under test.
+    state.controls.key.insert("cross".into(), "Space".into());
     capture_alternative(&mut state, "square");
     press_key(&mut state, char_key("j"), Location::Standard);
     // Cross takes J: Square, which had it, is left without an alternative.
@@ -1545,11 +1541,11 @@ fn an_alternative_in_use_swaps_with_the_other_button() {
     press_key(&mut state, char_key("j"), Location::Standard);
     assert_eq!(state.controls.key_alt.len(), 1);
     assert_eq!(state.controls.key_alt["cross"], "J");
-    // R1's main key takes J from Cross's alternative, which gets the E that R1 had.
+    // R1's main key takes J from Cross's alternative, which gets the P that R1 had.
     capture(&mut state, "r1");
     press_key(&mut state, char_key("j"), Location::Standard);
     assert_eq!(state.controls.key["r1"], "J");
-    assert_eq!(state.controls.key_alt["cross"], "E");
+    assert_eq!(state.controls.key_alt["cross"], "P");
     assert_eq!(state.controls.key["cross"], "Space");
 }
 
@@ -1576,7 +1572,7 @@ fn clearing_the_alternative_leaves_the_main_key() {
     }
     assert!(!state.controls.key_alt.contains_key("square"));
     assert_eq!(state.controls.key_alt["circle"], "K");
-    assert_eq!(state.controls.key["square"], "Mouse Left");
+    assert_eq!(state.controls.key["square"], "I");
     // "Clear input" of the row empties the main box and keeps the alternative.
     controls_update(
         &mut state,
@@ -1599,9 +1595,9 @@ fn the_resets_drop_the_alternatives() {
     assert_eq!(resets(&state), 0);
     // An alternative alone moves the table off the defaults.
     capture_alternative(&mut state, "square");
-    press_key(&mut state, char_key("j"), Location::Standard);
+    press_key(&mut state, char_key("v"), Location::Standard);
     capture_alternative(&mut state, "cross");
-    press_key(&mut state, char_key("k"), Location::Standard);
+    press_key(&mut state, char_key("b"), Location::Standard);
     assert_eq!(resets(&state), 1);
     // The arrow of a row puts it back on its default, with no alternative.
     controls_update(&mut state, ControlsMessage::ResetKey("cross".into()));
@@ -1625,7 +1621,10 @@ fn alternatives_are_saved_only_when_there_are_any() {
     assert!(state.controls.key_alt.is_empty());
     assert_eq!(state.controls.key["cross"], "H");
     let saved = exmbo_launcher::ui::persist::gather(&state).app["controls"].clone();
-    assert_eq!(saved, serde_json::json!({"key": {"cross": "H"}, "pad": {}}));
+    assert_eq!(saved["key"]["cross"], "H");
+    assert_eq!(saved["key"]["square"], "Mouse Left"); // migrated omitted legacy default
+    assert!(saved.get("key_alt").is_none());
+    let mut expected = saved.clone();
     // The shape of the example: the main keys stay in `key`, the alternatives in `key_alt`.
     for (button, key) in [
         ("cross", "K"),
@@ -1640,14 +1639,9 @@ fn alternatives_are_saved_only_when_there_are_any() {
         );
     }
     let saved = exmbo_launcher::ui::persist::gather(&state).app["controls"].clone();
-    assert_eq!(
-        saved,
-        serde_json::json!({
-            "key": {"cross": "H"},
-            "pad": {},
-            "key_alt": {"cross": "K", "circle": "L", "square": "J", "triangle": "I"}
-        })
-    );
+    expected["key_alt"] =
+        serde_json::json!({"cross": "K", "circle": "L", "square": "J", "triangle": "I"});
+    assert_eq!(saved, expected);
     // And they come back from the file.
     let file = serde_json::json!({"controls_layout": 4, "controls": saved});
     std::fs::write(dir.path().join("settings.json"), file.to_string()).unwrap();
@@ -1670,25 +1664,19 @@ fn second_alternatives_are_saved_only_when_there_are_any_and_come_back() {
     let mut state = controls_state(dir.path());
     assert!(state.controls.key_alt2.is_empty());
     let saved = exmbo_launcher::ui::persist::gather(&state).app["controls"].clone();
-    assert_eq!(
-        saved,
-        serde_json::json!({"key": {"cross": "H"}, "pad": {}, "key_alt": {"cross": "K"}})
-    );
+    assert_eq!(saved["key"]["cross"], "H");
+    assert_eq!(saved["key"]["square"], "Mouse Left"); // migrated omitted legacy default
+    assert_eq!(saved["key_alt"], serde_json::json!({"cross": "K"}));
+    assert!(saved.get("key_alt2").is_none());
+    let mut expected = saved.clone();
     capture_second_alternative(&mut state, "cross");
     controls_update(
         &mut state,
         ControlsMessage::Captured("cross".into(), Slot::SecondAlternative, "Keypad 2".into()),
     );
     let saved = exmbo_launcher::ui::persist::gather(&state).app["controls"].clone();
-    assert_eq!(
-        saved,
-        serde_json::json!({
-            "key": {"cross": "H"},
-            "pad": {},
-            "key_alt": {"cross": "K"},
-            "key_alt2": {"cross": "Keypad 2"}
-        })
-    );
+    expected["key_alt2"] = serde_json::json!({"cross": "Keypad 2"});
+    assert_eq!(saved, expected);
     let file = serde_json::json!({"controls_layout": 4, "controls": saved});
     std::fs::write(dir.path().join("settings.json"), file.to_string()).unwrap();
     let reopened = controls_state(dir.path());
@@ -1703,7 +1691,7 @@ fn clear_input_unbinds_one_row() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = controls_state(dir.path());
     let before = state.controls.key.clone();
-    assert_eq!(before["r3"], "X");
+    assert_eq!(before["r3"], "C");
     let mut ui = iced_test::simulator::Simulator::with_size(
         iced::Settings::default(),
         iced::Size::new(1280.0, 4000.0),

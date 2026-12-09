@@ -6,6 +6,8 @@ env: default environment for the run (run.py); a value already set wins.
 """
 from pathlib import Path
 
+import game_files
+
 # Mobile Suit Gundam Extreme VS. Maxi Boost ON (CUSA18683 EU, CUSA18758 US; 1.00 + update 1.15).
 # Bandai Namco's own VDK::FWK engine, native C++ (no scripting VM). It ships its PSN toolkit
 # (libSceNpToolkit2.prx), and the SUITE/NP init runs early, so the module is linked. Audio is Ajm
@@ -31,32 +33,33 @@ PROFILES = {
 DEFAULT = {'name': None, 'modules': ('libc.prx', 'libSceFios2.prx')}
 
 
-def sfo_values(game):
+def sfo_values(game, *, lower=None):
     """The values of a game folder's param.sfo ({} when it cannot be read)."""
     try:
         from prepare import sfo
-        return sfo((Path(game) / 'sce_sys' / 'param.sfo').read_bytes())
+        return sfo(game_files.file(game, 'sce_sys/param.sfo', lower=lower).read_bytes())
     except (OSError, ValueError, ImportError, TypeError):
         return {}
 
 
-def title_id(game):
+def title_id(game, *, lower=None):
     """TITLE_ID of a game folder, or None."""
-    return sfo_values(game).get('TITLE_ID')
+    return sfo_values(game, lower=lower).get('TITLE_ID')
 
 
-def module_path(game, name):
+def module_path(game, name, *, lower=None):
     """Where a bundled module is: sce_module/, or the folder's root (/app0/dlcldr.prx), or None."""
-    for path in (Path(game) / 'sce_module' / name, Path(game) / name):
-        if path.is_file():
+    for relative in (Path('sce_module') / name, Path(name)):
+        path = game_files.find(game, relative, lower=lower)
+        if path:
             return path
     return None
 
 
-def profile(game):
+def profile(game, *, lower=None):
     """The profile of a game folder (DEFAULT for a title id this port does not know)."""
-    values = sfo_values(game)
+    values = sfo_values(game, lower=lower)
     found = PROFILES.get(values.get('TITLE_ID') or '', DEFAULT)
     # Only modules the dump actually ships are linked.
-    modules = tuple(m for m in found['modules'] if module_path(game, m))
+    modules = tuple(m for m in found['modules'] if module_path(game, m, lower=lower))
     return {**found, 'modules': modules}

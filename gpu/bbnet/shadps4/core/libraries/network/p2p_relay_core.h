@@ -98,12 +98,20 @@ public:
     bool PrepareSend(std::uint32_t dest_addr_nbo, std::uint16_t dest_port_nbo,
                      std::int64_t now_ms, SendPlan* out) {
         out->ok = false;
-        if (self_member_ == 0) {
+        if (self_member_ == 0 || dest_addr_nbo == 0) {
             return false;
         }
         const auto snapshot = Snapshot();
-        const auto* dst =
-            P2PRelayPolicy::FindMemberByEndpoint(snapshot, dest_addr_nbo, dest_port_nbo);
+        // The game may address a member by an endpoint that is not complete: a member published
+        // with UDP port 0 still has an installed rule for the pair, and its member id (not the
+        // port) is what the relay header needs. MatchRuleDestination refuses to guess when the
+        // address alone does not identify exactly one member.
+        std::uint16_t dst_id = 0;
+        if (!P2PRelayPolicy::MatchRuleDestination(snapshot, dest_addr_nbo, dest_port_nbo,
+                                                  &dst_id)) {
+            return false;
+        }
+        const auto* dst = P2PRelayPolicy::FindMemberById(snapshot, dst_id);
         if (dst == nullptr || dst->id == self_member_ || dst->active) {
             return false;
         }

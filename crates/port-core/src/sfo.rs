@@ -161,7 +161,7 @@ pub fn load(path: &Path) -> io::Result<Result<Sfo, SfoError>> {
 /// The values of a game folder's `sce_sys/param.sfo`, or `{}` when it cannot be read
 /// (`patches.game_sfo`/`game_profiles.sfo_values`).
 pub fn game_sfo(game: &Path) -> Sfo {
-    match load(&game.join("sce_sys").join("param.sfo")) {
+    match load(&crate::game_files::file(game, "sce_sys/param.sfo")) {
         Ok(Ok(sfo)) => sfo,
         _ => Sfo::default(),
     }

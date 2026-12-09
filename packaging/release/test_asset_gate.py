@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -31,6 +32,8 @@ def load_gate():
     spec = importlib.util.spec_from_file_location("asset_gate", HERE / "asset-gate.py")
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
+    # @dataclass resolves the defining module through sys.modules.
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 

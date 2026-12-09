@@ -267,11 +267,16 @@ def login_reply_error(s, npid, title, token):
     msg = pfield(1, npid) + pfield(3, token) + pfield(4, title)
     payload = struct.pack("<I", len(msg)) + msg
     s.sendall(frame(0, 1, payload))
-    hdr = recv_exact(s, 15)
-    ptype, cmd, size, _ = struct.unpack("<BH I Q", hdr)
-    assert ptype == 1 and cmd == 0 and size >= 16, (ptype, cmd, size)
-    body = recv_exact(s, size - 15)
-    return body[0]
+    # The server may prepend Notification 12 (the per-session UDP binding token) before the
+    # login reply. It is a server->client notification, not the reply; skip it.
+    while True:
+        hdr = recv_exact(s, 15)
+        ptype, cmd, size, _ = struct.unpack("<BH I Q", hdr)
+        body = recv_exact(s, size - 15)
+        if ptype == 2:
+            continue
+        assert ptype == 1 and cmd == 0 and size >= 16, (ptype, cmd, size)
+        return body[0]
 
 
 def scenario_local_legacy_login():

@@ -86,30 +86,68 @@ void runtime_savedata_configure(const char *title) {
 }
 const char *runtime_savedata_title(void) { return title_id; }
 
+static int host_separator(char c) {
+#ifdef _WIN32
+    return c=='/' || c=='\\';
+#else
+    return c=='/';
+#endif
+}
+/* Creates `path` and its parents. The separators are the ones the path uses (an extended "\\?\"
+ * path has only '\'; elsewhere only '/') and its root ("C:", "\\server\share",
+ * "\\?\UNC\server\share") is skipped. */
 static int make_dirs(const char *path) {
     char buffer[700];
     snprintf(buffer,sizeof(buffer),"%s",path);
-    for (char *p=buffer+1;*p;++p) if (*p=='/') { *p=0; mkdir(buffer,0755); *p='/'; }
+    runtime_host_path(buffer);
+    for (char *p=buffer+runtime_host_root(buffer);*p;++p)
+        if (host_separator(*p)) { const char sep=*p; *p=0; mkdir(buffer,0755); *p=sep; }
     return mkdir(buffer,0755) && errno!=EEXIST ? -1 : 0;
+}
+static int title_shape9(const char *text) {
+    for (size_t i=0;i<4;++i) if (text[i]<'A' || text[i]>'Z') return 0;
+    for (size_t i=4;i<9;++i) if (text[i]<'0' || text[i]>'9') return 0;
+    return 1;
+}
+static int title_shape(const char *text) { return title_shape9(text) && text[9]==0; }
+/* The guest's TitleId becomes a directory name: 0 when there is none or it is empty (the API's
+ * "use the calling title", which the old root() also treated as the host title), 1 when a
+ * validated id was copied, -1 for a malformed non-empty one. Empty-as-default matters because
+ * a game may zero-fill the struct instead of passing NULL. The 10-byte field need not be
+ * NUL-terminated: read at most its size, then keep the nine characters a PS4 title id has. */
+static int title_arg(const TitleId *title, char out[11]) {
+    if (!title || title->data[0]==0) return 0;
+    if (strnlen(title->data,sizeof(title->data))<9) return -1;
+    memcpy(out,title->data,9); out[9]=0;
+    return title_shape9(out) ? 1 : -1;
 }
 static void root(int32_t user, const char *title, char *out, size_t size) {
     char profile[RUNTIME_PROFILE_ID_SIZE];
     runtime_profile_dir(user,profile);
-    snprintf(out,size,"%s/savedata/%s/%s",runtime_file_user_dir(),profile,title && *title ? title : title_id);
+    /* Only a validated title, or the host's own when it has the shape, becomes a component. */
+    const char *id=title && title_shape(title) ? title : title_shape(title_id) ? title_id : "UNKNOWN";
+    snprintf(out,size,"%s/savedata/%s/%s",runtime_file_user_dir(),profile,id);
+    runtime_host_path(out);
 }
 static int valid_name(const char *name, size_t max) {
     size_t n=strnlen(name,max);
     if (!n || n==max) return 0;
-    for (size_t i=0;i<n;++i) if (name[i]=='/' || name[i]=='\\' || (name[i]=='.' && (i==0 || name[i-1]=='.'))) return 0;
+    /* No separators and no parent component. */
+    for (size_t i=0;i<n;++i) {
+        if (name[i]=='/' || name[i]=='\\' || (name[i]=='.' && (i==0 || name[i-1]=='.'))) return 0;
+#ifdef _WIN32
+        if (name[i]==':') return 0; /* a drive letter or an NTFS stream on Windows */
+#endif
+    }
     return 1;
 }
 static void write_param(const char *meta, const Param *p) {
-    char path[700]; snprintf(path,sizeof(path),"%s/param.bin",meta);
+    char path[700]; snprintf(path,sizeof(path),"%s/param.bin",meta); runtime_host_path(path);
     FILE *f=fopen(path,"wb");
     if (f) { Param copy=*p; copy.mtime=time(NULL); fwrite(&copy,sizeof(copy),1,f); fclose(f); }
 }
 static int read_param(const char *meta, Param *p) {
-    char path[700]; snprintf(path,sizeof(path),"%s/param.bin",meta);
+    char path[700]; snprintf(path,sizeof(path),"%s/param.bin",meta); runtime_host_path(path);
     memset(p,0,sizeof(*p));
     FILE *f=fopen(path,"rb");
     if (!f) return -1;
@@ -132,7 +170,7 @@ int runtime_savedata_param(int32_t user, const char *dir, void *param) {
     if (!valid_name(dir,32)) return -1;
     char base[600], meta[680];
     root(user,NULL,base,sizeof(base));
-    snprintf(meta,sizeof(meta),"%s/%s.sce_sys",base,dir);
+    snprintf(meta,sizeof(meta),"%s/%s.sce_sys",base,dir); runtime_host_path(meta);
     return read_param(meta,(Param *)param);
 }
 /* Host path of a save's icon0.png (the location picture in the save dialog); 0 when named. */
@@ -140,7 +178,7 @@ int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size)
     if (!valid_name(dir,32)) return -1;
     char base[600];
     root(user,NULL,base,sizeof(base));
-    snprintf(out,size,"%s/%s.sce_sys/icon0.png",base,dir);
+    snprintf(out,size,"%s/%s.sce_sys/icon0.png",base,dir); runtime_host_path(out);
     return 0;
 }
 static ABI int32_t save_initialize(const void *param) { (void)param; initialized=1; return 0; }
@@ -154,8 +192,8 @@ static int32_t mount(int32_t user, const char *title, const DirName *dir, uint32
     if (!dir || !result || !valid_name(dir->data,sizeof(dir->data))) return ERR_PARAMETER;
     char base[600], host[640], meta[680];
     root(user,title,base,sizeof(base));
-    snprintf(host,sizeof(host),"%s/%s",base,dir->data);
-    snprintf(meta,sizeof(meta),"%s/%s.sce_sys",base,dir->data);
+    snprintf(host,sizeof(host),"%s/%s",base,dir->data); runtime_host_path(host);
+    snprintf(meta,sizeof(meta),"%s/%s.sce_sys",base,dir->data); runtime_host_path(meta);
     struct stat st;
     int exists=!stat(host,&st) && S_ISDIR(st.st_mode);
     if ((mode & MODE_CREATE) && exists) return ERR_EXISTS;
@@ -186,23 +224,33 @@ static int32_t mount(int32_t user, const char *title, const DirName *dir, uint32
 }
 static ABI int32_t save_mount(const Mount1 *m, MountResult *result) {
     if (!m) return ERR_PARAMETER;
-    return mount(m->user,m->title ? m->title->data : NULL,m->dir,m->mode,result);
+    char id[11];
+    const int titled=title_arg(m->title,id);
+    if (titled<0) return ERR_PARAMETER;
+    return mount(m->user,titled ? id : NULL,m->dir,m->mode,result);
 }
 static ABI int32_t save_mount2(const Mount2 *m, MountResult *result) {
     if (!m) return ERR_PARAMETER;
     return mount(m->user,NULL,m->dir,m->mode,result);
 }
 static int slot_of(const MountPoint *point) {
-    if (!point || strncmp(point->data,"/savedata",9)) return -1;
-    int slot=atoi(point->data+9);
-    return slot>=0 && slot<SLOTS && slots[slot].used ? slot : -1;
+    if (!point || strnlen(point->data,sizeof(point->data))>=sizeof(point->data)) return -1;
+    if (strncmp(point->data,"/savedata",9)) return -1;
+    const long slot=strtol(point->data+9,NULL,10);
+    return slot>=0 && slot<SLOTS && slots[slot].used ? (int)slot : -1;
 }
 static ABI int32_t save_no_backup(const void *param) { return param ? ERR_NOT_FOUND : ERR_PARAMETER; }
 static ABI int32_t save_umount(const MountPoint *point) {
     if (!initialized) return ERR_NOT_INITIALIZED;
     pthread_mutex_lock(&lock);
     int slot=slot_of(point);
-    if (slot>=0) { runtime_file_unmount(point->data); slots[slot].used=0; }
+    if (slot>=0) {
+        /* Unmount the canonical name, not the guest's 16-byte field. */
+        char name[16];
+        snprintf(name,sizeof(name),"/savedata%d",slot);
+        runtime_file_unmount(name);
+        slots[slot].used=0;
+    }
     pthread_mutex_unlock(&lock);
     return slot>=0 ? 0 : ERR_NOT_FOUND;
 }
@@ -262,7 +310,7 @@ static ABI int32_t save_icon(const MountPoint *point, const Icon *icon) {
     int slot=slot_of(point);
     int32_t r=ERR_NOT_MOUNTED;
     if (slot>=0) {
-        char path[700]; snprintf(path,sizeof(path),"%s/icon0.png",slots[slot].meta);
+        char path[700]; snprintf(path,sizeof(path),"%s/icon0.png",slots[slot].meta); runtime_host_path(path);
         FILE *f=fopen(path,"wb");
         r=f && fwrite(icon->buffer,1,icon->data_size,f)==icon->data_size ? 0 : ERR_INTERNAL;
         if (f) fclose(f);
@@ -273,10 +321,13 @@ static ABI int32_t save_icon(const MountPoint *point, const Icon *icon) {
 static ABI int32_t save_delete(const Delete *d) {
     if (!initialized) return ERR_NOT_INITIALIZED;
     if (!d || !d->dir || !valid_name(d->dir->data,sizeof(d->dir->data))) return ERR_PARAMETER;
+    char id[11];
+    const int titled=title_arg(d->title,id);
+    if (titled<0) return ERR_PARAMETER;
     char base[600], host[640], meta[680];
-    root(d->user,d->title ? d->title->data : NULL,base,sizeof(base));
-    snprintf(host,sizeof(host),"%s/%s",base,d->dir->data);
-    snprintf(meta,sizeof(meta),"%s/%s.sce_sys",base,d->dir->data);
+    root(d->user,titled ? id : NULL,base,sizeof(base));
+    snprintf(host,sizeof(host),"%s/%s",base,d->dir->data); runtime_host_path(host);
+    snprintf(meta,sizeof(meta),"%s/%s.sce_sys",base,d->dir->data); runtime_host_path(meta);
     struct stat st;
     if (stat(host,&st)) return ERR_NOT_FOUND;
     remove_tree(host);
@@ -302,18 +353,25 @@ static int compare(const void *a, const void *b) {
 static ABI int32_t save_search(const SearchCond *cond, SearchResult *result) {
     if (!initialized) return ERR_NOT_INITIALIZED;
     if (!cond || !result) return ERR_PARAMETER;
-    printf("Runtime: save data search '%s'\n",cond->dir ? cond->dir->data : "*");
+    char id[11], pattern[33];
+    const int titled=title_arg(cond->title,id);
+    if (titled<0) return ERR_PARAMETER;
+    /* DirName is 32 bytes with no guaranteed NUL: the pattern is never a path, but like()
+     * and the log line read it as a string. */
+    const size_t dn=cond->dir ? strnlen(cond->dir->data,sizeof(cond->dir->data)) : 0;
+    memcpy(pattern,cond->dir ? cond->dir->data : "",dn); pattern[dn]=0;
+    printf("Runtime: save data search '%s'\n",dn ? pattern : "*");
     char base[600];
-    root(cond->user,cond->title ? cond->title->data : NULL,base,sizeof(base));
+    root(cond->user,titled ? id : NULL,base,sizeof(base));
     Entry *entries=NULL; size_t count=0, capacity=0;
     DIR *d=opendir(base);
     for (struct dirent *e; d && (e=readdir(d));) {
         size_t n=strlen(e->d_name);
         if (e->d_name[0]=='.' || n>=32 || (n>8 && !strcmp(e->d_name+n-8,".sce_sys"))) continue;
-        if (cond->dir && cond->dir->data[0] && !like(e->d_name,cond->dir->data)) continue;
+        if (cond->dir && pattern[0] && !like(e->d_name,pattern)) continue;
         if (count==capacity) { capacity=capacity ? capacity*2 : 16; entries=realloc(entries,capacity*sizeof(*entries)); }
         snprintf(entries[count].name,32,"%s",e->d_name);
-        char meta[680]; snprintf(meta,sizeof(meta),"%s/%s.sce_sys",base,e->d_name);
+        char meta[680]; snprintf(meta,sizeof(meta),"%s/%s.sce_sys",base,e->d_name); runtime_host_path(meta);
         read_param(meta,&entries[count].param);
         ++count;
     }
@@ -341,12 +399,12 @@ static int32_t memory_setup_existed(int32_t user, uint64_t size, const Param *pa
     if (!size) return ERR_PARAMETER;
     char base[600], dir[640];
     root(user,NULL,base,sizeof(base));
-    snprintf(dir,sizeof(dir),"%s.memory",base);
+    snprintf(dir,sizeof(dir),"%s.memory",base); runtime_host_path(dir);
     if (make_dirs(dir)) return ERR_INTERNAL;
     /* The plugin may replace memory.dat here; it must be final before the game reads it. */
     plugins_saves_loading(dir);
     pthread_mutex_lock(&lock);
-    snprintf(memory_path,sizeof(memory_path),"%s/memory.dat",dir);
+    snprintf(memory_path,sizeof(memory_path),"%s/memory.dat",dir); runtime_host_path(memory_path);
     FILE *f=fopen(memory_path,"r+b");
     if (!f) f=fopen(memory_path,"w+b");
     int32_t r=ERR_INTERNAL;

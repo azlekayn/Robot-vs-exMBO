@@ -43,9 +43,11 @@ MINGW*|MSYS*)
     bash packaging/windows/cross-build.sh
     exes=out/win/build
     dlls=out/win/root/clang64/bin
-    # The builder's home folder stays out of the launcher's panic paths.
+    # The builder's home folder and the workspace path stay out of the launcher's panic paths:
+    # the checkout's absolute path is otherwise embedded by
+    # `file!()`/panic paths and check_package.py rejects the exe.
     CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=${CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER:-x86_64-w64-mingw32-gcc} \
-    CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="--remap-path-prefix=$HOME=~" \
+    CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="--remap-path-prefix=$PWD=/src --remap-path-prefix=$HOME=~" \
         bash -c "cd launcher-rust && cargo build --release --target x86_64-pc-windows-gnu"
     launcher=launcher-rust/target/x86_64-pc-windows-gnu/release/exmbo-launcher.exe
     ;;

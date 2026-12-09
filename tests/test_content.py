@@ -39,3 +39,7 @@ class ContentTests(unittest.TestCase):
 
     def test_other_modules_are_counted_independently(self):
         r=self.run_case('--unknown');self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+
+    def test_installed_add_ons_are_listed_mounted_and_keyed(self):
+        r=self.run_case('--addons');self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+        self.assertIn('PASS: add-ons listed',r.stdout)

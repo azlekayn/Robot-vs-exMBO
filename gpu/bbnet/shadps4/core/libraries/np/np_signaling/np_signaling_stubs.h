@@ -17,6 +17,8 @@ struct TransportHooks {
     u16 (*configured_port)() = nullptr;
     u32 (*advertised_addr)() = nullptr;
     bool (*ensure_transport)() = nullptr;
+    // Per-session UDP binding token issued over the authenticated TCP session (0 = none).
+    u64 (*session_token)() = nullptr;
 };
 void SetTransportHooks(const TransportHooks& hooks);
 
@@ -40,6 +42,8 @@ void SetMmServerEndpoint(u32 addr, u16 udp_port);
 
 bool ResolvePeer(std::string_view online_id, u32* out_addr, u16* out_port);
 bool Matching2Enabled();
+// The per-session UDP binding token (0 when the hook is unset or the server issued none).
+u64 SessionToken();
 u32 MmServerAddr();
 u16 MmServerUdpPort();
 

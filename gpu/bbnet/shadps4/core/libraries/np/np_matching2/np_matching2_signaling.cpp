@@ -6,12 +6,16 @@
 #include <cassert>
 #include <chrono>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
+#include <vector>
 
 #include "common/logging/log.h"
 #include "core/libraries/network/net.h"
@@ -29,8 +33,10 @@ namespace Libraries::Np::NpMatching2 {
 namespace {
 
 // The handshake retry cadence, timeout and resolve/log throttles live in P2PHandshakePolicy so
-// they can be unit-tested; kMatching2StunPingInterval stays here.
+// they can be unit-tested; kMatching2StunPingInterval stays here. The handshake worker is also the
+// control-datagram/scan loop, so its resolver wait is short (review v4-4).
 constexpr auto kMatching2StunPingInterval = std::chrono::seconds(5);
+constexpr u32 kEndpointResolveTimeoutMs = 1'000;
 
 // Milliseconds from a monotonic epoch, 0 meaning "unset". P2PHandshakePolicy works in this unit
 // so the pacing rule can be unit-tested without a clock.
@@ -43,6 +49,22 @@ std::int64_t NowMs() {
 std::atomic<bool> g_matching2_stop{false};
 std::mutex g_matching2_thread_mutex;
 std::thread g_matching2_thread;
+
+// Restarts requested by the ShadNet notification thread. The handshake worker drains this queue
+// and runs the blocking resolve itself, so notification delivery is never stalled by a slow
+// matching server. Producers are deduped (a repeated 0x1107 for the same member moves the entry
+// to the back) and the queue is hard-capped: the oldest request is dropped first (review v4-4).
+constexpr std::size_t kMaxPendingRestarts = 64;
+std::mutex g_restart_mutex;
+std::deque<std::tuple<u32, u64, u16>> g_pending_restarts;
+
+std::vector<std::tuple<u32, u64, u16>> TakePendingRestarts() {
+    std::lock_guard lock(g_restart_mutex);
+    std::vector<std::tuple<u32, u64, u16>> out(g_pending_restarts.begin(),
+                                               g_pending_restarts.end());
+    g_pending_restarts.clear();
+    return out;
+}
 
 enum class Matching2HandshakeKind : u8 {
     Offer = 1,
@@ -122,13 +144,31 @@ bool ShouldConnectToPeer(const RoomCache& room, OrbisNpMatching2RoomMemberId sel
     return true;
 }
 
-bool ResolvePeerEndpoint(const MemberCache& member, PeerInfo& peer) {
-    if (peer.addr != 0 && peer.port != 0) {
+bool ResolvePeerEndpoint(const MemberCache& member, PeerInfo& peer, bool refresh_cached,
+                         u64 room_id, bool* out_from_server = nullptr,
+                         bool* out_not_addressable = nullptr) {
+    if (out_from_server) *out_from_server = false;
+    if (out_not_addressable) *out_not_addressable = false;
+    // A cached endpoint is only usable when it belongs to this room: a value learned in a previous
+    // room names a NAT mapping for a peer session that is over. `AdoptServerPeerEndpoint` already
+    // refuses such a value; this makes the dial/fallback path honour the same rule.
+    const bool have_cached = P2PHandshakePolicy::UsableCachedEndpoint(
+        peer.addr, peer.port, peer.endpoint_room_id, room_id);
+    const std::int64_t now_ms = NowMs();
+    // The client member cache is only a server snapshot. A stale complete copy must not be
+    // dialled or used as a fallback (review v3-2).
+    const bool member_complete =
+        P2PHandshakePolicy::UsableEndpoint(member.addr, member.port) &&
+        (P2PHandshakePolicy::MemberEndpointFresh(member.endpoint_seen_ms, now_ms) ||
+         P2PHandshakePolicy::MemberEndpointFresh(peer.endpoint_confirmed_ms, now_ms));
+    if (have_cached && !refresh_cached) {
         return true; // learned from this member's own handshake, or from an earlier advertisement
     }
-    if (member.addr != 0 && member.port != 0) {
-        peer.addr = member.addr;
-        peer.port = member.port;
+    // A non-fresh attempt may use a fresh complete member-cache copy directly. A fresh attempt
+    // must ask the server first (review v2-4).
+    if (P2PHandshakePolicy::MemberEndpointShortcut(refresh_cached, have_cached,
+                                                    member_complete)) {
+        AdoptResolvedPeerEndpoint(peer, room_id, member.addr, member.port);
         if (peer.online_id.data[0] == 0) {
             peer.online_id = member.np_id.handle;
         }
@@ -139,26 +179,87 @@ bool ResolvePeerEndpoint(const MemberCache& member, PeerInfo& peer) {
     }
 
     // A port of 0 is "the matching server has not learned this member's UDP mapping yet", not an
-    // address. Ask it again, but no faster than kResolveRetryMs: RequestSignalingInfos blocks for
-    // up to 5 s while the handshake retries every 350 ms, so an unresolved member used to stall
-    // the whole worker (and log thousands of identical lines).
-    const std::string online_id(member.np_id.handle.data);
-    const std::int64_t now_ms = NowMs();
-    if (!online_id.empty() &&
-        P2PHandshakePolicy::MayResolve(now_ms, peer.last_resolve_ms)) {
+    // address. A cached endpoint is not trusted forever either: a fresh attempt (join, rejoin, or
+    // a pair that expired) re-asks the server, because the cached one may be from the previous
+    // room/session or from a NAT mapping that has since changed. The request is throttled by
+    // kResolveRetryMs: RequestSignalingInfos blocks for up to 5 s while the handshake retries
+    // every 350 ms, so an unresolved member used to stall the whole worker.
+    const u16 old_port = Libraries::Net::sceNetNtohs(peer.port);
+    const bool old_known = have_cached;
+    bool server_answered = false;
+    bool server_not_addressable = false;
+    if (P2PHandshakePolicy::ShouldRefreshEndpoint(refresh_cached, have_cached, now_ms,
+                                                  peer.last_resolve_ms)) {
         peer.last_resolve_ms = now_ms;
+        const std::string online_id(member.np_id.handle.data);
         u32 resolved_addr = 0;
         u16 resolved_port = 0;
-        if (RequestSignalingInfos(online_id, &resolved_addr, &resolved_port) &&
-            resolved_addr != 0 && resolved_port != 0) {
-            peer.addr = resolved_addr;
-            peer.port = resolved_port;
+        const auto status = online_id.empty()
+                                ? SignalingInfoStatus::kFailed
+                                : RequestSignalingInfosDetailed(online_id, &resolved_addr,
+                                                                &resolved_port,
+                                                                kEndpointResolveTimeoutMs);
+        if (status == SignalingInfoStatus::kOk &&
+            P2PHandshakePolicy::UsableEndpoint(resolved_addr, resolved_port)) {
+            server_answered = true;
+            if (out_from_server) *out_from_server = true;
+            const bool changed = !old_known || resolved_addr != peer.addr ||
+                                 resolved_port != peer.port;
+            // Stamp the fresh answer with this room so the room-aware return below accepts it;
+            // without this a port-0 first resolve would be rejected (review v2-4).
+            AdoptResolvedPeerEndpoint(peer, room_id, resolved_addr, resolved_port);
             LOG_INFO(Lib_NpMatching2,
-                     "Matching2 signaling: endpoint learned from the matching server member={}",
-                     peer.member_id);
+                     "Matching2 signaling: endpoint learned from the matching server member={} "
+                     "changed={}",
+                     peer.member_id, changed);
+            if (sanctuary_net_diag_enabled() && (!old_known || changed)) {
+                const std::string member_alias =
+                    sanctuary_net_diag_alias("member", peer.member_id);
+                const std::string fields = "\"member\":\"" + member_alias +
+                                           "\",\"source\":\"server\",\"old_known\":" +
+                                           (old_known ? "true" : "false") + ",\"old_port\":" +
+                                           std::to_string(old_known ? old_port : 0) +
+                                           ",\"port\":" +
+                                           std::to_string(Libraries::Net::sceNetNtohs(peer.port));
+                sanctuary_net_diag_peer_event("signaling",
+                                              old_known ? "endpoint_updated"
+                                                        : "endpoint_published",
+                                              peer.addr, peer.port, fields.c_str());
+            }
+        } else if (status == SignalingInfoStatus::kNotAddressable) {
+            // The server explicitly says the member has no live endpoint. Do not resurrect an
+            // old member/cached copy after it (review v3-1).
+            server_answered = true;
+            server_not_addressable = true;
+            if (out_not_addressable) *out_not_addressable = true;
         }
     }
-    return peer.addr != 0 && peer.port != 0;
+    const bool post_refresh_cached = P2PHandshakePolicy::UsableCachedEndpoint(
+        peer.addr, peer.port, peer.endpoint_room_id, room_id);
+    const bool member_complete_now =
+        P2PHandshakePolicy::UsableEndpoint(member.addr, member.port) &&
+        (P2PHandshakePolicy::MemberEndpointFresh(member.endpoint_seen_ms, NowMs()) ||
+         P2PHandshakePolicy::MemberEndpointFresh(peer.endpoint_confirmed_ms, NowMs()));
+    // The member copy is only a fallback when the server did not answer and the post-refresh
+    // cache is still empty. A successful server answer always wins.
+    if (P2PHandshakePolicy::ShouldUseMemberFallback(server_answered, post_refresh_cached,
+                                                     member_complete_now)) {
+        AdoptResolvedPeerEndpoint(peer, room_id, member.addr, member.port);
+        if (peer.online_id.data[0] == 0) {
+            peer.online_id = member.np_id.handle;
+        }
+        return true;
+    }
+    if (server_not_addressable &&
+        P2PHandshakePolicy::ShouldClearPeerEndpointOnNotAddressable(peer.endpoint_learned)) {
+        // The server's "no live binding" is authoritative for its own copy, not for an endpoint
+        // the peer is actively sending from (review v4-2).
+        peer.addr = 0;
+        peer.port = 0;
+        peer.endpoint_room_id = 0;
+    }
+    return P2PHandshakePolicy::ShouldReturnResolvedEndpoint(
+        server_answered, server_not_addressable, post_refresh_cached);
 }
 
 void MarkMatching2PeerActive(ContextObject& ctx, OrbisNpMatching2RoomId room_id,
@@ -184,8 +285,21 @@ void MarkMatching2PeerActive(ContextObject& ctx, OrbisNpMatching2RoomId room_id,
         if (port != 0) {
             peer.port = port;
         }
+        if (peer.addr != 0 && peer.port != 0) {
+            peer.endpoint_room_id = room_id;
+        }
         const bool first_active = peer.status != kMatching2ConnActive;
         peer.status = kMatching2ConnActive;
+        // A direct link is live evidence: refresh the peer and member endpoint stamps so a stable
+        // pair is never aged out (review v4-2).
+        const std::int64_t confirmed_ms = NowMs();
+        peer.endpoint_confirmed_ms = confirmed_ms;
+        if (const auto room_it = ctx.room_cache.find(room_id); room_it != ctx.room_cache.end()) {
+            if (const auto member_it = room_it->second.members.find(member_id);
+                member_it != room_it->second.members.end()) {
+                member_it->second.endpoint_seen_ms = confirmed_ms;
+            }
+        }
         peer.handshake_started = true;
         peer.handshake_expired = false; // established: this attempt did not expire
         peer.handshake_started_ms = 0; // established: the expiry clock no longer applies
@@ -242,14 +356,18 @@ bool SendMatching2Handshake(ContextObject& ctx, OrbisNpMatching2RoomId room_id,
 
     /* RequestSignalingInfos may wait for the server: resolve without the context lock. Every
      * attempt counts for pacing, including one that cannot resolve an endpoint. */
-    const bool resolved = ResolvePeerEndpoint(member, peer);
+    bool from_server = false;
+    bool not_addressable = false;
+    const bool resolved = ResolvePeerEndpoint(member, peer, /*refresh_cached=*/false, room_id,
+                                              &from_server, &not_addressable);
     u32 dest_addr = 0;
     u16 dest_port = 0;
     bool standard_candidate = false;
     if (resolved) {
         dest_addr = peer.addr;
         dest_port = peer.port;
-    } else if (P2PHandshakePolicy::UseStandardPortCandidate(member.addr, member.port)) {
+    } else if (!not_addressable &&
+               P2PHandshakePolicy::UseStandardPortCandidate(member.addr, member.port)) {
         // The server named the member's IP but not its UDP port yet. The standard P2P port is the
         // one candidate that is always safe to try: it is what the game self-checks and what a
         // host maps, so an address-filtering NAT can still deliver our Offer. The peer's reply
@@ -279,12 +397,43 @@ bool SendMatching2Handshake(ContextObject& ctx, OrbisNpMatching2RoomId room_id,
         if (peer_it == ctx.peers.end()) {
             return false;
         }
+        if (from_server) {
+            auto member_it = room_it->second.members.find(member_id);
+            if (member_it != room_it->second.members.end()) {
+                member_it->second.addr = peer.addr;
+                member_it->second.port = peer.port;
+                member_it->second.endpoint_seen_ms = NowMs();
+            }
+        } else if (not_addressable) {
+            // The server explicitly says its own binding is gone: clear the member snapshot so it
+            // is not used as a fallback. An endpoint the member is actively sending from stays
+            // (review v4-2).
+            auto member_it = room_it->second.members.find(member_id);
+            if (member_it != room_it->second.members.end()) {
+                member_it->second.addr = 0;
+                member_it->second.port = 0;
+                member_it->second.endpoint_seen_ms = 0;
+            }
+            if (P2PHandshakePolicy::ShouldClearPeerEndpointOnNotAddressable(
+                    peer_it->second.endpoint_learned)) {
+                peer_it->second.addr = 0;
+                peer_it->second.port = 0;
+                peer_it->second.endpoint_room_id = 0;
+            }
+        }
         const std::int64_t now_ms = NowMs();
         peer_it->second.last_attempt_ms = now_ms;
         peer_it->second.last_resolve_ms = peer.last_resolve_ms;
         if (resolved) {
-            peer_it->second.addr = peer.addr;
-            peer_it->second.port = peer.port;
+            // An inbound Offer that arrived while the server request was in flight taught us the
+            // member's own source endpoint; that is strictly better than the server's advertised
+            // one and must not be overwritten by the older copy.
+            if (P2PHandshakePolicy::ShouldAdoptResolvedEndpoint(
+                    peer_it->second.endpoint_learned, peer.addr, peer.port)) {
+                peer_it->second.addr = peer.addr;
+                peer_it->second.port = peer.port;
+                peer_it->second.endpoint_room_id = room_id;
+            }
             peer_it->second.online_id = peer.online_id;
         }
         if (kind == Matching2HandshakeKind::Check) {
@@ -482,9 +631,25 @@ void HandleMatching2HandshakePacket(u32 from_addr, u16 from_port,
             peer.addr = observed_addr;
             peer.port = observed_port;
             peer.endpoint_learned = true;
+            peer.endpoint_room_id = room_id;
             learn_endpoint = true;
             learn_from_addr = member_it->second.addr;
             learn_from_port = member_it->second.port;
+            if (sanctuary_net_diag_enabled()) {
+                const std::string member_alias = sanctuary_net_diag_alias("member", member_id);
+                const std::string fields = "\"member\":\"" + member_alias +
+                                           "\",\"source\":\"offer\",\"old_known\":" +
+                                           (member_it->second.port != 0 ? "true" : "false") +
+                                           ",\"old_port\":" +
+                                           std::to_string(
+                                               Net::sceNetNtohs(member_it->second.port)) +
+                                           ",\"port\":" +
+                                           std::to_string(Net::sceNetNtohs(observed_port));
+                sanctuary_net_diag_peer_event(
+                    "signaling",
+                    member_it->second.port != 0 ? "endpoint_updated" : "endpoint_published",
+                    observed_addr, observed_port, fields.c_str());
+            }
         }
         if (kind == Matching2HandshakeKind::Accept) {
             peer.sent_check = true;
@@ -767,6 +932,9 @@ void Matching2RelayPass(ContextObject& ctx, std::int64_t now_ms) {
     if (snap.bump_epoch) {
         Net::P2PRelayBumpEpoch();
     }
+    bool configure_attempted = false;
+    bool configure_accepted = false;
+    u64 configure_epoch = 0;
     if (snap.clear_transport) {
         Net::P2PRelayClear();
     } else if (snap.configure) {
@@ -774,11 +942,13 @@ void Matching2RelayPass(ContextObject& ctx, std::int64_t now_ms) {
         // the roster it bumps once, so the value is epoch_before + 1; any other bump that raced
         // us (a context destroy/clear) makes that value stale and the configure is refused
         // (safe failure, rebuilt next pass).
-        const u64 epoch = snap.bump_epoch ? epoch_before + 1 : epoch_before;
-        Net::P2PRelayConfigure(snap.self_member, snap.room_id, epoch,
-                               snap.members.data(), static_cast<u32>(snap.members.size()),
-                               snap.rules.data(), static_cast<u32>(snap.rules.size()),
-                               snap.grants.data(), static_cast<u32>(snap.grants.size()));
+        configure_epoch = snap.bump_epoch ? epoch_before + 1 : epoch_before;
+        configure_attempted = true;
+        configure_accepted = Net::P2PRelayConfigure(
+            snap.self_member, snap.room_id, configure_epoch, snap.members.data(),
+            static_cast<u32>(snap.members.size()), snap.rules.data(),
+            static_cast<u32>(snap.rules.size()), snap.grants.data(),
+            static_cast<u32>(snap.grants.size()));
     }
     if (sanctuary_net_diag_enabled()) {
         for (const auto& event : snap.selected) {
@@ -797,6 +967,34 @@ void Matching2RelayPass(ContextObject& ctx, std::int64_t now_ms) {
                                      ("\"room\":\"" + room_alias + "\",\"member\":\"" +
                                       member_alias + "\"")
                                          .c_str());
+        }
+        for (const auto& skip : snap.skips) {
+            const std::string room_alias = sanctuary_net_diag_alias("room", skip.room_id);
+            const std::string member_alias = sanctuary_net_diag_alias("member", skip.dst);
+            const std::string fields =
+                "\"room\":\"" + room_alias + "\",\"member\":\"" + member_alias +
+                "\",\"reason\":\"" + RelaySkipReasonName(skip.reason) +
+                "\",\"wait_ms\":" + std::to_string(skip.wait_ms) +
+                ",\"candidates\":" + std::to_string(skip.candidates);
+            sanctuary_net_diag_event("signaling", "relay_skip", fields.c_str());
+        }
+        if (configure_attempted) {
+            const std::string room_alias = sanctuary_net_diag_alias("room", snap.room_id);
+            const std::string fields =
+                "\"room\":\"" + room_alias + "\",\"epoch\":" +
+                std::to_string(configure_epoch) + ",\"accepted\":" +
+                (configure_accepted ? "true" : "false") +
+                ",\"reason\":\"" +
+                (configure_accepted
+                     ? std::string("ok")
+                     : std::string(snap.members.size() > 32 || snap.rules.size() > 32 ||
+                                           snap.grants.size() > 64
+                                       ? "bounds"
+                                       : "epoch")) +
+                "\",\"members\":" + std::to_string(snap.members.size()) +
+                ",\"rules\":" + std::to_string(snap.rules.size()) +
+                ",\"grants\":" + std::to_string(snap.grants.size());
+            sanctuary_net_diag_event("signaling", "relay_configure", fields.c_str());
         }
         u16 from_member = 0;
         u16 via_member = 0;
@@ -823,6 +1021,20 @@ void Matching2HandshakeThreadMain() {
     auto last_stun_ping = std::chrono::steady_clock::time_point{};
     auto last_relay_pass = std::chrono::steady_clock::time_point{};
     while (!g_matching2_stop.load(std::memory_order_acquire)) {
+        // Run queued 0x1107 restarts here, not on the ShadNet notification thread; each may
+        // block on RequestSignalingInfos for up to 5 s.
+        for (const auto& [ctx_id, room_id, member_id] : TakePendingRestarts()) {
+            // Stop may be set while the batch runs (Stop clears the queue, but a producer can
+            // re-add before the join); do not start a resolve after the request to stop.
+            if (g_matching2_stop.load(std::memory_order_acquire)) {
+                break;
+            }
+            ContextObject* restart_ctx = ContextManager::Instance().Get(
+                static_cast<OrbisNpMatching2ContextId>(ctx_id));
+            if (restart_ctx) {
+                StartMatching2PeerHandshake(*restart_ctx, room_id, member_id);
+            }
+        }
         // The same channel carries fixed-size handshake packets, link reports and relay
         // assignments; dispatch on the type byte after the shared magic.
         u8 datagram[256]{};
@@ -861,6 +1073,21 @@ void Matching2HandshakeThreadMain() {
                         sanctuary_net_diag_peer_event(
                             "signaling", "p2p_teardown", due.peer.addr, due.peer.port,
                             "\"state\":\"inactive\",\"reason\":\"timeout\",\"budget_ms\":10000");
+                        // The learned endpoint is no longer trusted after the budget; the peer
+                        // falls back to the server's current one. Alias only: the peer alias is a
+                        // salted hash of the endpoint, and only the port class is logged.
+                        const std::string member_alias =
+                            sanctuary_net_diag_alias("member", due.member_id);
+                        const std::string fields =
+                            "\"member\":\"" + member_alias +
+                            "\",\"source\":\"expire\",\"learned_cleared\":" +
+                            (due.cleared_learned ? "true" : "false") + ",\"port\":" +
+                            std::to_string(Libraries::Net::sceNetNtohs(due.cleared_port));
+                        // Report the endpoint that expired, not the room fallback it was
+                        // replaced with (the scan already applied the fallback).
+                        sanctuary_net_diag_peer_event("signaling", "endpoint_expired",
+                                                      due.cleared_addr, due.cleared_port,
+                                                      fields.c_str());
                     }
                     LOG_INFO(Lib_NpMatching2,
                              "Matching2 signaling: peer timed out ctx={} room={} member={} "
@@ -875,6 +1102,15 @@ void Matching2HandshakeThreadMain() {
                                        due.peer.sent_check ? Matching2HandshakeKind::Check
                                                            : Matching2HandshakeKind::Offer,
                                        due.peer.sent_check ? due.peer.nonce : 0);
+            }
+            // Keep a stable, unlinked peer's server snapshot from ageing out: re-resolve before
+            // the 20 s gate would hold it out (review v4-2). The resolver stamps the member copy
+            // when the server answers, so this runs at most once per refresh window.
+            for (const auto member_id : scan.refresh) {
+                if (g_matching2_stop.load(std::memory_order_acquire)) {
+                    break;
+                }
+                RefreshMatching2MemberEndpoint(*ctx, scan.room_id, member_id);
             }
         }
         if (should_stun_ping) {
@@ -937,8 +1173,19 @@ bool SendMatching2StunPing(const ContextObject& ctx) {
     std::memcpy(ping.online_id, online_id.data, ORBIS_NP_ONLINEID_MAX_LENGTH);
     ping.local_ip = NpSignaling::Stubs::AdvertisedAddr();
 
-    const int rc =
-        NpSignaling::Stubs::SignalingSendTo(&ping, sizeof(ping), server_addr, server_udp);
+    // The binding token from the authenticated TCP session follows the legacy 21-byte head, so
+    // only this session can create or move the server's binding for us.
+    u8 buf[sizeof(Matching2StunPing) + sizeof(u64)];
+    std::memcpy(buf, &ping, sizeof(ping));
+    size_t len = sizeof(ping);
+    const u64 token = NpSignaling::Stubs::SessionToken();
+    if (token != 0) {
+        for (int i = 0; i < 8; ++i)
+            buf[len + i] = static_cast<u8>(token >> (8 * i));
+        len += 8;
+    }
+    const int rc = NpSignaling::Stubs::SignalingSendTo(buf, static_cast<u32>(len), server_addr,
+                                                       server_udp);
     LOG_DEBUG(Lib_NpMatching2,
               "Matching2 STUN ping: ctx={} online_id='{}' server={:#x}:{} local_ip={:#x} rc={}",
               ctx_id, OnlineIdToString(online_id), server_addr,
@@ -965,8 +1212,58 @@ void QueueMatching2SignalingEvent(ContextObject& ctx, OrbisNpMatching2RoomId roo
     ScheduleEvent(std::move(ev));
 }
 
-void StartMatching2PeerHandshake(ContextObject& ctx, OrbisNpMatching2RoomId room_id,
-                                 OrbisNpMatching2RoomMemberId member_id) {
+void ConfirmMatching2EndpointTraffic(u32 src_addr_nbo, u16 src_port_nbo) {
+    if (src_addr_nbo == 0 || src_port_nbo == 0) {
+        return;
+    }
+    const std::int64_t now_ms = NowMs();
+    for (u32 id = 1; id <= ContextManager::kMaxContexts; ++id) {
+        ContextObject* ctx =
+            ContextManager::Instance().Get(static_cast<OrbisNpMatching2ContextId>(id));
+        if (!ctx) {
+            continue;
+        }
+        std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
+        if (ctx->room_id == 0) {
+            continue;
+        }
+        if (const auto room_it = ctx->room_cache.find(ctx->room_id);
+            room_it != ctx->room_cache.end()) {
+            for (auto& [member_id, member] : room_it->second.members) {
+                if (member.addr == src_addr_nbo && member.port == src_port_nbo) {
+                    member.endpoint_seen_ms = now_ms;
+                }
+            }
+        }
+        for (auto& [member_id, peer] : ctx->peers) {
+            if (peer.addr == src_addr_nbo && peer.port == src_port_nbo) {
+                peer.endpoint_confirmed_ms = now_ms;
+            }
+        }
+    }
+}
+
+void QueueMatching2PeerHandshakeRestart(u32 ctx_id, OrbisNpMatching2RoomId room_id,
+                                        OrbisNpMatching2RoomMemberId member_id) {
+    std::lock_guard lock(g_restart_mutex);
+    const auto entry = std::make_tuple(ctx_id, static_cast<u64>(room_id),
+                                       static_cast<u16>(member_id));
+    const auto it = std::find(g_pending_restarts.begin(), g_pending_restarts.end(), entry);
+    if (it != g_pending_restarts.end()) {
+        g_pending_restarts.erase(it);
+    }
+    g_pending_restarts.push_back(entry);
+    while (g_pending_restarts.size() > kMaxPendingRestarts) {
+        g_pending_restarts.pop_front();
+    }
+}
+
+// Shared by the real handshake start and by the periodic endpoint refresh: `restart_handshake`
+// false re-resolves and updates the caches without touching the pending/expiry clock or sending an
+// Offer, so a keepalive refresh cannot extend a dead pair's budget (review v4-2/v4-4).
+static void StartMatching2PeerHandshakeImpl(ContextObject& ctx, OrbisNpMatching2RoomId room_id,
+                                            OrbisNpMatching2RoomMemberId member_id,
+                                            bool restart_handshake) {
     MemberCache member{};
     PeerInfo peer{};
     u32 ctx_id = 0;
@@ -991,8 +1288,13 @@ void StartMatching2PeerHandshake(ContextObject& ctx, OrbisNpMatching2RoomId room
     }
 
     Net::EnsureP2PTransport();
-    /* RequestSignalingInfos may wait: resolve outside the context lock. */
-    ResolvePeerEndpoint(member, peer);
+    /* RequestSignalingInfos may wait: resolve outside the context lock. A fresh attempt
+     * re-asks the server even when an endpoint is cached (the cached one may belong to a previous
+     * room/session); the cached value is kept only if the request fails. */
+    bool from_server = false;
+    bool not_addressable = false;
+    const bool resolved = ResolvePeerEndpoint(member, peer, /*refresh_cached=*/true, room_id,
+                                              &from_server, &not_addressable);
 
     u32 peer_addr = 0;
     u16 peer_port = 0;
@@ -1010,31 +1312,81 @@ void StartMatching2PeerHandshake(ContextObject& ctx, OrbisNpMatching2RoomId room
         if (peer_it == ctx.peers.end()) {
             return; /* the room was torn down while the endpoint resolved */
         }
-        peer_it->second.addr = peer.addr;
-        peer_it->second.port = peer.port;
+        if (from_server) {
+            auto member_it = room_it->second.members.find(member_id);
+            if (member_it != room_it->second.members.end()) {
+                member_it->second.addr = peer.addr;
+                member_it->second.port = peer.port;
+                member_it->second.endpoint_seen_ms = NowMs();
+            }
+        } else if (not_addressable) {
+            // Same rule as the send path: the server's "no live binding" clears its member
+            // snapshot, but never an endpoint this peer learned by talking to us (review v4-2).
+            auto member_it = room_it->second.members.find(member_id);
+            if (member_it != room_it->second.members.end()) {
+                member_it->second.addr = 0;
+                member_it->second.port = 0;
+                member_it->second.endpoint_seen_ms = 0;
+            }
+            if (P2PHandshakePolicy::ShouldClearPeerEndpointOnNotAddressable(
+                    peer_it->second.endpoint_learned)) {
+                peer_it->second.addr = 0;
+                peer_it->second.port = 0;
+                peer_it->second.endpoint_room_id = 0;
+            }
+        }
+        // An inbound Offer that arrived while the blocking server request was in flight learned
+        // the peer's own source endpoint; the server's older copy must not replace it. The
+        // resolver's bool and room-aware predicate are both required, so a failed/cross-room
+        // resolve can never be promoted to this room (review v2-4).
+        if (resolved && !peer_it->second.endpoint_learned &&
+            P2PHandshakePolicy::UsableCachedEndpoint(peer.addr, peer.port,
+                                                     peer.endpoint_room_id, room_id)) {
+            peer_it->second.addr = peer.addr;
+            peer_it->second.port = peer.port;
+            peer_it->second.endpoint_room_id = room_id;
+        }
         peer_it->second.online_id = peer.online_id;
-        peer_it->second.status = kMatching2ConnPending;
-        // A fresh start gets a fresh budget and is no longer expired. Only this transition sets
-        // the clock: a retry, a re-resolve or a repeated Offer from the peer must not extend a
-        // pair that is already dead here.
-        BeginMatching2PeerAttempt(peer_it->second, NowMs(), /*new_attempt=*/true);
-        peer_it->second.sent_check = false;
-        peer_it->second.standard_port_tried = false;
-        peer_it->second.last_unresolved_log_ms = 0;
-        if (peer_it->second.nonce == 0) {
-            const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
-            peer_it->second.nonce = static_cast<u64>(ticks) ^
-                                    (static_cast<u64>(ctx_id) << 48) ^
-                                    (static_cast<u64>(member_id) << 16);
+        // Persist the request time: it paces the next resolve and the periodic refresh of an
+        // unlinked member, so neither can retry every scan pass.
+        peer_it->second.last_resolve_ms = peer.last_resolve_ms;
+        if (restart_handshake) {
+            peer_it->second.status = kMatching2ConnPending;
+            // A fresh start gets a fresh budget and is no longer expired. Only this transition
+            // sets the clock: a retry, a re-resolve or a repeated Offer from the peer must not
+            // extend a pair that is already dead here.
+            BeginMatching2PeerAttempt(peer_it->second, NowMs(), /*new_attempt=*/true);
+            peer_it->second.sent_check = false;
+            peer_it->second.standard_port_tried = false;
+            peer_it->second.last_unresolved_log_ms = 0;
+            if (peer_it->second.nonce == 0) {
+                const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
+                peer_it->second.nonce = static_cast<u64>(ticks) ^
+                                        (static_cast<u64>(ctx_id) << 48) ^
+                                        (static_cast<u64>(member_id) << 16);
+            }
         }
         peer_addr = peer_it->second.addr;
         peer_port = peer_it->second.port;
+    }
+    if (!restart_handshake) {
+        return; // a keepalive refresh keeps the handshake state and sends nothing
     }
     if (sanctuary_net_diag_enabled()) {
         sanctuary_net_diag_peer_event("signaling", "p2p_pending", peer_addr, peer_port,
                                       "\"state\":\"pending\"");
     }
     SendMatching2Handshake(ctx, room_id, member_id, Matching2HandshakeKind::Offer, 0);
+}
+
+void StartMatching2PeerHandshake(ContextObject& ctx, OrbisNpMatching2RoomId room_id,
+                                 OrbisNpMatching2RoomMemberId member_id) {
+    StartMatching2PeerHandshakeImpl(ctx, room_id, member_id, /*restart_handshake=*/true);
+}
+
+void RefreshMatching2MemberEndpoint(ContextObject& ctx, OrbisNpMatching2RoomId room_id,
+                                    OrbisNpMatching2RoomMemberId member_id) {
+    StartMatching2PeerHandshakeImpl(ctx, room_id, member_id, /*restart_handshake=*/false);
 }
 
 void StartMatching2SignalingForRoomPeers(ContextObject& ctx, OrbisNpMatching2RoomId room_id) {
@@ -1119,6 +1471,10 @@ void StartMatching2HandshakeThread() {
 void StopMatching2HandshakeThread() {
     std::lock_guard lock(g_matching2_thread_mutex);
     g_matching2_stop.store(true, std::memory_order_release);
+    {
+        std::lock_guard restart_lock(g_restart_mutex);
+        g_pending_restarts.clear();
+    }
     if (!g_matching2_thread.joinable())
         return;
     if (g_matching2_thread.get_id() == std::this_thread::get_id()) {
@@ -1132,6 +1488,12 @@ void StopMatching2HandshakeThread() {
     // The worker never takes g_matching2_thread_mutex, so holding it across join serializes
     // Start against the complete Stop transition (no "joinable but stopped" gap).
     g_matching2_thread.join();
+    {
+        // A producer can re-add between the pre-join clear and the worker's stop check; drop
+        // anything left so it cannot run in the next session.
+        std::lock_guard restart_lock(g_restart_mutex);
+        g_pending_restarts.clear();
+    }
 }
 
 u32 GetRoomPingUs(const ContextObject& ctx, OrbisNpMatching2RoomId roomId) {

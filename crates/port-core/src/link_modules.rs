@@ -129,7 +129,7 @@ pub fn build(
     let mut parsed = Vec::with_capacity(module_names.len());
     for filename in module_names {
         let path = crate::steps::game_profiles::module_path(game, filename)
-            .unwrap_or_else(|| game.join("sce_module").join(filename));
+            .unwrap_or_else(|| crate::game_files::file(game, Path::new("sce_module").join(filename)));
         parsed.push((filename.clone(), link_module::module(&path)?));
     }
     build_from_modules(main, boot, &parsed)
@@ -534,7 +534,7 @@ pub fn build_from_modules(
 
 /// `link_modules.link(game, out, modules)` for one game folder; returns the line Python prints.
 pub fn link(game: &Path, out: &Path, module_names: &[String]) -> Result<String> {
-    let main = link_module::module(&game.join("eboot.bin"))?;
+    let main = link_module::module(&crate::game_files::file(game, "eboot.bin"))?;
     let boot_path = out.join("boot.bin");
     let boot_bytes = link_boot::read_boot(&boot_path)?;
     let boot = link_boot::parse(&boot_bytes)?;

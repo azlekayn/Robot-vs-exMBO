@@ -70,7 +70,7 @@ static Profile *find(const char *id) {
     for (int i=0;i<profile_count;++i) if (!strcmp(profiles[i].id,id)) return &profiles[i];
     return NULL;
 }
-static void list_path(char *out, size_t size) { snprintf(out,size,"%s/profiles.txt",runtime_file_user_dir()); }
+static void list_path(char *out, size_t size) { snprintf(out,size,"%s/profiles.txt",runtime_file_user_dir()); runtime_host_path(out); }
 static int save_list(void) {
     char path[600], temp[620];
     list_path(path,sizeof(path));
@@ -97,7 +97,7 @@ static int by_number(const void *a, const void *b) { return atoi((const char *)a
 static void first_list(void) {
     add("1",getenv("EXMBO_PLAYER_NAME") && *getenv("EXMBO_PLAYER_NAME") ? getenv("EXMBO_PLAYER_NAME") : "Player");
     char path[600], ids[MAX_PROFILES][ID_SIZE]; int n=0;
-    snprintf(path,sizeof(path),"%s/savedata",runtime_file_user_dir());
+    snprintf(path,sizeof(path),"%s/savedata",runtime_file_user_dir()); runtime_host_path(path);
     DIR *d=opendir(path);
     for (struct dirent *e; d && (e=readdir(d)) && n<MAX_PROFILES;)
         if (valid_id(e->d_name) && strcmp(e->d_name,"1")) copy_id(ids[n++],e->d_name);
@@ -230,7 +230,7 @@ static int create(const char *name, char out[ID_SIZE]) {
     long next=1;
     for (int i=0;i<profile_count;++i) { long v=atol(profiles[i].id); if (v>=next) next=v+1; }
     char path[600];
-    snprintf(path,sizeof(path),"%s/savedata",runtime_file_user_dir());
+    snprintf(path,sizeof(path),"%s/savedata",runtime_file_user_dir()); runtime_host_path(path);
     DIR *d=opendir(path);
     for (struct dirent *e; d && (e=readdir(d));) if (valid_id(e->d_name)) { long v=atol(e->d_name); if (v>=next) next=v+1; }
     if (d) closedir(d);

@@ -582,6 +582,7 @@ s32 PS4_SYSV_ABI sceNpMatching2SignalingGetConnectionStatus(OrbisNpMatching2Cont
     s32 status = kInactive;
     u32 peer_addr = 0;
     u16 peer_port = 0;
+    bool endpoint_known = false;
     {
         // The handshake worker inserts/erases peers on its own thread; summarize under the lock.
         std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
@@ -596,15 +597,81 @@ s32 PS4_SYSV_ABI sceNpMatching2SignalingGetConnectionStatus(OrbisNpMatching2Cont
                 pi.status = kPending;
                 const auto member_it = room_it->second.members.find(memberId);
                 if (member_it != room_it->second.members.end()) {
-                    pi.addr = member_it->second.addr;
-                    pi.port = member_it->second.port;
+                    // Never start a peer cache from a port-0 advertisement: it is "not known
+                    // yet", not an endpoint, and it must not survive a rejoin either.
+                    const auto& cached_member = member_it->second;
+                    if (P2PHandshakePolicy::UsableEndpoint(cached_member.addr,
+                                                          cached_member.port) &&
+                        P2PHandshakePolicy::MemberEndpointFresh(
+                            cached_member.endpoint_seen_ms, Matching2NowMs())) {
+                        pi.addr = cached_member.addr;
+                        pi.port = cached_member.port;
+                        pi.endpoint_room_id = roomId;
+                    }
                     pi.online_id = member_it->second.np_id.handle;
                 }
                 peer_it = ctx->peers.emplace(memberId, pi).first;
             }
+            MemberCache member{};
+            const auto member_it = room_it->second.members.find(memberId);
+            const bool have_member = member_it != room_it->second.members.end();
+            if (have_member) {
+                member = member_it->second;
+            }
+            // The game is handed a destination only when it is complete. Reporting a pending peer
+            // with addr:0 makes the game send to port 0 once per frame (EHOSTUNREACH 65); holding
+            // it out is what lets the game treat the member as "not connected" instead. This is
+            // the "hold out until resolved" half of fix 3: the relay design has no separate
+            // relay-mapped game endpoint, so there is no stable synthetic endpoint to hand out.
+            PeerInfo effective = peer_it->second;
+            if (!P2PHandshakePolicy::EndpointFromThisRoom(effective.endpoint_room_id, roomId)) {
+                // A cached endpoint from another room is never handed to the game; the room's
+                // published endpoint (this room) is the only fallback.
+                effective.addr = 0;
+                effective.port = 0;
+            }
+            // A live direct or relay link is proof the member is reachable, whatever the age of
+            // the server's last push. Only a server-derived endpoint with no recent evidence at
+            // all is held out (review v4-2: a stable relay-only peer must not be hidden after
+            // 20 s).
+            const std::int64_t now_ms = Matching2NowMs();
+            const bool direct_live = peer_it->second.status == kMatching2ConnActive;
+            const auto rule_it = ctx->relay_rules.find(static_cast<u16>(memberId));
+            const auto grant_it = ctx->relay_grants.find(
+                (static_cast<u32>(memberId) << 16) | static_cast<u32>(ctx->my_member_id));
+            const bool relay_live =
+                (rule_it != ctx->relay_rules.end() && rule_it->second.expires_ms > now_ms) ||
+                (grant_it != ctx->relay_grants.end() && grant_it->second.expires_ms > now_ms);
+            if (!Matching2PeerEndpointConfirmed(effective, member, direct_live || relay_live,
+                                                now_ms)) {
+                effective.addr = 0;
+                effective.port = 0;
+            }
+            endpoint_known = Matching2GamePeerEndpoint(effective, member, now_ms, &peer_addr,
+                                                       &peer_port);
+            if (!endpoint_known) {
+                // Last resort: the UDP source endpoint the transport learned from that member's
+                // own handshake datagram (keyed by the advertised endpoint, including a port-0
+                // advertisement). Still a complete endpoint or nothing.
+                u32 observed_addr = 0;
+                u16 observed_port = 0;
+                if ((have_member && Net::P2PObservedPeerEndpoint(member.addr, member.port,
+                                                                &observed_addr, &observed_port)) ||
+                    Net::P2PObservedPeerEndpoint(effective.addr, effective.port, &observed_addr,
+                                                 &observed_port)) {
+                    if (P2PHandshakePolicy::UsableEndpoint(observed_addr, observed_port)) {
+                        peer_addr = observed_addr;
+                        peer_port = observed_port;
+                        endpoint_known = true;
+                    }
+                }
+            }
             status = peer_it->second.status == kActive ? kActive : kPending;
-            peer_addr = peer_it->second.addr;
-            peer_port = peer_it->second.port;
+            if (!endpoint_known) {
+                // No usable endpoint: hold the member out (kInactive) rather than hand the game
+                // addr:0, which produces one refused send per rendered frame.
+                status = kInactive;
+            }
         }
     }
 

@@ -164,10 +164,19 @@ fn module_file(game: &Path, name: &str) -> Result<PathBuf> {
             "module name {name:?} is not a plain file name"
         )));
     }
-    let candidate = module_path(game, name).unwrap_or_else(|| game.join("sce_module").join(name));
-    let root = fs::canonicalize(game)?;
+    let candidate = module_path(game, name)
+        .unwrap_or_else(|| crate::game_files::file(game, Path::new("sce_module").join(name)));
     let resolved = fs::canonicalize(&candidate)?;
-    if !resolved.starts_with(&root) {
+    let mut inside = false;
+    for layer in crate::game_files::layers(game) {
+        if let Ok(root) = fs::canonicalize(layer) {
+            if resolved.starts_with(&root) {
+                inside = true;
+                break;
+            }
+        }
+    }
+    if !inside {
         return Err(Error::message(format!(
             "module {name:?} is outside the game folder"
         )));
@@ -188,7 +197,7 @@ pub fn build(game: &Path, out: &Path, modules: &[String]) -> Result<u64> {
         .map(|name| module_file(game, name))
         .collect::<Result<Vec<_>>>()?;
     crate::io::ensure_dir(out)?;
-    let eboot = game.join("eboot.bin");
+    let eboot = crate::game_files::file(game, "eboot.bin");
     // The shared probe reader checks the 512 MiB cap before the read; `.eh_frame_hdr` parsing is
     // separately bounded.
     let parsed = parse_self(&crate::self_format::read_self(&eboot)?)?;

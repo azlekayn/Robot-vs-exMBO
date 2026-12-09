@@ -238,3 +238,28 @@ def environment(options):
     return {'EXMBO_DEFERRED_READBACK': options['deferred_readback'],
             'EXMBO_STALE_READBACK': options['stale_readback'],
             'EXMBO_ASYNC_SHADERS': options['async_shaders']}
+
+
+def drop_derived(environ):
+    """Forget the EXMBO_* names the previous start derived from exmbo.ini.
+
+    "Apply and restart" execs this script from the game process, so the new launch inherits the
+    old launch's environment. run.py lists what it derived in EXMBO_DERIVED; dropping those
+    names here (before the caller's environment is recorded) makes the new launch derive them
+    again from the ini instead of silently keeping the old values (#2: the readback toggles and
+    V-Sync looked saved but the renderer kept the previous choice)."""
+    for name in environ.pop('EXMBO_DERIVED', '').split(','):
+        environ.pop(name, None)
+
+
+def startup_environment(ini, caller_env=()):
+    """The EXMBO_* values run.py exports from exmbo.ini at this start, minus the ones the caller
+    set (an explicit EXMBO_* in the environment is an A/B test and wins). run.py puts these names
+    in EXMBO_DERIVED, so "Apply and restart" derives them again from the ini instead of keeping
+    the previous launch's values; the in-game menu writes `vertical_sync` beside `vsync` for the
+    same reason."""
+    values = {'EXMBO_VSYNC': '1' if ini.get('vertical_sync') == '1' else '0'}
+    # Empty is the driver default ("Automatic" in the launcher): never export it.
+    if ini.get('no_msaa') in ('0', '1'):
+        values['EXMBO_NO_MSAA'] = ini['no_msaa']
+    return {name: value for name, value in values.items() if name not in caller_env}

@@ -17,6 +17,8 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import game_files
+
 EBOOT_BASE=0x400000
 
 
@@ -253,7 +255,7 @@ def game_sfo(game):
         from prepare import read_sfo
     except ImportError:
         return {}
-    return read_sfo(Path(game) / 'sce_sys/param.sfo') or {}
+    return read_sfo(game_files.file(game, 'sce_sys/param.sfo')) or {}
 
 
 def game_title_id(game):
@@ -276,7 +278,7 @@ _SHA_CACHE={}
 
 def eboot_sha256(game):
     try:
-        path=Path(game)/'eboot.bin'
+        path=game_files.file(game,'eboot.bin')
         stat=path.stat()
         key=(str(path),stat.st_mtime_ns,stat.st_size)
         if key not in _SHA_CACHE:

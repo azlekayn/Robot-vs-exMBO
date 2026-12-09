@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
-/// A PS4 button, its default key and its default gamepad button (SDL names).
+/// A PS4 button, its legacy runtime key and its default gamepad button (SDL names).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlRow {
     pub button: &'static str,
@@ -119,9 +119,30 @@ pub static PAD_STYLES: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
-/// Defaults of the keyboard & mouse table where they differ from the game's own keys: two face
-/// buttons on the mouse, the shoulder buttons next to WASD, the d-pad on 1-4.
+/// Keyboard defaults shared with runtime_pad.c. WASD remains the left stick; the d-pad is
+/// unbound rather than colliding with the two attack rows. Keep legacy keys above for migration.
 pub static KEY_DEFAULTS: &[(&str, &str)] = &[
+    ("cross", "J"),
+    ("circle", "K"),
+    ("square", "I"),
+    ("triangle", "O"),
+    ("l1", "["),
+    ("r1", "P"),
+    ("l2", ";"),
+    ("r2", "L"),
+    ("l3", "Z"),
+    ("r3", "C"),
+    ("options", "Return"),
+    ("touchpad_left", "Tab"),
+    ("touchpad_right", "Right Shift"),
+    ("up", "None"),
+    ("right", "None"),
+    ("down", "None"),
+    ("left", "None"),
+];
+
+/// Layouts 2–5 stored differences from these defaults, not complete bindings.
+pub(crate) static LEGACY_KEY_DEFAULTS: &[(&str, &str)] = &[
     ("cross", "Space"),
     ("circle", "Left Shift"),
     ("square", "Mouse Left"),
@@ -163,9 +184,8 @@ pub static KEY_ACTIONS: [&ControlRow; 8] = [
     &STICK_ROWS[6],
     &STICK_ROWS[7],
 ];
-/// Settings layout: 4 = remappable keyboard stick directions, 5 = the layout this launcher writes
-/// (`migrate_controls`).
-pub const CONTROLS_LAYOUT: u64 = 5;
+/// Settings layout: 4 = remappable stick directions, 5 = mouse defaults, 6 = rc11 keyboard rows.
+pub const CONTROLS_LAYOUT: u64 = 6;
 
 pub static MOUSE_NAMES: &[&str] = &[
     "Mouse Left",
@@ -522,7 +542,7 @@ pub fn control_map(controls: &Value, kind: Kind) -> String {
 }
 
 /// EXMBO_KEY_MAP of the keyboard & mouse table: each button on its chosen input, written where
-/// that differs from the game's own key, or whenever it has an alternative (`cross=Space|K`: the
+/// that differs from the runtime default, or whenever it has an alternative (`cross=J|K`: the
 /// runtime reads every name of an entry as a key of the button).
 pub fn keyboard_map(controls: &Value) -> String {
     let chosen = control_values(controls, Kind::Key);
@@ -567,7 +587,7 @@ pub fn keyboard_map(controls: &Value) -> String {
             entries.push(format!("{}={}", row.button, names.join("|")));
             continue;
         }
-        if value.to_lowercase() != row.key.to_lowercase() {
+        if !value.eq_ignore_ascii_case(default_input(row, Kind::Key).unwrap_or("")) {
             entries.push(format!("{}={}", row.button, value));
         }
     }
@@ -666,11 +686,33 @@ pub fn migrate_controls(saved: Map<String, Value>) -> Map<String, Value> {
     saved.shift_remove("native_rage");
     saved.shift_remove("rage_one_input");
     if previous.is_none_or(|n| n < 4.0) {
+        // Claim against the old effective layout, before the new defaults are introduced.
+        preserve_legacy_defaults(&mut controls);
         claim_new_actions(&mut controls, &STICK_ROWS);
     }
+    preserve_legacy_defaults(&mut controls);
     saved.insert("controls".to_string(), Value::Object(controls));
     saved.insert("controls_layout".to_string(), Value::from(CONTROLS_LAYOUT));
     saved
+}
+
+/// Freeze omitted defaults only when a keyboard layout was actually saved (including alternatives).
+/// Fresh settings and an empty default table deliberately pick up the new defaults.
+fn preserve_legacy_defaults(controls: &mut Map<String, Value>) {
+    if !["key", "key_alt", "key_alt2"].iter().any(|field| {
+        controls
+            .get(*field)
+            .and_then(Value::as_object)
+            .is_some_and(|v| !v.is_empty())
+    }) {
+        return;
+    }
+    let mut key = table_values(controls.get("key"), Kind::Key);
+    for &(button, input) in LEGACY_KEY_DEFAULTS {
+        key.entry(button.to_string())
+            .or_insert_with(|| input.to_string());
+    }
+    controls.insert("key".to_string(), serde_json::json!(key));
 }
 
 /// The whole keyboard table of a player who saved keys before the table had its own defaults: the
@@ -784,7 +826,7 @@ mod tests {
     fn only_changes_from_the_defaults_are_kept() {
         let mut keys = defaults_of(Kind::Key);
         keys.insert("cross".into(), "q".into());
-        keys.insert("circle".into(), "LEFT SHIFT".into());
+        keys.insert("circle".into(), "k".into());
         keys.insert("square".into(), "  ".into());
         assert_eq!(control_changes(&keys, Kind::Key), map(&[("cross", "q")]));
         let mut pads: IndexMap<String, String> = CONTROLS
@@ -856,31 +898,37 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_defaults_put_the_attacks_on_the_mouse() {
-        let text = keyboard_map(&json!({}));
-        let mut pairs: IndexMap<String, String> = text
-            .split(',')
-            .map(|e| {
-                let (k, v) = e.split_once('=').unwrap();
-                (k.to_string(), v.to_string())
-            })
-            .collect();
-        assert_eq!(pairs["square"], "Mouse Left");
-        assert_eq!(pairs["triangle"], "Mouse Right");
-        assert_eq!(pairs["r2"], "Mouse Forward");
-        for row in &CONTROLS {
-            let default = KEY_DEFAULTS
-                .iter()
-                .find(|(b, _)| *b == row.button)
-                .map_or(row.key, |(_, k)| *k);
-            if default.to_lowercase() != row.key.to_lowercase() {
-                assert_eq!(pairs.shift_remove(row.button).unwrap(), default);
-            }
+    fn keyboard_defaults_match_rc11_runtime_and_reset() {
+        assert!(keyboard_map(&json!({})).is_empty());
+        let defaults = defaults_of(Kind::Key);
+        for (button, key) in [
+            ("square", "I"),
+            ("triangle", "O"),
+            ("r1", "P"),
+            ("l1", "["),
+            ("cross", "J"),
+            ("circle", "K"),
+            ("r2", "L"),
+            ("l2", ";"),
+            ("options", "Return"),
+            ("touchpad_right", "Right Shift"),
+            ("move_up", "W"),
+            ("move_left", "A"),
+            ("move_down", "S"),
+            ("move_right", "D"),
+            ("up", "None"),
+            ("down", "None"),
+            ("left", "None"),
+            ("right", "None"),
+        ] {
+            assert_eq!(defaults[button], key, "{button}");
         }
-        // the stick directions default to the game's own keys
-        assert!(pairs.is_empty(), "{pairs:?}");
+        let mut used = HashSet::new();
+        for key in defaults.values().filter(|key| key.as_str() != "None") {
+            assert!(used.insert(key.to_lowercase()), "duplicate {key}");
+        }
         let controls = json!({"key": {"square": "Wheel Up", "cross": "Q", "triangle": "E"}});
-        assert!(keyboard_map(&controls).contains("cross=Q,square=Wheel Up,triangle=E,"));
+        assert!(keyboard_map(&controls).contains("cross=Q,square=Wheel Up,triangle=E"));
         let mut values = defaults_of(Kind::Key);
         assert!(control_changes(&values, Kind::Key).is_empty());
         values.insert("square".into(), "E".into());
@@ -906,7 +954,7 @@ mod tests {
         assert_eq!(migrate_controls(new.clone()), new); // once
         let game = keyboard_map(&new["controls"]);
         assert!(game.contains("cross=Q"));
-        assert!(!game.contains("square=")); // still E, the game's own key
+        assert!(game.contains("square=E")); // explicitly retain the old runtime key
         let apart = migrate_controls(object(
             json!({"controls": {"key": {"cross": "Q"}}, "native_rage": false}),
         ));
@@ -977,9 +1025,9 @@ mod tests {
             bind_main(&mut bindings, "cross", "W"),
             Some("move_up".to_string())
         );
-        assert_eq!(bindings["move_up"], "Space");
+        assert_eq!(bindings["move_up"], "J");
         let spec = keyboard_map(&json!({ "key": control_changes(&bindings, Kind::Key) }));
-        assert!(spec.contains("move_up=Space"));
+        assert!(spec.contains("move_up=J"));
         assert!(spec.contains("cross=W"));
         let invalid = json!({"key": {"move_up": "T,cross=H"}});
         assert!(!keyboard_map(&invalid).contains("move_up="));
@@ -1018,11 +1066,12 @@ mod tests {
                                              "native": {"circle": "Mouse Middle"}},
                                 "native_input": true, "native_rage": true}));
         let new = migrate_controls(old);
-        assert_eq!(new["controls"]["key"], json!({"circle": "Mouse Middle"}));
+        assert_eq!(new["controls"]["key"]["circle"], "Mouse Middle");
+        assert_eq!(new["controls"]["key"]["square"], "Mouse Left");
         let busy = migrate_controls(object(
             json!({"controls": {"native": {"circle": "Wheel Up"}}, "native_input": true}),
         ));
-        assert_eq!(busy["controls"]["key"], json!({"circle": "Wheel Up"}));
+        assert_eq!(busy["controls"]["key"]["circle"], "Wheel Up");
         assert!(new["controls"].get("native").is_none());
         assert!(!new.contains_key("native_input"));
         assert!(!new.contains_key("native_rage"));
@@ -1037,7 +1086,36 @@ mod tests {
         assert!(migrate_controls(Map::new()).is_empty());
         let fresh = migrate_controls(object(json!({"game_dir": "D:/games"})));
         assert_eq!(fresh["controls"], json!({}));
-        assert!(keyboard_map(&fresh["controls"]).contains("square=Mouse Left"));
+        assert!(keyboard_map(&fresh["controls"]).is_empty());
+    }
+
+    #[test]
+    fn rc11_preserves_sparse_saved_layouts_including_alternative_only() {
+        for controls in [
+            json!({"key": {"square": "F", "touchpad_right": "Delete", "move_up": "T"},
+                   "pad": {"cross": "b"}, "key_alt2": {"cross": "Keypad 2"}}),
+            json!({"key_alt": {"cross": "V"}}),
+        ] {
+            let new = migrate_controls(object(json!({"controls_layout": 5, "controls": controls})));
+            let key = &new["controls"]["key"];
+            for &(button, old_default) in LEGACY_KEY_DEFAULTS {
+                assert_eq!(
+                    key[button],
+                    controls["key"]
+                        .get(button)
+                        .cloned()
+                        .unwrap_or(json!(old_default))
+                );
+            }
+            for field in ["pad", "key_alt", "key_alt2"] {
+                assert_eq!(new["controls"][field], controls[field]);
+            }
+            assert_eq!(migrate_controls(new.clone()), new);
+            assert!(keyboard_map(&new["controls"]).contains("cross=Space"));
+        }
+        let reset = defaults_of(Kind::Key);
+        assert!(control_changes(&reset, Kind::Key).is_empty());
+        assert!(keyboard_map(&json!({"key": control_changes(&reset, Kind::Key)})).is_empty());
     }
 
     #[test]
@@ -1069,19 +1147,18 @@ mod tests {
             "key": {"circle": "Left Ctrl"},
             "key_alt": {"cross": "K", "circle": "L", "square": "J", "triangle": "I"}
         });
-        assert!(keyboard_map(&controls).contains(
-            "cross=Space|K,circle=Left Ctrl|L,square=Mouse Left|J,triangle=Mouse Right|I,"
-        ));
+        assert!(keyboard_map(&controls)
+            .contains("cross=J|K,circle=Left Ctrl|L,square=I|J,triangle=O|I"));
     }
 
     #[test]
     fn an_alternative_alone_keeps_the_main_default() {
-        // Space is the game's own key, which a plain entry leaves out; the entry names it because
+        // J is the game's own key, which a plain entry leaves out; the entry names it because
         // it replaces every key of the button.
         let controls = json!({"key_alt": {"cross": "K", "l1": "G"}});
         let spec = keyboard_map(&controls);
-        assert!(spec.contains("cross=Space|K,"), "{spec}");
-        assert!(spec.contains("l1=Q|G,"), "{spec}");
+        assert!(spec.contains("cross=J|K,"), "{spec}");
+        assert!(spec.contains("l1=[|G"), "{spec}");
         assert!(!spec.contains("circle="), "{spec}");
     }
 
@@ -1089,7 +1166,7 @@ mod tests {
     fn a_button_without_a_main_key_keeps_only_its_alternative() {
         let controls = json!({"key": {"cross": "None"}, "key_alt": {"cross": "K"}});
         let spec = keyboard_map(&controls);
-        assert!(spec.contains("cross=K,"), "{spec}");
+        assert_eq!(spec, "cross=K");
         assert!(!spec.contains("None|") && !spec.contains("|None"), "{spec}");
     }
 
@@ -1099,7 +1176,7 @@ mod tests {
         // button the table lacks.
         let controls = json!({"key_alt": {
             "cross": "a,b", "circle": "x=y", "square": "A|B", "triangle": "  ", "l1": 5,
-            "l2": "R", "r2": "None", "jump": "K"
+            "l2": ";", "r2": "None", "jump": "K"
         }});
         assert_eq!(keyboard_map(&controls), keyboard_map(&json!({})));
         assert!(!alternative_values(&controls, Slot::Alternative).contains_key("jump"));
@@ -1242,7 +1319,7 @@ mod tests {
         let spec = keyboard_map(&controls);
         assert!(
             spec.contains(
-                "cross=Space|9|Keypad 2,circle=Left Ctrl|0|Keypad 6,square=Mouse Left|7|Keypad 4,triangle=Mouse Right|8|Keypad 8,"
+                "cross=J|9|Keypad 2,circle=Left Ctrl|0|Keypad 6,square=Mouse Left|7|Keypad 4,triangle=Mouse Right|8|Keypad 8"
             ),
             "{spec}"
         );
@@ -1252,13 +1329,13 @@ mod tests {
     fn a_second_alternative_alone_keeps_the_main_key_and_writes_no_empty_name() {
         let controls = json!({"key_alt2": {"cross": "Keypad 2"}});
         let spec = keyboard_map(&controls);
-        assert!(spec.contains("cross=Space|Keypad 2,"), "{spec}");
+        assert_eq!(spec, "cross=J|Keypad 2");
         assert!(!spec.contains("||") && !spec.contains("|,"), "{spec}");
         // Without a main key the two alternatives are what is left.
         let controls = json!({
             "key": {"cross": "None"}, "key_alt": {"cross": "K"}, "key_alt2": {"cross": "J"}
         });
-        assert!(keyboard_map(&controls).contains("cross=K|J,"));
+        assert_eq!(keyboard_map(&controls), "cross=K|J");
     }
 
     #[test]
@@ -1266,11 +1343,11 @@ mod tests {
         // The main key, the first alternative, a separator and "None" add nothing.
         let controls = json!({
             "key_alt": {"cross": "K", "circle": "L"},
-            "key_alt2": {"cross": "k", "circle": "a,b", "square": "Mouse Left", "triangle": "None", "jump": "Q"}
+            "key_alt2": {"cross": "k", "circle": "a,b", "square": "I", "triangle": "None", "jump": "Q"}
         });
         let spec = keyboard_map(&controls);
-        assert!(spec.contains("cross=Space|K,"), "{spec}");
-        assert!(spec.contains("circle=Left Shift|L,"), "{spec}");
+        assert!(spec.contains("cross=J|K,"), "{spec}");
+        assert!(spec.contains("circle=K|L"), "{spec}");
         assert!(!spec.contains("square=Mouse Left|"), "{spec}");
         assert!(!spec.contains("triangle=Mouse Right|"), "{spec}");
         assert!(alternative_values(&controls, Slot::SecondAlternative)

@@ -22,6 +22,10 @@ message LoginRequest {
     string title_id    = 4;  
     string title_name  = 5;
     bool appear_offline = 6; // user's Appear-Offline preference
+    // bbport: this client understands Notification 12 and appends the per-session UDP
+    // binding token to every STUN ping. Older clients leave it false and keep the legacy
+    // binding rules; a same-NAT attacker cannot set it without a signed-in session.
+    bool udp_token_capable = 7;
 }
 
 // Mid-session Appear-Offline toggle.

@@ -575,12 +575,44 @@ const char* ArchName() {
 #endif
 }
 
+// Windows: after the extended-length "\\?\" prefix a '/' is a literal character, not a
+// separator, so a path under a share (\\?\UNC\host\share\...) must be joined natively.
+std::string JoinPath(const std::string& base_in, const std::string& name) {
+    if (base_in.empty()) {
+        return name;
+    }
+    std::string base = base_in;
+#ifdef _WIN32
+    // An extended-length "\\?\" path takes only '\': rewrite any '/' the caller already put in.
+    if (base.size() >= 2 && base[0] == '\\' && base[1] == '\\') {
+        for (char& c : base) {
+            if (c == '/') {
+                c = '\\';
+            }
+        }
+    }
+#endif
+    // A trailing separator would double on the join.
+    while (base.size() > 1 && (base.back() == '/' || base.back() == '\\')) {
+        base.pop_back();
+    }
+    const char last = base.back();
+    if (last == '/' || last == '\\') {
+        return base + name;
+    }
+#ifdef _WIN32
+    return base + "\\" + name;
+#else
+    return base + "/" + name;
+#endif
+}
+
 std::string DefaultUserDir() {
     if (const char* user = std::getenv("EXMBO_USER_DIR"); user && *user) {
         return user;
     }
     if (const char* data = std::getenv("EXMBO_DATA_DIR"); data && *data) {
-        return std::string(data) + "/user";
+        return JoinPath(data, "user");
     }
     return "user";
 }
@@ -2437,7 +2469,7 @@ extern "C" int sanctuary_net_diag_start(const char* user_dir, const char* title,
         ParseLimit("EXMBO_NET_DIAG_QUEUE_BYTES", 4u << 20, 64u << 20);
 
     const std::string dir = user_dir && *user_dir ? user_dir : DefaultUserDir();
-    const std::string diag_dir = dir + "/net-diag";
+    const std::string diag_dir = JoinPath(dir, "net-diag");
     if (!MakeDirs(diag_dir)) {
         std::fprintf(stderr, "Net diag: cannot create the session directory; diagnostics off\n");
         return 0;
@@ -2452,7 +2484,7 @@ extern "C" int sanctuary_net_diag_start(const char* user_dir, const char* title,
     g_battle_active.store(false, std::memory_order_relaxed);
     InitInputRing();
 
-    const std::string base = diag_dir + "/" + UtcStamp();
+    const std::string base = JoinPath(diag_dir, UtcStamp());
     std::string path = base + ".jsonl";
     g_file = OpenExclusiveFile(path);
     for (int attempt = 1; !g_file && attempt <= 20; ++attempt) {

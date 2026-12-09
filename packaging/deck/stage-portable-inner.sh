@@ -30,6 +30,8 @@ else
 fi
 install -Dm755 tools/gvnet-start.sh tools/online.sh "$share/tools/"
 install -m755 run.sh run.py LICENSE README.md THIRD-PARTY-NOTICES.txt "$share/"
+# The release the launcher's log header shows; the launcher reads it from the port folder.
+install -m644 version.txt "$share/"
 cp -r scripts patches "$share/"
 cp -r assets/glyphs "$share/assets/" 2>/dev/null || true
 # Trophy names/descriptions are generated from the user dump; only ship the directory if it exists.

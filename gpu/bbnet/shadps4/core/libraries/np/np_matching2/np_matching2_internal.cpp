@@ -193,6 +193,7 @@ void BuildCreateJoinRoomPayloadCommon(ContextObject& ctx,
             mc.join_date = m.join_date();
             mc.addr = IpStringToAddr(m.addr());
             mc.port = Libraries::Net::sceNetHtons(static_cast<u16>(m.port()));
+            mc.endpoint_seen_ms = Matching2NowMs();
             SetNpId(mc.np_id, m.npid());
             mc.account_id = static_cast<Libraries::Np::OrbisNpAccountId>(m.account_id());
             mc.platform = static_cast<Libraries::Np::OrbisNpPlatformType>(m.platform());
@@ -215,11 +216,10 @@ void BuildCreateJoinRoomPayloadCommon(ContextObject& ctx,
                 // server's endpoint. A different room replaced everything above.
                 PeerInfo& peer = ctx.peers[mc.member_id];
                 if (!P2PHandshakePolicy::KeepLearnedPeer(same_room, peer.endpoint_learned)) {
-                    if (mc.addr != 0 && mc.port != 0) {
-                        peer.addr = mc.addr;
-                        peer.port = mc.port;
-                    }
-                    if (mc.addr != 0 && mc.port != 0) {
+                    // A different room must not keep the old endpoint: the NAT mapping it names
+                    // belongs to a peer session that is over. Port 0 is never adopted.
+                    AdoptServerPeerEndpoint(peer, room.roomId, mc.addr, mc.port);
+                    if (P2PHandshakePolicy::UsableEndpoint(mc.addr, mc.port)) {
                         known_endpoints.emplace_back(mc.addr, mc.port);
                     }
                 }

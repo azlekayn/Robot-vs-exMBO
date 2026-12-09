@@ -123,16 +123,19 @@ mapeamento padrão do teclado é:
 | --- | --- |
 | W A S D | analógico esquerdo |
 | setas | analógico direito |
-| Espaço | ✕ (Cross) |
-| Shift esquerdo | ○ (Circle) |
-| E | □ (Square) |
-| Q | △ (Triangle) |
-| 1 / 3 | L1 / R1 |
-| R / F | L2 / R2 |
+| J | ✕ (Cross / Xbox A) |
+| K | ○ (Circle / Xbox B) |
+| I | □ (Square / Xbox X) |
+| O | △ (Triangle / Xbox Y) |
+| [ / P | L1 / R1 (LB / RB) |
+| ; / L | L2 / R2 (LT / RT) |
 | Z / C | L3 / R3 |
-| I / K / J / L | direcional cima / baixo / esquerda / direita |
+| Sem tecla | direcional (WASD continua no analógico esquerdo) |
 | Enter | Options |
-| Tab / Backspace | touchpad esquerdo / direito |
+| Tab / Shift direito | touchpad esquerdo / direito (equivalente ao Select) |
+
+As fileiras são **I O P [** e **J K L ;**. Shift direito usa o clique direito do
+touchpad existente, não um botão Share separado. Mapeamentos personalizados salvos são mantidos.
 
 O mapeamento pode ser mudado no launcher em **Controles** ou por `EXMBO_KEY_MAP` /
 `EXMBO_PAD_MAP`. No jogo:
