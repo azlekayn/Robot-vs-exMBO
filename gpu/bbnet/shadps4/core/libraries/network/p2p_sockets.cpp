@@ -35,6 +35,7 @@
 #include "net_error.h"
 #include "p2p_bind_policy.h"
 #include "p2p_internal_channel.h"
+#include "p2p_internal_rate_limit.h"
 #include "p2p_relay_core.h"
 #include "p2p_relay_policy.h"
 #include "p2p_rewrite_policy.h"
@@ -930,6 +931,35 @@ private:
         }
     }
 
+    // The internal plane is reachable by any sender; cap each source's rate before the payload is
+    // classified and copied. Over-rate datagrams are dropped and counted (numbers only).
+    bool AdmitInternalDatagram(u32 from_addr, u16 from_port) {
+        const u64 now_us = static_cast<u64>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now().time_since_epoch())
+                .count());
+        if (internal_rate_limit.Allow(from_addr, from_port, now_us)) {
+            return true;
+        }
+        ++internal_cap_dropped;
+        if (internal_cap_last_report_us != 0 &&
+            now_us - internal_cap_last_report_us < 1'000'000) {
+            return false;
+        }
+        internal_cap_last_report_us = now_us;
+        const u32 dropped = internal_cap_dropped;
+        internal_cap_dropped = 0;
+        LOG_DEBUG(Lib_Net,
+                  "P2P internal plane: dropped {} datagrams over the per-source cap (last source "
+                  "{:#x}:{})",
+                  dropped, from_addr, ntohs(from_port));
+        if (diag_on.load(std::memory_order_relaxed)) {
+            const std::string fields = "\"count\":" + std::to_string(dropped);
+            sanctuary_net_diag_event("p2p", "internal_source_capped", fields.c_str());
+        }
+        return false;
+    }
+
     void PushInternal(InternalChannel channel, u32 from_addr, u16 from_port, const u8* payload,
                       size_t size) {
         // Every datagram is already bounded by the 64 KiB receive buffer, but check before
@@ -975,6 +1005,7 @@ private:
         std::vector<u8> buffer(65536);
         while (running.load(std::memory_order_acquire)) {
             DiagEmit(std::chrono::steady_clock::now());
+            ReportInternalPlanePeak(std::chrono::steady_clock::now());
             sockaddr_in from{};
             socklen_t from_len = sizeof(from);
 #ifdef _WIN32
@@ -1025,6 +1056,11 @@ private:
             const size_t payload_size = static_cast<size_t>(rc) - kVPortHeaderSize;
 
             if (dest_vport_nbo == kSignalingVPortNbo) {
+                // Per-source cap first: a stranger must not be able to evict the queues' real
+                // signaling/matching2 control by flooding the shared internal plane.
+                if (!AdmitInternalDatagram(from.sin_addr.s_addr, from.sin_port)) {
+                    continue;
+                }
                 PushInternal(ClassifyInternalDatagram(payload, payload_size), from.sin_addr.s_addr,
                              from.sin_port, payload, payload_size);
                 continue;
@@ -1102,6 +1138,14 @@ private:
     // receive decision. The mutex is owned here; the core performs no I/O.
     std::mutex relay_mutex;
     P2PRelayTransport::Core relay_core;
+
+    // Per-source receive cap for the internal plane (vport 0xFFFF). The plane is reachable by any
+    // sender, so one source must not be able to evict the legitimate signaling/matching2 control
+    // packets from the bounded queues. Called only from the receive thread.
+    P2PInternalSourceRateLimit internal_rate_limit;
+    u32 internal_cap_dropped{0};
+    u64 internal_cap_last_report_us{0};
+    std::chrono::steady_clock::time_point internal_peak_last_report{};
 
 public:
     bool ConfigureRelay(u16 self_member, u64 room_id, u64 epoch,
@@ -1313,6 +1357,23 @@ private:
     std::mutex diag_mutex;
     std::unordered_map<u64, DiagPeer> diag_peers;
     std::chrono::steady_clock::time_point diag_last_emit{};
+    // F3-C2: the live per-source peak on the internal plane (numbers only). Emitted at most once
+    // per second and only when a source was seen, so an idle plane adds no rows.
+    void ReportInternalPlanePeak(const std::chrono::steady_clock::time_point& now) {
+        if (internal_peak_last_report.time_since_epoch().count() != 0 &&
+            now - internal_peak_last_report < std::chrono::seconds(1)) {
+            return;
+        }
+        internal_peak_last_report = now;
+        const u32 peak = internal_rate_limit.TakePeak();
+        if (peak == 0 || !diag_on.load(std::memory_order_relaxed)) {
+            return;
+        }
+        const std::string fields =
+            "\"peak\":" + std::to_string(peak) +
+            ",\"sources\":" + std::to_string(internal_rate_limit.TrackedSources());
+        sanctuary_net_diag_event("p2p", "internal_source_peak", fields.c_str());
+    }
 };
 
 void P2PTransport::DiagSetPeerRtt(u32 addr, u16 port, s32 rtt_us) {

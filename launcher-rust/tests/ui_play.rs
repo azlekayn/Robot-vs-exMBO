@@ -89,6 +89,7 @@ fn full_dump(folder: &Path) {
     fs::create_dir_all(folder.join("sce_module")).unwrap();
     fs::write(folder.join("sce_module").join("libc.prx"), b"prx").unwrap();
     fs::write(folder.join("sce_module").join("libSceFios2.prx"), b"prx").unwrap();
+    fs::write(folder.join("sce_module").join("libSceNpToolkit2.prx"), b"prx").unwrap();
 }
 
 fn text_of(path: &Path) -> String {
@@ -194,7 +195,7 @@ fn play_names_missing_files() {
     assert_eq!(
         error_text(&state),
         "The game dump is incomplete. Missing or empty files:\n\nsce_module/libc.prx\n\
-         sce_module/libSceFios2.prx\n\nDump the game again, or copy these files from a complete dump."
+         sce_module/libSceFios2.prx\nsce_module/libSceNpToolkit2.prx\n\nDump the game again, or copy these files from a complete dump."
     );
     assert_eq!(state.page, Page::Game);
     assert!(idle(&state));

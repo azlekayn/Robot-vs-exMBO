@@ -83,6 +83,11 @@ typedef struct {
     uint64_t dialog_vtable;
     /* The title screen: SEQ::CSeqMenuTitleLogo, the same object on both 1.15 releases. */
     uint64_t title_vtable;
+    /* The first-run usage agreement: SEQ::CSeqEula (the /riyoukiyaku_mc screen). Its buttons are
+     * in the movie and the port cannot hit-test them, a click there acts on Decline (tester
+     * 2026-12-09), so the pad thread must not let a blind mouse click press Cross there
+     * (runtime_pad.c). */
+    uint64_t eula_vtable;
     struct { uint64_t selector[3], slider[3], button[3], icon[2]; } parts; /* component vtables */
 } Game;
 
@@ -91,12 +96,12 @@ static const Game games[]={
      * tab and row reset to 0 on a tab change; the tabs do not wrap. */
     {"CUSA18683",0x801dced00,0x801dcf400,
      0x801246948,0x528,0x52c,6,{424,660,890,1110,1344,1580,1840},88,168,{4,6,1,5,8,8},{500,246,1180,318},88,
-     0x801246840,0x801205b50,{{0x801246370,0x801246460,0x8012463f8},{0x801246620,0x801246690,0x801246598},
+     0x801246840,0x801205b50,0x801211640,{{0x801246370,0x801246460,0x8012463f8},{0x801246620,0x801246690,0x801246598},
                   {0x801246768,0x801246308,0x801246700},{0x8012464c8,0x801246530}}},
     /* The US release: the 1.15 eboot has the same code and objects at these sites. */
     {"CUSA18758",0x801dced00,0x801dcf400,
      0x801246948,0x528,0x52c,6,{424,660,890,1110,1344,1580,1840},88,168,{4,6,1,5,8,8},{500,246,1180,318},88,
-     0x801246840,0x801205b50,{{0x801246370,0x801246460,0x8012463f8},{0x801246620,0x801246690,0x801246598},
+     0x801246840,0x801205b50,0x801211640,{{0x801246370,0x801246460,0x8012463f8},{0x801246620,0x801246690,0x801246598},
                   {0x801246768,0x801246308,0x801246700},{0x8012464c8,0x801246530}}},
 };
 
@@ -145,6 +150,8 @@ static struct {
 } mp={.target_tab=-1,.target_row=-1,.target_part=-1,.target_item=-1,.hover_a=-1,.hover_b=-1};
 static uint64_t title_screen; /* the live title task, 0 when not up */
 static int title_logged;
+static uint64_t eula_screen; /* the live first-run agreement task, 0 when not up */
+static int eula_logged;
 
 /* Same opt-in switch as runtime_pad.c: stdout only, never the net-diag / Collect-logs files. */
 static int edge_log(void) {
@@ -377,9 +384,10 @@ int runtime_menu_pointer_install(unsigned char *image, size_t size, unsigned cha
 }
 
 /* ---------------------------------------------------------------- screens --- */
-/* The live main menu, active dialog and title task (0 when not up). */
-static void find_screens(const Game *g, uint64_t *menu, uint64_t *dialog, uint64_t *title) {
-    *menu=*dialog=*title=0;
+/* The live main menu, active dialog, title task and agreement task (0 when not up). */
+static void find_screens(const Game *g, uint64_t *menu, uint64_t *dialog, uint64_t *title,
+                         uint64_t *eula) {
+    *menu=*dialog=*title=*eula=0;
     uint64_t table[MAX_TABLE];
     const size_t n=(size_t)(g->registry_end-g->registry)/8;
     if (n>MAX_TABLE || !guest_read(g->registry,table,n*8)) return;
@@ -391,7 +399,15 @@ static void find_screens(const Game *g, uint64_t *menu, uint64_t *dialog, uint64
             uint8_t flags[2]; /* active, hidden */
             if (guest_read(table[i]+0x528,flags,2) && flags[0] && !flags[1]) *dialog=table[i];
         } else if (title_signature && vt==g->title_vtable) *title=table[i];
+        else if (vt==g->eula_vtable) *eula=table[i];
     }
+}
+
+/* A task seen behind a live menu/dialog is not the screen in front. The title and the usage
+ * agreement are both sequence tasks: the agreement is destroyed (its destructor zeroes its task
+ * table slot, 0x35f8e0) before the flow advances, so no separate active flag is needed. */
+static uint64_t front_screen(uint64_t task, uint64_t menu, uint64_t dialog) {
+    return (task && !menu && !dialog) ? task : 0;
 }
 
 static enum Kind part_kind(const Game *g, uint64_t vt) {
@@ -631,6 +647,7 @@ static uint32_t dialog(const Game *g, uint64_t window, const Input *in, uint64_t
 
 int runtime_menu_pointer_active(void) { return mp.active; }
 int runtime_menu_pointer_title(void) { return title_screen!=0; }
+int runtime_menu_pointer_eula(void) { return eula_screen!=0; }
 
 /* Buttons to add to player 1's pad at `now`. gamepad: buttons pressed on a gamepad this read;
  * moved: mouse movement since the last call, in px; wheel: notches since then (up positive). */
@@ -644,13 +661,17 @@ uint32_t runtime_menu_pointer(uint64_t now, uint32_t gamepad, float moved, int w
     }
     const Game *g=game;
     if (!g) return 0;
-    uint64_t menu, window, title;
-    find_screens(g,&menu,&window,&title);
-    /* A title task seen behind a live menu/dialog is not the screen in front. */
-    title_screen=(title && !menu && !window) ? title : 0;
+    uint64_t menu, window, title, eula;
+    find_screens(g,&menu,&window,&title,&eula);
+    title_screen=front_screen(title,menu,window);
     if (title_screen && !title_logged) {
         title_logged=1;
         printf("Runtime: title screen detected (Circle/B opens the quit prompt)\n");
+    }
+    eula_screen=front_screen(eula,menu,window);
+    if (eula_screen && !eula_logged) {
+        eula_logged=1;
+        printf("Runtime: usage agreement detected (a blind mouse click does not confirm Decline)\n");
     }
     const uint64_t screen=window ? window : menu; /* a dialog is in front */
     if (!screen) {

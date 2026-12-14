@@ -434,7 +434,7 @@ fn playing(dir: &Path) -> State {
     let mut state = state(dir);
     let game = dump_with_patches(dir);
     std::fs::create_dir_all(game.join("sce_module")).unwrap();
-    for name in ["libc.prx", "libSceFios2.prx"] {
+    for name in ["libc.prx", "libSceFios2.prx", "libSceNpToolkit2.prx"] {
         std::fs::write(game.join("sce_module").join(name), b"prx").unwrap();
     }
     browse(&mut state, "game_dir", &game);

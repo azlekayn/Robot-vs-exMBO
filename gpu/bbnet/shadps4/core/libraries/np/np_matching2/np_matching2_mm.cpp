@@ -1021,6 +1021,7 @@ void SetMmShadNetClient(std::shared_ptr<ShadNet::ShadNetClient> client,
         NpSignaling::Stubs::SetTransportHooks({});
         Net::P2PSetRelayDeliveredHook(nullptr);
         NpSignaling::Stubs::SetPeerResolver(nullptr);
+        NpSignaling::Stubs::SetKnownPeerLookup(nullptr);
         NpSignaling::Stubs::SetMatching2Enabled(false);
         NpSignaling::Stubs::SetMmServerEndpoint(0, 0);
         StopMatching2HandshakeThread();
@@ -1040,6 +1041,7 @@ void SetMmShadNetClient(std::shared_ptr<ShadNet::ShadNetClient> client,
     });
     Net::P2PSetRelayDeliveredHook(matching2_enabled ? ConfirmMatching2EndpointTraffic : nullptr);
     NpSignaling::Stubs::SetPeerResolver(matching2_enabled ? RequestSignalingInfos : nullptr);
+    NpSignaling::Stubs::SetKnownPeerLookup(matching2_enabled ? LookupKnownPeerAddr : nullptr);
     NpSignaling::Stubs::SetMatching2Enabled(matching2_enabled);
     NpSignaling::Stubs::SetMmServerEndpoint(server_addr, server_udp_port);
     if (matching2_enabled) {
@@ -1079,6 +1081,7 @@ void ClearMmShadNetClient(const std::shared_ptr<ShadNet::ShadNetClient>& expecte
     NpSignaling::Stubs::SetTransportHooks({});
     Net::P2PSetRelayDeliveredHook(nullptr);
     NpSignaling::Stubs::SetPeerResolver(nullptr);
+    NpSignaling::Stubs::SetKnownPeerLookup(nullptr);
     NpSignaling::Stubs::SetMatching2Enabled(false);
     NpSignaling::Stubs::SetMmServerEndpoint(0, 0);
     StopMatching2HandshakeThread();

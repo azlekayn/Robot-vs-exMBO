@@ -48,7 +48,7 @@ fn at_step(dir: &Path, step: Step) -> State {
 fn complete_dump(port: &Path) -> std::path::PathBuf {
     let dump = dump_with_patches(port);
     std::fs::create_dir_all(dump.join("sce_module")).unwrap();
-    for name in ["libc.prx", "libSceFios2.prx"] {
+    for name in ["libc.prx", "libSceFios2.prx", "libSceNpToolkit2.prx"] {
         std::fs::write(dump.join("sce_module").join(name), b"prx").unwrap();
     }
     dump

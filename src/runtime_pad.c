@@ -677,12 +677,16 @@ static void read_gamepad(SDL_Gamepad *g, PadData *d, int user);
 /* Left/right click as Cross/Circle while the port menu is closed: the game's confirm and back.
  * A click that gave the window focus (click -1), or one in an unfocused window, presses nothing.
  * The two mouse sources are taken out of the mask the key map reads, so a button they were also
- * bound to (Square and Triangle by the launcher's defaults) does not fire as well. */
+ * bound to (Square and Triangle by the launcher's defaults) does not fire as well.
+ * `agreement`: the first-run usage agreement (SEQ::CSeqEula) is up. Its buttons are in a movie the
+ * port cannot hit-test and a click there acts on Decline, so the left click presses nothing; the
+ * right click keeps its Circle (back). Tester 2026-12-09: a left click confirmed Decline. */
 static bool mouse_circle_pressed; /* the right click was mapped to Circle this sample */
-static SDL_MouseButtonFlags mouse_click_buttons(PadData *d, SDL_MouseButtonFlags mouse, int click, bool pointer) {
+static SDL_MouseButtonFlags mouse_click_buttons(PadData *d, SDL_MouseButtonFlags mouse, int click, bool pointer,
+                                               bool agreement) {
     if (click<0) return 0;
     if (click==0 || pointer) return mouse;
-    if (mouse & SDL_BUTTON_LMASK) d->buttons|=BTN_CROSS;
+    if ((mouse & SDL_BUTTON_LMASK) && !agreement) d->buttons|=BTN_CROSS;
     if (mouse & SDL_BUTTON_RMASK) { d->buttons|=BTN_CIRCLE; mouse_circle_pressed=true; }
     return mouse & ~(SDL_BUTTON_LMASK|SDL_BUTTON_RMASK);
 }
@@ -709,7 +713,8 @@ static void sample_host(PadData *d) {
     mouse_circle_pressed=false;
     const uint32_t before_click=d->buttons;
     const SDL_MouseButtonFlags mouse=mouse_click_buttons(d,pointer ? 0 : SDL_GetMouseState(NULL,NULL),
-                                                          exmbogpu_mouse_click(),pointer);
+                                                          exmbogpu_mouse_click(),pointer,
+                                                          runtime_menu_pointer_eula());
     edge_mouse_mask|=d->buttons & ~before_click;
     const bool wheel[2]={wheel_held(0,d->timestamp),wheel_held(1,d->timestamp)};
     const uint32_t pad_buttons=d->buttons;

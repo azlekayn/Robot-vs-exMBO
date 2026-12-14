@@ -290,6 +290,15 @@ static void ReceiveThreadMain() {
         case SignalingReceiveKind::kNone:
             continue;
         case SignalingReceiveKind::kStunEcho: {
+            // A 6-byte datagram has no magic and no id: only the echo of the ping we sent, from
+            // the server endpoint we sent it to, may rewrite our advertised external address.
+            if (!ConsumeStunEchoTransaction(from_addr, from_port)) {
+                NoteSignalingSourceDrop(NpSignalingSourcePolicy::DropReason::kStunSource);
+                LOG_DEBUG(Lib_NpSignaling,
+                          "STUN echo ignored: no outstanding ping for source {:#x}:{}", from_addr,
+                          sceNetNtohs(from_port));
+                continue;
+            }
             s32 ctx_id = 0;
             {
                 SignalingMutexGuard lock;
@@ -309,6 +318,12 @@ static void ReceiveThreadMain() {
             continue;
         }
         case SignalingReceiveKind::kEchoPing: {
+            // Never reflect to a source we do not hold: that is a 1:1 UDP amplifier and a
+            // reachability oracle for a spoofed address.
+            if (!IsKnownSignalingEndpoint(from_addr, from_port)) {
+                NoteSignalingSourceDrop(NpSignalingSourcePolicy::DropReason::kEchoSource);
+                continue;
+            }
             SignalingEchoPing ping{};
             std::memcpy(&ping, buf, sizeof(ping));
             SignalingEchoPong pong{};
@@ -325,9 +340,11 @@ static void ReceiveThreadMain() {
             if (rtt_us < 0) {
                 rtt_us = 0;
             }
-            {
-                SignalingMutexGuard lock;
-                RecordRttSampleLocked(static_cast<s32>(pong.conn_id), rtt_us);
+            // A pong only counts for a connection we opened and only from that connection's peer
+            // endpoint; a guessed conn_id or a third-party source injects nothing.
+            if (!RecordRttSampleFromSource(static_cast<s32>(pong.conn_id), from_addr, from_port,
+                                           rtt_us)) {
+                NoteSignalingSourceDrop(NpSignalingSourcePolicy::DropReason::kEchoPongSource);
             }
             continue;
         }
@@ -424,6 +441,7 @@ static void PingThreadMain() {
                         buf[len + i] = static_cast<u8>(token >> (8 * i));
                     len += 8;
                 }
+                ArmStunEchoTransaction(server_addr, server_port);
                 Stubs::SignalingSendTo(buf, static_cast<u32>(len), server_addr, server_port);
             }
         }

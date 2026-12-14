@@ -35,6 +35,7 @@ uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *n
 /* Menu pointer (runtime_menu_pointer.c): the pad polls it only for scripted pointer input. */
 int runtime_menu_pointer_active(void) { return 0; }
 int runtime_menu_pointer_title(void) { return 0; }
+int runtime_menu_pointer_eula(void) { return 0; }
 int exmbogpu_choice_begin(const char *title, const char *const *items, const char *const *images,
                           int count, int focus, int wait_release) {
     (void)title; (void)items; (void)images; (void)count; (void)focus; (void)wait_release; return 0;

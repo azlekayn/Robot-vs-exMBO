@@ -182,6 +182,7 @@ fn full_dump(folder: &Path) {
     fs::create_dir_all(folder.join("sce_module")).unwrap();
     fs::write(folder.join("sce_module").join("libc.prx"), b"prx").unwrap();
     fs::write(folder.join("sce_module").join("libSceFios2.prx"), b"prx").unwrap();
+    fs::write(folder.join("sce_module").join("libSceNpToolkit2.prx"), b"prx").unwrap();
 }
 
 /// Applies the fake game's events as the clock does until it ended.

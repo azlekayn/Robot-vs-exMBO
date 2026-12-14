@@ -1,4 +1,5 @@
-/* The title screen's signature and the task-table entry it is found by (runtime_menu_pointer.c). */
+/* The title screen signature, the usage agreement task and the task-table entries they are found
+ * by (runtime_menu_pointer.c). */
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "gpu/exmbogpu.h"
@@ -47,6 +48,53 @@ int main(void) {
     assert(!strcmp(games[1].title,"CUSA18758") && games[1].title_vtable==0x801205b50);
     assert(games[0].title_vtable!=games[0].menu_vtable);
     assert(games[0].title_vtable!=games[0].dialog_vtable);
+
+    /* The usage agreement is SEQ::CSeqEula, the /riyoukiyaku_mc screen; its parent
+     * SEQ::CSeqAgreement is only the controller that spawns it (no HUD, no movie, no buttons).
+     * Both 1.15 releases carry the same CSeqEula vtable. */
+    assert(games[0].eula_vtable==0x801211640 && games[1].eula_vtable==0x801211640);
+    assert(games[0].eula_vtable!=games[0].menu_vtable);
+    assert(games[0].eula_vtable!=games[0].dialog_vtable);
+    assert(games[0].eula_vtable!=games[0].title_vtable);
+
+    /* The scan path itself, on a synthetic task table in this process's memory (guest_read is a
+     * plain read of our own process here). */
+    enum { SLOTS=8 };
+    static uint64_t task[3][0x540/8];
+    uint64_t table[SLOTS]={0};
+    Game g=games[1];
+    g.registry=(uint64_t)(uintptr_t)table;
+    g.registry_end=g.registry+sizeof(table);
+    uint64_t menu, dialog, title, eula;
+    find_screens(&g,&menu,&dialog,&title,&eula);
+    assert(!menu && !dialog && !title && !eula);
+    put64((unsigned char *)task[0],g.eula_vtable);
+    table[0]=(uint64_t)(uintptr_t)task[0];
+    find_screens(&g,&menu,&dialog,&title,&eula);
+    assert(eula==(uint64_t)(uintptr_t)task[0] && !menu && !dialog && !title);
+    assert(front_screen(eula,0,0)==eula);
+    /* A menu in front hides it, by the same front-most rule the title uses. */
+    put64((unsigned char *)task[1],g.menu_vtable);
+    table[1]=(uint64_t)(uintptr_t)task[1];
+    find_screens(&g,&menu,&dialog,&title,&eula);
+    assert(menu==(uint64_t)(uintptr_t)task[1] && eula==(uint64_t)(uintptr_t)task[0]);
+    assert(front_screen(eula,menu,0)==0);
+    /* Closed: the task's destructor zeroes its table slot (CTaskEntityAbstract dtor 0x35f8e0), so
+     * the scan reports no agreement and the click suppression ends with the screen. */
+    table[0]=0;
+    find_screens(&g,&menu,&dialog,&title,&eula);
+    assert(!eula && !title);
+    /* A dialog is in front too, and is reported only while active and not hidden. */
+    put64((unsigned char *)task[2],g.dialog_vtable);
+    table[2]=(uint64_t)(uintptr_t)task[2];
+    find_screens(&g,&menu,&dialog,&title,&eula);
+    assert(!dialog); /* inactive: +0x528 == 0 */
+    ((unsigned char *)task[2])[0x528]=1;
+    find_screens(&g,&menu,&dialog,&title,&eula);
+    assert(dialog==(uint64_t)(uintptr_t)task[2] && !eula);
+    ((unsigned char *)task[2])[0x529]=1;
+    find_screens(&g,&menu,&dialog,&title,&eula);
+    assert(!dialog); /* hidden */
 
     free(image);
     puts("PASS: title screen signature");

@@ -17,6 +17,8 @@
 #include "core/libraries/kernel/threads.h"
 #include "core/libraries/np/np_common.h"
 #include "core/libraries/np/np_signaling/np_signaling.h"
+#include "core/libraries/np/np_signaling/np_signaling_internal_state.h"
+#include "core/libraries/np/np_signaling/np_signaling_source_policy.h"
 #include "core/libraries/np/np_types.h"
 
 namespace Libraries::Np::NpSignaling {
@@ -323,7 +325,25 @@ bool TakePeerNetInfoResultLocked(OrbisNpSignalingContextId ctx_id, s32 req_or_co
 bool DropPeerNetInfoResultLocked(OrbisNpSignalingContextId ctx_id, s32 req_or_conn_id);
 
 void RecordRttSampleLocked(OrbisNpSignalingConnectionId conn_id, s32 rtt_us);
+// Records a pong only when conn_id is one we opened and the datagram came from that connection's
+// own endpoint. Returns false (and the caller counts the drop) otherwise.
+bool RecordRttSampleFromSource(OrbisNpSignalingConnectionId conn_id, u32 from_addr, u16 from_port,
+                               s32 rtt_us);
 void SendEchoPings();
+
+// The STUN echo has no id on the wire; the outstanding ping is the transaction. Every send site
+// arms it for the server endpoint it pinged, the receive path consumes exactly one echo from that
+// endpoint before the deadline (review R2 item 1.4).
+void ArmStunEchoTransaction(u32 addr_nbo, u16 port_nbo);
+bool ConsumeStunEchoTransaction(u32 from_addr, u16 from_port);
+
+// True when the endpoint is one we already hold: a connection's peer endpoint (address and port
+// as we send to it) or the matching server. Used to decide whether an echo ping may be answered.
+bool IsKnownSignalingEndpoint(u32 from_addr, u16 from_port);
+
+// Counts (and rate-limits the report of) one internal-plane datagram dropped by a source rule.
+// Numbers only: no payload and no online id is logged.
+void NoteSignalingSourceDrop(NpSignalingSourcePolicy::DropReason reason);
 
 void DispatchConnectionEvent(OrbisNpSignalingConnectionId conn_id, s32 event_type, s32 event_data);
 

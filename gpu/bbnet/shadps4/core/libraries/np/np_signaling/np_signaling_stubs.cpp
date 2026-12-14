@@ -9,6 +9,7 @@ namespace Libraries::Np::NpSignaling::Stubs {
 namespace {
 TransportHooks g_transport{};
 PeerResolver g_peer_resolver = nullptr;
+KnownPeerLookup g_known_peer_lookup = nullptr;
 bool g_matching2_enabled = false;
 u32 g_mm_server_addr = 0;
 u16 g_mm_server_udp_port = 0;
@@ -71,6 +72,10 @@ void SetPeerResolver(PeerResolver fn) {
     g_peer_resolver = fn;
 }
 
+void SetKnownPeerLookup(KnownPeerLookup fn) {
+    g_known_peer_lookup = fn;
+}
+
 void SetMatching2Enabled(bool enabled) {
     g_matching2_enabled = enabled;
 }
@@ -82,6 +87,10 @@ void SetMmServerEndpoint(u32 addr, u16 udp_port) {
 
 bool ResolvePeer(std::string_view online_id, u32* out_addr, u16* out_port) {
     return g_peer_resolver ? g_peer_resolver(online_id, out_addr, out_port) : false;
+}
+
+bool LookupKnownPeerAddr(std::string_view online_id, u32* out_addr) {
+    return g_known_peer_lookup ? g_known_peer_lookup(online_id, out_addr) : false;
 }
 
 bool Matching2Enabled() {

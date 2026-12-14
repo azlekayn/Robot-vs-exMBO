@@ -22,6 +22,7 @@
 #include "core/libraries/np/np_error.h"
 #include "core/libraries/np/np_signaling/np_signaling_state.h"
 #include "core/libraries/np/np_signaling/np_signaling_stubs.h"
+#include "sanctuary_net_diag.h"
 
 namespace Libraries::Np::NpSignaling {
 
@@ -636,6 +637,99 @@ void RecordRttSampleLocked(OrbisNpSignalingConnectionId conn_id, s32 rtt_us) {
     ci.probe_sample_write_index = idx + 1;
 }
 
+bool RecordRttSampleFromSource(OrbisNpSignalingConnectionId conn_id, u32 from_addr, u16 from_port,
+                               s32 rtt_us) {
+    SignalingMutexGuard lock;
+    const auto it = g_connections.find(conn_id);
+    if (it == g_connections.end() ||
+        !NpSignalingSourcePolicy::EndpointMatches(it->second.addr, it->second.port, from_addr,
+                                                  from_port)) {
+        return false;
+    }
+    RecordRttSampleLocked(conn_id, rtt_us);
+    return true;
+}
+
+namespace {
+
+// The STUN echo transaction and the held-endpoint rules live in np_signaling_internal_state.h so
+// the real arm/consume order is unit-tested. This is the one process-wide slot; the signaling
+// mutex below serialises it.
+NpSignalingSourcePolicy::StunEchoTransaction g_stun_echo_tx;
+
+struct SourceDropCounter {
+    std::atomic<u32> pending{0};
+    std::atomic<s64> last_report_us{0};
+};
+
+SourceDropCounter g_source_drops[NpSignalingSourcePolicy::kDropReasonCount];
+
+} // namespace
+
+void ArmStunEchoTransaction(u32 addr_nbo, u16 port_nbo) {
+    if (addr_nbo == 0 || port_nbo == 0) {
+        return;
+    }
+    const u64 now = static_cast<u64>(NowUs());
+    SignalingMutexGuard lock;
+    g_stun_echo_tx.Arm(addr_nbo, port_nbo, now);
+}
+
+bool ConsumeStunEchoTransaction(u32 from_addr, u16 from_port) {
+    SignalingMutexGuard lock;
+    return g_stun_echo_tx.Consume(from_addr, from_port, static_cast<u64>(NowUs()));
+}
+
+bool IsKnownSignalingEndpoint(u32 from_addr, u16 from_port) {
+    // Bounded list (32 connections + server); see HeldEndpointSet::kCapacity.
+    NpSignalingSourcePolicy::HeldEndpointSet endpoints;
+    endpoints.Add(Stubs::MmServerAddr(), Stubs::MmServerUdpPort());
+    {
+        SignalingMutexGuard lock;
+        for (const auto& [cid, ci] : g_connections) {
+            if (endpoints.Size() >= NpSignalingSourcePolicy::HeldEndpointSet::kCapacity) {
+                break;
+            }
+            if (ci.addr != 0 && ci.port != 0) {
+                endpoints.Add(ci.addr, ci.port);
+            }
+        }
+    }
+    return endpoints.Contains(from_addr, from_port);
+}
+
+void NoteSignalingSourceDrop(NpSignalingSourcePolicy::DropReason reason) {
+    const auto index = static_cast<std::size_t>(reason);
+    if (index >= NpSignalingSourcePolicy::kDropReasonCount) {
+        return;
+    }
+    SourceDropCounter& counter = g_source_drops[index];
+    counter.pending.fetch_add(1, std::memory_order_relaxed);
+
+    // At most one report per second per class; the caller stays lock-free and allocation-free.
+    const s64 now = NowUs();
+    s64 last = counter.last_report_us.load(std::memory_order_relaxed);
+    if (now - last < 1'000'000) {
+        return;
+    }
+    if (!counter.last_report_us.compare_exchange_strong(last, now, std::memory_order_acq_rel,
+                                                        std::memory_order_relaxed)) {
+        return;
+    }
+    const u32 count = counter.pending.exchange(0, std::memory_order_acq_rel);
+    if (count == 0) {
+        return;
+    }
+    LOG_DEBUG(Lib_NpSignaling, "signaling: dropped {} internal datagrams ({})", count,
+              NpSignalingSourcePolicy::DropReasonName(reason));
+    if (sanctuary_net_diag_enabled() != 0) {
+        const std::string fields = "\"reason\":\"" +
+                                   std::string(NpSignalingSourcePolicy::DropReasonName(reason)) +
+                                   "\",\"count\":" + std::to_string(count);
+        sanctuary_net_diag_event("signaling", "source_drop", fields.c_str());
+    }
+}
+
 void SendEchoPings() {
     constexpr s64 kEchoIntervalUs = 1'000'000;
 
@@ -1005,6 +1099,36 @@ void HandleHandshakePacket(u32 from_addr, u16 from_port, const SignalingHandshak
     const std::string from_id(from_id_buf);
     const HandshakeKind kind = static_cast<HandshakeKind>(pkt.kind);
 
+    // The handshake is unauthenticated and matched by the online-id string alone. Before it may
+    // touch a connection it must come from the address we already hold for that online id, or
+    // from the matching server. The held endpoint is the connection's (when we have one) or the
+    // member address the matching layer learned from the server. The lookup runs before the
+    // signaling mutex: it takes the matching2 context lock, and the reverse order is never taken.
+    u32 held_addr = 0;
+    {
+        SignalingMutexGuard lock;
+        for (const auto& [cid, ci] : g_connections) {
+            if (ci.state != ConnState::Inactive && !ci.dead_fired &&
+                OnlineIdEqualsString(ci.online_id, from_id)) {
+                held_addr = ci.addr;
+                break;
+            }
+        }
+    }
+    if (held_addr == 0) {
+        u32 member_addr = 0;
+        if (Stubs::LookupKnownPeerAddr(from_id, &member_addr)) {
+            held_addr = member_addr;
+        }
+    }
+    if (!NpSignalingSourcePolicy::SourceIpTrusted(held_addr, Stubs::MmServerAddr(), from_addr)) {
+        NoteSignalingSourceDrop(NpSignalingSourcePolicy::DropReason::kHandshakeSource);
+        LOG_DEBUG(Lib_NpSignaling,
+                  "handshake kind={} from='{}' ignored: source {:#x} is not the held {:#x}",
+                  pkt.kind, from_id, from_addr, held_addr);
+        return;
+    }
+
     s32 establish_conn = 0;
     SignalingHandshake reply{};
     bool send_reply = false;
@@ -1033,12 +1157,12 @@ void HandleHandshakePacket(u32 from_addr, u16 from_port, const SignalingHandshak
                 return;
             }
             ConnectionInfo& ci = g_connections[conn_id];
-            ci.addr = from_addr;
-            ci.port = from_port;
             ci.peer_activated = true;
-            if (pkt.mapped_addr != 0) {
-                ci.addr = pkt.mapped_addr;
-            }
+            // Observed source kept (symmetric NAT), mapped_addr only as a same-IP address.
+            const auto held = NpSignalingSourcePolicy::UpdateHeldEndpoint(pkt.mapped_addr,
+                                                                          from_addr, from_port);
+            ci.addr = held.addr;
+            ci.port = held.port;
             if (ci.state != ConnState::Established) {
                 SetConnStateLocked(ci, ConnState::SendingAccept);
                 if (!ci.timeout_callout_armed) {
@@ -1054,7 +1178,7 @@ void HandleHandshakePacket(u32 from_addr, u16 from_port, const SignalingHandshak
         } else if (kind == HandshakeKind::Accept) {
             ConnectionInfo& ci = g_connections[conn_id];
             ci.peer_activated = true;
-            if (pkt.mapped_addr != 0) {
+            if (NpSignalingSourcePolicy::MappedAddrUsable(pkt.mapped_addr, from_addr)) {
                 ci.addr = pkt.mapped_addr;
             } else {
                 ci.addr = from_addr;
@@ -1226,6 +1350,35 @@ void HandleControlPacket(u32 from_addr, u16 from_port, const SignalingControl& p
     const std::string from_id(from_id_buf);
     const ControlKind kind = static_cast<ControlKind>(pkt.kind);
 
+    // Same rule as the handshake: matched by an online-id string, so the sender address must be
+    // the one we already hold for it (or the matching server). An ActivationRequest with no
+    // connection yet may only create one for a member endpoint the server already named; this is
+    // what stops a stranger from allocating connection state and receiving our ack/Offer.
+    u32 held_addr = 0;
+    {
+        SignalingMutexGuard lock;
+        for (const auto& [cid, ci] : g_connections) {
+            if (ci.state != ConnState::Inactive && !ci.dead_fired &&
+                OnlineIdEqualsString(ci.online_id, from_id)) {
+                held_addr = ci.addr;
+                break;
+            }
+        }
+    }
+    if (held_addr == 0) {
+        u32 member_addr = 0;
+        if (Stubs::LookupKnownPeerAddr(from_id, &member_addr)) {
+            held_addr = member_addr;
+        }
+    }
+    if (!NpSignalingSourcePolicy::SourceIpTrusted(held_addr, Stubs::MmServerAddr(), from_addr)) {
+        NoteSignalingSourceDrop(NpSignalingSourcePolicy::DropReason::kControlSource);
+        LOG_DEBUG(Lib_NpSignaling,
+                  "Control RECV ignored: kind={} from='{}' src={:#x}:{} is not the held {:#x}",
+                  pkt.kind, from_id, from_addr, sceNetNtohs(from_port), held_addr);
+        return;
+    }
+
     s32 start_handshake_conn = 0;
     s32 establish_conn = 0;
     s32 dead_conn = 0;
@@ -1284,8 +1437,10 @@ void HandleControlPacket(u32 from_addr, u16 from_port, const SignalingControl& p
             }
             ConnectionInfo& ci = g_connections[conn_id];
             ci.peer_activated = true;
-            ci.addr = pkt.mapped_addr != 0 ? pkt.mapped_addr : from_addr;
-            ci.port = from_port;
+            const auto held = NpSignalingSourcePolicy::UpdateHeldEndpoint(pkt.mapped_addr,
+                                                                          from_addr, from_port);
+            ci.addr = held.addr;
+            ci.port = held.port;
             if (ci.state == ConnState::Inactive) {
                 if (!ci.timeout_callout_armed) {
                     ArmTimeoutCalloutLocked(ci, kHandshakeConnectTimeoutMs * 1000);
@@ -1304,7 +1459,7 @@ void HandleControlPacket(u32 from_addr, u16 from_port, const SignalingControl& p
         } else if (kind == ControlKind::ActivationAck) {
             ConnectionInfo& ci = g_connections[conn_id];
             ci.peer_activated = true;
-            if (pkt.mapped_addr != 0) {
+            if (NpSignalingSourcePolicy::MappedAddrUsable(pkt.mapped_addr, from_addr)) {
                 ci.addr = pkt.mapped_addr;
             }
         } else if (kind == ControlKind::Established) {
@@ -1394,6 +1549,9 @@ void SendStunPing(s32 ctx_id) {
             buf[len + i] = static_cast<u8>(token >> (8 * i));
         len += 8;
     }
+    // Arm before the send: the reply can be queued and drained the instant sendto returns, so
+    // arming afterwards would drop a fast server's legitimate echo.
+    ArmStunEchoTransaction(server_addr, server_udp);
     Stubs::SignalingSendTo(buf, static_cast<u32>(len), server_addr, server_udp);
 }
 

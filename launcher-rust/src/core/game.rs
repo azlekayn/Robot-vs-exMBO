@@ -76,7 +76,13 @@ pub static REQUIRED_GAME_FILES: &[Requirement] = &[
     (PARAM_SFO, sfo_state),
     ("sce_module/libc.prx", file_state),
     ("sce_module/libSceFios2.prx", file_state),
+    // The game's PSN toolkit: without it the first toolkit call (the DLC entitlement query at
+    // the end of the opening) stops the port with "unsupported PS4 import ... libSceNpToolkit2".
+    (TOOLKIT_PRX, file_state),
 ];
+
+/// The bundled toolkit module; the update ships it too, so either folder may provide it.
+pub const TOOLKIT_PRX: &str = "sce_module/libSceNpToolkit2.prx";
 
 /// What an update folder needs: the first two of the dump's files.
 pub static REQUIRED_UPDATE_FILES: &[Requirement] =
@@ -436,6 +442,18 @@ mod tests {
         put(root, "sce_sys/param.sfo", &mbon("01.00"));
         put(root, "sce_module/libc.prx", b"prx");
         put(root, "sce_module/libSceFios2.prx", b"prx");
+        put(root, TOOLKIT_PRX, b"prx");
+    }
+
+    #[test]
+    fn a_dump_without_the_toolkit_is_incomplete() {
+        let dir = tempfile::tempdir().unwrap();
+        complete_dump(dir.path());
+        fs::remove_file(dir.path().join(TOOLKIT_PRX)).unwrap();
+        assert_eq!(
+            missing_game_files(dir.path(), REQUIRED_GAME_FILES),
+            vec![(TOOLKIT_PRX.to_string(), FileState::Missing)]
+        );
     }
 
     #[test]

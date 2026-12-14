@@ -518,6 +518,13 @@ def main():
     profile = port_api.game_profile(game)
     if profile['name']:
         print(f'Game profile: {profile["name"]} ({", ".join(profile["modules"])})', flush=True)
+        # The profile links only the modules the dump ships. Without the game's PSN toolkit the
+        # port runs until the first toolkit call (the DLC entitlement query at the end of the
+        # opening) and stops there with "unsupported PS4 import ... libSceNpToolkit2" (GitHub #4).
+        if 'libSceNpToolkit2.prx' not in profile['modules']:
+            fail('The game dump is incomplete: sce_module/libSceNpToolkit2.prx is missing from the '
+                 'game and update folders. Dump the game again, or copy this file from a complete '
+                 'dump of the same game.')
     for name, value in profile.get('env', {}).items():
         # The profile overrides exmbo.ini's graphics options; the caller's environment wins.
         if name not in caller_env:

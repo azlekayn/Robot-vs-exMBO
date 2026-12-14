@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstddef>
+#include <string_view>
 
 #include "common/types.h"
 #include "core/libraries/np/np_matching2/np_matching2.h"
@@ -23,6 +24,11 @@ bool DispatchMatching2ControlDatagram(u32 from_addr, u16 from_port, const u8* da
                                       std::size_t size);
 
 bool SendMatching2StunPing(const ContextObject& ctx);
+
+// Non-blocking: the member address the matching server advertised for this online id, from the
+// context/room caches already held. Installed as the NpSignaling known-peer lookup so a 0x07/0x10
+// source can be verified without a server round trip on the receive thread.
+bool LookupKnownPeerAddr(std::string_view online_id, u32* out_addr);
 
 void QueueMatching2PeerHandshakeRestart(u32 ctx_id, OrbisNpMatching2RoomId room_id,
                                         OrbisNpMatching2RoomMemberId member_id);

@@ -32,6 +32,8 @@ void runtime_menu_pointer_script(int on, float x, float y, int down, int right, 
 void runtime_menu_pointer_report(void) {}
 static int title_test;
 int runtime_menu_pointer_title(void) { return title_test; }
+static int eula_test;
+int runtime_menu_pointer_eula(void) { return eula_test; }
 /* The overlay's choice box (gpu/exmbogpu.h), stubbed for the title-prompt state machine. */
 static char choice_title_seen[128];
 static char choice_items_seen[2][64];
@@ -148,7 +150,7 @@ int main(void) {
      * map when custom bindings use them. Off, the key map keeps them;
      * a focus click presses nothing. A known game menu keeps its own hit-tested pointer. */
     PadData click={0};
-    assert(mouse_click_buttons(&click,SDL_BUTTON_LMASK|SDL_BUTTON_RMASK,1,false)==0);
+    assert(mouse_click_buttons(&click,SDL_BUTTON_LMASK|SDL_BUTTON_RMASK,1,false,false)==0);
     assert(click.buttons==(BTN_CROSS|BTN_CIRCLE));
     /* The launcher's square=Mouse Left entry sees no mouse left after the mapping, so the same
      * click does not also press Square. */
@@ -157,17 +159,32 @@ int main(void) {
     click=(PadData){0};
     bool no_keys[SDL_SCANCODE_COUNT]={0};
     const bool no_wheel_click[2]={false,false};
-    const SDL_MouseButtonFlags left_mask=mouse_click_buttons(&click,SDL_BUTTON_LMASK,1,false);
+    const SDL_MouseButtonFlags left_mask=mouse_click_buttons(&click,SDL_BUTTON_LMASK,1,false,false);
     uint32_t also_pressed=0;
     for (size_t i=0;i<click_map.count;++i)
         if (source_down(click_map.entries[i].source,no_keys,left_mask,no_wheel_click)) also_pressed|=click_map.entries[i].ps;
     assert(also_pressed==0 && click.buttons==BTN_CROSS);
     click=(PadData){0};
-    assert(mouse_click_buttons(&click,SDL_BUTTON_LMASK,0,false)==SDL_BUTTON_LMASK && !click.buttons);
+    assert(mouse_click_buttons(&click,SDL_BUTTON_LMASK,0,false,false)==SDL_BUTTON_LMASK && !click.buttons);
     click=(PadData){0};
-    assert(mouse_click_buttons(&click,SDL_BUTTON_LMASK,-1,false)==0 && !click.buttons);
+    assert(mouse_click_buttons(&click,SDL_BUTTON_LMASK,-1,false,false)==0 && !click.buttons);
     click=(PadData){0};
-    assert(mouse_click_buttons(&click,SDL_BUTTON_LMASK,1,true)==SDL_BUTTON_LMASK && !click.buttons);
+    assert(mouse_click_buttons(&click,SDL_BUTTON_LMASK,1,true,false)==SDL_BUTTON_LMASK && !click.buttons);
+    /* First-run usage agreement (SEQ::CSeqEula, the /riyoukiyaku_mc movie): its buttons cannot be
+     * hit-tested and its focused control is Decline, so the blind left click must press nothing
+     * (tester 2026-12-09: a click confirmed Decline). The right click stays Circle (back), and the
+     * click is still taken out of the mask the key map reads, so a launcher Mouse Left row does
+     * not press Square instead. */
+    click=(PadData){0};
+    assert(mouse_click_buttons(&click,SDL_BUTTON_LMASK,1,false,true)==0 && !click.buttons);
+    click=(PadData){0};
+    assert(mouse_click_buttons(&click,SDL_BUTTON_RMASK,1,false,true)==0 && click.buttons==BTN_CIRCLE);
+    click=(PadData){0};
+    assert(mouse_click_buttons(&click,SDL_BUTTON_LMASK|SDL_BUTTON_RMASK,1,false,true)==0 &&
+           click.buttons==BTN_CIRCLE);
+    /* Off the agreement screen the left click still confirms. */
+    click=(PadData){0};
+    assert(mouse_click_buttons(&click,SDL_BUTTON_LMASK,1,false,false)==0 && click.buttons==BTN_CROSS);
 
     /* Sources: mouse masks, wheel pulses, and keys only inside the scancode range. */
     bool held[SDL_SCANCODE_COUNT]={0};

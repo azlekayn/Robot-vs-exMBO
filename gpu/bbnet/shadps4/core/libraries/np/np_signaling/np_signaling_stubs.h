@@ -37,10 +37,16 @@ bool EnsureTransport();
 
 using PeerResolver = bool (*)(std::string_view online_id, u32* out_addr, u16* out_port);
 void SetPeerResolver(PeerResolver fn);
+// Non-blocking lookup of the endpoint the matching layer already holds for an online id (the
+// member address the server advertised). Unlike ResolvePeer this never issues a server request,
+// so the signaling receive thread can use it to verify a 0x07/0x10 source.
+using KnownPeerLookup = bool (*)(std::string_view online_id, u32* out_addr);
+void SetKnownPeerLookup(KnownPeerLookup fn);
 void SetMatching2Enabled(bool enabled);
 void SetMmServerEndpoint(u32 addr, u16 udp_port);
 
 bool ResolvePeer(std::string_view online_id, u32* out_addr, u16* out_port);
+bool LookupKnownPeerAddr(std::string_view online_id, u32* out_addr);
 bool Matching2Enabled();
 // The per-session UDP binding token (0 when the hook is unset or the server issued none).
 u64 SessionToken();

@@ -245,6 +245,7 @@ fn ready(dir: &Path) -> State {
     std::fs::create_dir_all(dump.join("sce_module")).unwrap();
     std::fs::write(dump.join("sce_module").join("libc.prx"), b"prx").unwrap();
     std::fs::write(dump.join("sce_module").join("libSceFios2.prx"), b"prx").unwrap();
+    std::fs::write(dump.join("sce_module").join("libSceNpToolkit2.prx"), b"prx").unwrap();
     std::fs::write(
         dump.join("sce_sys").join("param.sfo"),
         sfo(&[

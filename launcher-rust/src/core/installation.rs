@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use super::game::{
-    missing_game_files, same_folder, FileState, GameFolder, GameInfo, GameProfile,
-    REQUIRED_GAME_FILES, REQUIRED_UPDATE_FILES,
+    file_state, missing_game_files, same_folder, FileState, GameFolder, GameInfo, GameProfile,
+    REQUIRED_GAME_FILES, REQUIRED_UPDATE_FILES, TOOLKIT_PRX,
 };
 use super::store::Store;
 
@@ -67,8 +67,15 @@ impl Installation {
             game_path.to_path_buf()
         };
         let meta = GameFolder::read(&meta_path);
+        let mut game_missing = missing_game_files(game_path, REQUIRED_GAME_FILES);
+        // The port reads the update over the game, so the update's toolkit module counts too.
+        if !update_dir.is_empty()
+            && file_state(&Path::new(update_dir).join(TOOLKIT_PRX)) == FileState::Ok
+        {
+            game_missing.retain(|(name, _)| name != TOOLKIT_PRX);
+        }
         let verdict = Verdict {
-            game_missing: missing_game_files(game_path, REQUIRED_GAME_FILES),
+            game_missing,
             same_folder: !update_dir.is_empty() && same_folder(update_dir, game_path),
             update_missing: if update_dir.is_empty() {
                 Vec::new()
@@ -223,6 +230,7 @@ mod tests {
         put(root, "sce_sys/param.sfo", &mbon("01.00"));
         put(root, "sce_module/libc.prx", b"prx");
         put(root, "sce_module/libSceFios2.prx", b"prx");
+        put(root, TOOLKIT_PRX, b"prx");
     }
 
     fn complete_update(root: &Path) {
@@ -327,6 +335,23 @@ mod tests {
         assert!(!verdict.same_folder);
         let without = Installation::read(s(game.path()), "");
         assert!(without.verdict().update_missing.is_empty());
+    }
+
+    #[test]
+    fn the_toolkit_module_may_come_from_the_update() {
+        let game = tempfile::tempdir().unwrap();
+        let update = tempfile::tempdir().unwrap();
+        complete_dump(game.path());
+        complete_update(update.path());
+        fs::remove_file(game.path().join(TOOLKIT_PRX)).unwrap();
+        let alone = Installation::read(s(game.path()), "");
+        assert_eq!(
+            alone.verdict().game_missing,
+            vec![(TOOLKIT_PRX.to_string(), FileState::Missing)]
+        );
+        assert!(!Installation::read(s(game.path()), s(update.path())).verdict().passes());
+        put(update.path(), TOOLKIT_PRX, b"prx");
+        assert!(Installation::read(s(game.path()), s(update.path())).verdict().passes());
     }
 
     #[test]

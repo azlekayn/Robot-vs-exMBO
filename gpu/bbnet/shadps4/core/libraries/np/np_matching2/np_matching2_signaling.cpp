@@ -25,6 +25,7 @@
 #include "core/libraries/np/np_matching2/np_matching2_internal.h"
 #include "core/libraries/np/np_matching2/np_matching2_mm.h"
 #include "core/libraries/np/np_matching2/np_matching2_signaling.h"
+#include "core/libraries/np/np_signaling/np_signaling_state.h"
 #include "core/libraries/np/np_signaling/np_signaling_stubs.h"
 #include "sanctuary_net_diag.h"
 
@@ -1184,6 +1185,8 @@ bool SendMatching2StunPing(const ContextObject& ctx) {
             buf[len + i] = static_cast<u8>(token >> (8 * i));
         len += 8;
     }
+    // Arm before the send (see SendStunPing): the three STUN send sites share one transaction.
+    NpSignaling::ArmStunEchoTransaction(server_addr, server_udp);
     const int rc = NpSignaling::Stubs::SignalingSendTo(buf, static_cast<u32>(len), server_addr,
                                                        server_udp);
     LOG_DEBUG(Lib_NpMatching2,
@@ -1191,6 +1194,39 @@ bool SendMatching2StunPing(const ContextObject& ctx) {
               ctx_id, OnlineIdToString(online_id), server_addr,
               Libraries::Net::sceNetNtohs(server_udp), ping.local_ip, rc);
     return rc >= 0;
+}
+
+bool LookupKnownPeerAddr(std::string_view online_id, u32* out_addr) {
+    if (out_addr == nullptr || online_id.empty()) {
+        return false;
+    }
+    for (u32 id = 1; id <= ContextManager::kMaxContexts; ++id) {
+        ContextObject* ctx =
+            ContextManager::Instance().Get(static_cast<OrbisNpMatching2ContextId>(id));
+        if (!ctx) {
+            continue;
+        }
+        std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
+        if (!ctx->started) {
+            continue;
+        }
+        for (const auto& [room_id, room] : ctx->room_cache) {
+            for (const auto& [member_id, member] : room.members) {
+                if (member.addr == 0) {
+                    continue;
+                }
+                std::string_view held(member.np_id.handle.data, ORBIS_NP_ONLINEID_MAX_LENGTH);
+                if (const auto nul = held.find('\0'); nul != std::string_view::npos) {
+                    held = held.substr(0, nul);
+                }
+                if (held == online_id) {
+                    *out_addr = member.addr;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
 }
 
 void QueueMatching2SignalingEvent(ContextObject& ctx, OrbisNpMatching2RoomId room_id,

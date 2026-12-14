@@ -230,6 +230,13 @@ if [[ ${1:-} == --test ]]; then
         -Igpu/bbnet -Igpu/bbnet/include -Igpu/bbnet/shadps4 -Igpu/shim -Igpu/shadps4 \
         tests/test_matching2_relay_dispatch.cpp -o $OUT/matching2-relay-dispatch-test
     $OUT/matching2-relay-dispatch-test
+    # Review R2 item 1: the internal plane (vport 0xFFFF) is reachable by any sender. These are
+    # the source rules for the STUN echo, the echo ping/pong, 0x07/0x10, the mapped_addr field and
+    # the per-source receive cap, forged case and legitimate path each.
+    "$CXX" -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread \
+        -Igpu/bbnet -Igpu/bbnet/include -Igpu/bbnet/shadps4 -Igpu/shim -Igpu/shadps4 -Isrc \
+        tests/test_internal_plane_policy.cpp -o $OUT/internal-plane-policy-test
+    $OUT/internal-plane-policy-test
     # Four-member room through the production relay core with per-link loss/duplication/
     # reordering, a port-0 destination, a mid-session endpoint change and host departure.
     "$CXX" -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread \
