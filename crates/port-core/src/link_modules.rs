@@ -25,11 +25,26 @@ pub fn default_modules() -> Vec<String> {
         .collect()
 }
 pub const MAX_IMAGE: u64 = 512 * 1024 * 1024;
+const PS4_PAGE: u64 = 0x4000;
 
 pub type Result<T> = std::result::Result<T, LinkError>;
 
 fn err(message: impl Into<String>) -> LinkError {
     LinkError::new(message)
+}
+
+/// Keep every PS4 16 KiB page the segment touches, including its last-page padding.
+///
+/// The runtime protects segments with host 4 KiB pages; a global placed between `memsz` and the
+/// end of its last PS4 page must inherit the segment's rights, not the read-only image tail.
+/// Round the absolute end, since segment starts are only guaranteed to be 4 KiB aligned.
+fn page_segment(address: u64, size: u64, flags: u64) -> Result<[u64; 3]> {
+    let end = address
+        .checked_add(size)
+        .and_then(|end| end.checked_add(PS4_PAGE - 1))
+        .ok_or_else(|| err("segment end overflows"))?;
+    let end = end & !(PS4_PAGE - 1);
+    Ok([address, end - address, flags])
 }
 
 /// `(address, kind, module file)` of one native export.
@@ -175,7 +190,10 @@ pub fn build_from_modules(
     let mut exports: HashMap<Identity, Export> = HashMap::new();
     let mut by_nid: ByNid = HashMap::new();
     let mut table = Vec::new();
-    let mut segments = boot.segments.clone();
+    let mut segments = Vec::with_capacity(boot.segments.len());
+    for segment in &boot.segments {
+        segments.push(page_segment(segment[0], segment[1], segment[2])?);
+    }
     let mut relocs: Vec<BootRelocation> = boot.relocs.clone();
     let mut image = boot.image.clone();
     let mut base = link_boot::align_64k(boot.size)?;
@@ -214,14 +232,12 @@ pub fn build_from_modules(
                 program.filesz,
                 base,
             )?;
+            let address = base
+                .checked_add(program.vaddr)
+                .ok_or_else(|| err("module segment address overflows"))?;
             link_boot::push_segment(
                 &mut segments,
-                [
-                    base.checked_add(program.vaddr)
-                        .ok_or_else(|| err("module segment address overflows"))?,
-                    program.memsz,
-                    u64::from(program.flags),
-                ],
+                page_segment(address, program.memsz, u64::from(program.flags))?,
             )?;
         }
 
@@ -419,6 +435,10 @@ pub fn build_from_modules(
         .find(|program| program.type_ == 0x61000001)
         .ok_or_else(|| err("main module has no procparam segment"))?;
     let executable_unwind = link_boot::unwind_sections(&image, 0, &main.ph);
+    let remainder = image.len() % PS4_PAGE as usize;
+    if remainder != 0 {
+        image.resize(image.len() + (PS4_PAGE as usize - remainder), 0);
+    }
     let module_rows: Vec<Vec<u64>> = table.iter().map(ModuleRow::fields).collect();
 
     let mut binary = Vec::with_capacity(image.len() + 4096);
@@ -643,6 +663,9 @@ mod tests {
         assert_eq!(linked.names, vec!["fixture#libc"]);
         assert_eq!(linked.bindings.len(), 1);
         assert_eq!(linked.modules().len(), 1);
+        assert_eq!(linked.segments, vec![[0, 0x4000, 5], [0x10000, 0x4000, 5]]);
+        assert_eq!(linked.size(), 0x14000);
+        assert_eq!(linked.image.len() as u64, 0x14000);
         assert_eq!(
             linked.modules()[0],
             vec![65536, 4096, 65536, 0, 0, 0, 0, 0, 0, 0]
@@ -655,6 +678,41 @@ mod tests {
             output.report["main_tls"],
             serde_json::json!({"vaddr": 2048, "filesz": 0, "memsz": 48, "align": 0})
         );
+    }
+
+    #[test]
+    fn page_rounding_uses_the_absolute_segment_end() {
+        let identity = (
+            "fixture".to_string(),
+            ("libc".to_string(), 1),
+            ("libc".to_string(), 1),
+        );
+        let mut module = libc_module(identity, Vec::new());
+        module.ph[0] = ProgramHeader {
+            type_: 1,
+            flags: 5,
+            offset: 0,
+            vaddr: 0x2000,
+            paddr: 0,
+            filesz: 0x80,
+            memsz: 0x1000,
+            align: 0,
+        };
+        module.symbols[0].value = 0x2010;
+        let mut boot = boot(&["fixture#q#q"]);
+        boot.segments[0] = [0x2000, 0x1000, 5];
+        let output = build_from_modules(
+            &main_module("libc"),
+            &boot,
+            &[("libc.prx".to_string(), module)],
+        )
+        .unwrap();
+        let linked = crate::boot_linked::read(&output.binary, "boot-linked.bin").unwrap();
+        assert_eq!(
+            linked.segments,
+            vec![[0x2000, 0x2000, 5], [0x12000, 0x2000, 5]]
+        );
+        assert_eq!(linked.size(), 0x14000);
     }
 
     #[test]
