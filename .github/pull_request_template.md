@@ -4,7 +4,7 @@
 
 ## How it was tested
 
-<!-- Tests run, system, GPU, game release (CUSA18683 or CUSA18758, base 1.00 + update 1.15). -->
+<!-- Tests run, system, GPU, game release (CUSA18683, CUSA18758 or CUSA15006, base 1.00 + update 1.15). -->
 
 ## Checklist
 

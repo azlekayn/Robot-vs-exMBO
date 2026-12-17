@@ -1541,7 +1541,7 @@ pub struct Game {
 }
 
 pub const GAMES: &[Game] = &[Game {
-    ids: &["CUSA18683", "CUSA18758"],
+    ids: &["CUSA18683", "CUSA18758", "CUSA15006"],
     xml: "MBON.xml",
     app_version: "01.15",
     title: "Mobile Suit Gundam Extreme VS. Maxi Boost ON",
@@ -2773,7 +2773,8 @@ mod tests {
     #[test]
     fn the_built_in_file_is_not_external() {
         let builtin = repo_root().join("patches/MBON.xml");
-        let ids: HashSet<String> = ["CUSA18683".to_string(), "CUSA18758".to_string()]
+        let ids: HashSet<String> = ["CUSA18683", "CUSA18758", "CUSA15006"]
+            .map(str::to_string)
             .into_iter()
             .collect();
         let mut log = Vec::new();
@@ -2821,9 +2822,11 @@ mod tests {
 
     #[test]
     fn game_profile_and_requirements() {
-        let profile = game_profile(Some("CUSA18683"), None).unwrap();
-        assert_eq!(profile.xml, "MBON.xml");
-        assert_eq!(profile.app_version, "01.15");
+        for id in ["CUSA18683", "CUSA18758", "CUSA15006"] {
+            let profile = game_profile(Some(id), None).unwrap();
+            assert_eq!(profile.xml, "MBON.xml", "{id}");
+            assert_eq!(profile.app_version, "01.15", "{id}");
+        }
         assert!(game_profile(Some("CUSA99999"), None).is_none());
         let text = std::fs::read_to_string(repo_root().join("patches/MBON.xml")).unwrap();
         assert_eq!(

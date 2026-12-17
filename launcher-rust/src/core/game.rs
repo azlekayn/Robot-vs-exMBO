@@ -246,7 +246,7 @@ pub struct GameProfile {
 }
 
 static GAMES: &[GameProfile] = &[GameProfile {
-    ids: &["CUSA18683", "CUSA18758"],
+    ids: &["CUSA18683", "CUSA18758", "CUSA15006"],
     xml: "MBON.xml",
     app_version: "01.15",
     title: "Mobile Suit Gundam Extreme VS. Maxi Boost ON",
@@ -549,7 +549,7 @@ mod tests {
 
     #[test]
     fn profile_matches_by_id_or_title() {
-        for id in ["CUSA18683", "CUSA18758"] {
+        for id in ["CUSA18683", "CUSA18758", "CUSA15006"] {
             let by_id = game_profile(Some(id), None).unwrap();
             assert_eq!(by_id.xml, "MBON.xml");
             assert_eq!(by_id.app_version, "01.15");

@@ -13,7 +13,7 @@ from patches import (compile_patches, external_patches, external_selection, comp
 import prepare
 
 BUILTIN = ROOT / 'patches/MBON.xml'
-BUILTIN_IDS = {'CUSA18683', 'CUSA18758'}
+BUILTIN_IDS = {'CUSA18683', 'CUSA18758', 'CUSA15006'}
 SEGMENTS = [(0, 0x6000000)]
 
 
@@ -226,12 +226,12 @@ class ModPatchTests(unittest.TestCase):
 
 
 class MBONPatchTests(unittest.TestCase):
-    """MBON's built-in file: both 1.15 title IDs share it, and its resolution patches are the only
+    """MBON's built-in file: every 1.15 title ID shares it, and its resolution patches are the only
     render sizes the game has."""
 
     def test_mbon_profile_and_resolution_patches(self):
-        self.assertEqual(game_profile('CUSA18683')[1:3], (BUILTIN, '01.15'))
-        self.assertEqual(game_profile('CUSA18758')[1], BUILTIN)
+        for title in ('CUSA18683', 'CUSA18758', 'CUSA15006'):
+            self.assertEqual(game_profile(title)[1:3], (BUILTIN, '01.15'), title)
         names = [m.get('Name') for m in ET.parse(BUILTIN).getroot().iter('Metadata')]
         self.assertEqual(names, ['LAN Battle in ONLINE BATTLE', 'Resolution Patch - 720p',
                                  'Resolution Patch - 900p', 'Resolution Patch - 1440p',

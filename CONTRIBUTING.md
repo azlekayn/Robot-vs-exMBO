@@ -22,7 +22,7 @@ reads game data must do it at run time, from the player's own dump.
 ## Reporting problems
 
 Use the issue forms (bug, game won't launch, feature request). Include the port version (the
-launcher's title bar), your system and GPU, the game release (CUSA18683 or CUSA18758, update 1.15) and
+launcher's title bar), your system and GPU, the game release (CUSA18683, CUSA18758 or CUSA15006, update 1.15) and
 `user/last_run.log`.
 
 ## Pull requests

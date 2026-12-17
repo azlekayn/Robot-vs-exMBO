@@ -235,7 +235,7 @@ PATCHES_DIR=Path(__file__).resolve().parent.parent/'patches'
 # Built-in patch file per game: its title IDs, the AppVer its metadata is tagged with and the
 # title that also recognizes a release under an ID not listed. The signatures find the sites in
 # any region or version whose code matches, so the eboot.bin build is not checked.
-GAMES=[({'CUSA18683','CUSA18758'},PATCHES_DIR/'MBON.xml','01.15',
+GAMES=[({'CUSA18683','CUSA18758','CUSA15006'},PATCHES_DIR/'MBON.xml','01.15',
         'Mobile Suit Gundam Extreme VS. Maxi Boost ON')]
 # The builds the built-in Address values and third-party patch files are written for (the shared
 # runtime's original reference builds and later shadPS4 patch files; the first is the base port's).

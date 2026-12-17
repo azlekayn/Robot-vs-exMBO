@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>A native Linux x86-64 port of MOBILE SUIT GUNDAM EXTREME VS. MAXIBOOST ON (PS4)</b><br>
-  CUSA18683 (EU) · CUSA18758 (US) · base 1.00 + update 1.15
+  CUSA18683 (EU) · CUSA18758 (US) · CUSA15006 (Asia) · base 1.00 + update 1.15
 </p>
 
 ---
@@ -80,7 +80,7 @@ copy that folder out before re-extracting or deleting `squashfs-root`, or they a
 ### Your game files
 
 You need your own legally dumped copy of **MOBILE SUIT GUNDAM EXTREME VS. MAXIBOOST ON**:
-**CUSA18683** (EU) or **CUSA18758** (US), base **1.00**, plus update **1.15**. The launcher reads
+**CUSA18683** (EU), **CUSA18758** (US) or **CUSA15006** (Asia), base **1.00**, plus update **1.15**. The launcher reads
 the update over the base and never changes either folder.
 
 The launcher expects a folder with `eboot.bin` and its `-UPDATE` folder beside it:
@@ -246,7 +246,7 @@ Known gaps:
 
 ## Getting your game ready
 
-1. Dump **MOBILE SUIT GUNDAM EXTREME VS. MAXIBOOST ON** (CUSA18683 EU or CUSA18758 US) from your
+1. Dump **MOBILE SUIT GUNDAM EXTREME VS. MAXIBOOST ON** (CUSA18683 EU, CUSA18758 US or CUSA15006 Asia) from your
    own PS4 as fake PKG files: the 1.00 base game and the 1.15 update. This project does not provide
    the game or help obtaining it.
 2. Install them with the launcher's **Game → Install from PKG**, or point the port at an already

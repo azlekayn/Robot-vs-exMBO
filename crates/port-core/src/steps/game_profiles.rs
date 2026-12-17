@@ -57,7 +57,9 @@ pub fn module_path_with(game: &Path, name: &str, lower: Option<&Path>) -> Option
 pub fn profile(game: &Path) -> Profile {
     let values = sfo::game_sfo(game);
     let (name, modules, profile_env) = match values.text("TITLE_ID").unwrap_or("") {
-        "CUSA18683" | "CUSA18758" => (Some(MBON_NAME), MBON_MODULES, MBON_ENV.to_vec()),
+        "CUSA18683" | "CUSA18758" | "CUSA15006" => {
+            (Some(MBON_NAME), MBON_MODULES, MBON_ENV.to_vec())
+        }
         _ => (None, DEFAULT_MODULES, Vec::new()),
     };
     Profile {
@@ -170,13 +172,19 @@ mod tests {
 
     #[test]
     fn known_title_keeps_only_shipped_modules() {
-        let dir = game("CUSA18758");
-        std::fs::write(dir.path().join("sce_module/libc.prx"), b"").unwrap();
-        std::fs::write(dir.path().join("libSceFios2.prx"), b"").unwrap();
-        let profile = profile(dir.path());
-        assert_eq!(profile.name, Some(MBON_NAME));
-        assert_eq!(profile.modules, vec!["libc.prx", "libSceFios2.prx"]);
-        assert_eq!(profile.env.len(), 4);
+        for title in ["CUSA18758", "CUSA18683", "CUSA15006"] {
+            let dir = game(title);
+            std::fs::write(dir.path().join("sce_module/libc.prx"), b"").unwrap();
+            std::fs::write(dir.path().join("libSceFios2.prx"), b"").unwrap();
+            let profile = profile(dir.path());
+            assert_eq!(profile.name, Some(MBON_NAME), "{title}");
+            assert_eq!(
+                profile.modules,
+                vec!["libc.prx", "libSceFios2.prx"],
+                "{title}"
+            );
+            assert_eq!(profile.env.len(), 4, "{title}");
+        }
     }
 
     #[test]
