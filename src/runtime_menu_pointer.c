@@ -21,7 +21,7 @@
  *     time until the cursor is on the target.
  * Guest memory is read from the pad thread with process_vm_readv, so a stale pointer cannot fault.
  *
- * Maxi Boost ON 1.15 (CUSA18683, CUSA18758), the screens known so far:
+ * Maxi Boost ON 1.15 (CUSA18683, CUSA18758, CUSA15006), the screens known so far:
  *   - The main menu, (anonymous)::COutHudMainMenu: int tab at +0x528, row at +0x52c. Its input
  *     state 0x5da860 (hud in r15) is hooked at its first call (0x380f10, the held-buttons read).
  *     A row step writes the row, sets the 3-frame cooldown +0x53c and calls 0x5d93d0(hud) (row
@@ -81,7 +81,7 @@ typedef struct {
     Box row0; float row_step;        /* the first row's box, and the distance between rows */
     /* Dialogs */
     uint64_t dialog_vtable;
-    /* The title screen: SEQ::CSeqMenuTitleLogo, the same object on both 1.15 releases. */
+    /* The title screen: SEQ::CSeqMenuTitleLogo, the same object on all 1.15 releases. */
     uint64_t title_vtable;
     /* The first-run usage agreement: SEQ::CSeqEula (the /riyoukiyaku_mc screen). Its buttons are
      * in the movie and the port cannot hit-test them, a click there acts on Decline (tester
@@ -100,6 +100,11 @@ static const Game games[]={
                   {0x801246768,0x801246308,0x801246700},{0x8012464c8,0x801246530}}},
     /* The US release: the 1.15 eboot has the same code and objects at these sites. */
     {"CUSA18758",0x801dced00,0x801dcf400,
+     0x801246948,0x528,0x52c,6,{424,660,890,1110,1344,1580,1840},88,168,{4,6,1,5,8,8},{500,246,1180,318},88,
+     0x801246840,0x801205b50,0x801211640,{{0x801246370,0x801246460,0x8012463f8},{0x801246620,0x801246690,0x801246598},
+                  {0x801246768,0x801246308,0x801246700},{0x8012464c8,0x801246530}}},
+    /* The Asia release: the 1.15 eboot has the same code and objects at these sites. */
+    {"CUSA15006",0x801dced00,0x801dcf400,
      0x801246948,0x528,0x52c,6,{424,660,890,1110,1344,1580,1840},88,168,{4,6,1,5,8,8},{500,246,1180,318},88,
      0x801246840,0x801205b50,0x801211640,{{0x801246370,0x801246460,0x8012463f8},{0x801246620,0x801246690,0x801246598},
                   {0x801246768,0x801246308,0x801246700},{0x8012464c8,0x801246530}}},
@@ -354,7 +359,7 @@ static bool hook_site(unsigned char *image, size_t size, const HookSite *s, void
 }
 /* The title task is built by the `lea rax, [rip+...]` at image 0xd3a24, which names the vtable at
  * 0x1205b50; its typeinfo pointer sits just before it and its first slot is CSeqMenuTitleLogo's
- * destructor. All three are exact on both 1.15 releases (their .text and .rodata are identical).
+ * destructor. All three are exact on all 1.15 releases (their .text and .rodata are identical).
  * The live object is found by the same task-table scan as the main menu and dialogs. */
 static int title_signature_ok(const unsigned char *image, size_t size) {
     const size_t lea=0xd3a24, vtable=0x1205b50, typeinfo=0x1205b48;

@@ -714,7 +714,7 @@ pub const CHEATS: &str = "game_cheats";
 const CHEATS_HINT: &str = "Changes the game.";
 
 /// Whether a backup holding the saves of `titles` belongs to another game than `current`. The
-/// releases of one game (MAXIBOOST ON's CUSA18683/CUSA18758) share their saves.
+/// releases of one game (MAXIBOOST ON's CUSA18683/CUSA18758/CUSA15006) share their saves.
 pub fn backup_is_for_another_game(current: &str, titles: &BTreeSet<String>) -> bool {
     let current_game = game_profile(Some(current), None);
     let same = |title: &str| {
