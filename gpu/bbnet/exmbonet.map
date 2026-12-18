@@ -6,6 +6,7 @@
         exmbonet_init;
         exmbonet_resolve;
         exmbonet_user_authenticated;
+        exmbonet_connection_class_v3;
     local:
         *;
 };

@@ -20,6 +20,7 @@
 
 #include "common/types.h"
 #include "core/libraries/np/np_manager.h"
+#include "core/libraries/np/np_resume_token.h"
 #include "core/libraries/np/np_score/np_score.h"
 #include "core/libraries/np/np_score/np_score_ctx.h"
 #include "core/libraries/rtc/rtc.h"
@@ -352,6 +353,13 @@ private:
     std::mutex m_mutex_shutdown;
     bool m_shutdown_complete = false;         // guarded by m_mutex_shutdown
     std::atomic<bool> m_shutdown_flag{false}; // lock-free early reject for new connects
+
+    // The UDP binding token of each user's most recent authenticated session, kept in this
+    // process only. It is re-sent at the next login as the "same process resuming" proof, so the
+    // server can move a room seat instead of evicting the player (2026-12-09 issue #3). A
+    // relaunched game has no entry here and therefore never claims a seat; an explicit sign-out
+    // clears it.
+    ResumeTokens m_resume_tokens;
 
     // Users dropped by a network error and awaiting transparent reconnect
     struct ReconnectState {

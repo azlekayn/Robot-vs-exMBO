@@ -3,7 +3,7 @@
 #
 # Source this file, then call `exmbo_env_compat` before the first EXMBO_* read. The rules are
 # the same as scripts/env_compat.py, port-core/src/env.rs, launcher-rust/src/core/env_compat.rs
-# and src/env_compat.c (see RENAME-PLAN.md):
+# and src/env_compat.c (see docs/env-compat.md):
 #   * an empty EXMBO_* value is unset, so a non-empty legacy value still applies;
 #   * LAN is off when either spelling says 0; UPnP is on unless either spelling says 0;
 #   * a security path (secret folder, room code, mods/plugins folder) must come from one

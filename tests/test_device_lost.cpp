@@ -65,19 +65,64 @@ int main() {
     assert(count == 6);
     ExpectLine(Records[5], "frame 5 pass 1280x720 vs 0000000000000011 ps 0000000000000022");
 
-    // The ring keeps the newest 8: with 6 older records and 10 new ones, the first 8 fall out.
+    // The ring keeps the newest DEVICE_LOST_RECORDS: with 6 older records and 10 new ones, all
+    // 16 still fit, and the oldest record is a draw from this frame.
     SanctuaryStats::gpu_frames.store(6);
     for (u32 i = 0; i < 10; ++i) {
         NoteDraw(false, false, u64(i), 0, 3, 1);
     }
     count = SnapshotDeviceLostRecords(Records, DEVICE_LOST_RECORDS);
-    assert(count == 8);
-    assert(Records[0].vertex_shader == 2); // draws 0 and 1, and the six earlier records, are gone
-    assert(Records[7].vertex_shader == 9);
-    assert(Records[7].frame == 6);
+    assert(count == 16);
+    assert(Records[0].vertex_shader == 0x1234); // the first pass is still there
+    assert(Records[6].vertex_shader == 0);
+    assert(Records[15].vertex_shader == 9);
+    assert(Records[15].frame == 6);
+
+    // Fill past the ring: only the newest 64 records remain.
+    SanctuaryStats::gpu_frames.store(7);
+    for (u32 i = 0; i < 70; ++i) {
+        NoteDraw(false, false, u64(100 + i), 0, 1, 1);
+    }
+    count = SnapshotDeviceLostRecords(Records, DEVICE_LOST_RECORDS);
+    assert(count == DEVICE_LOST_RECORDS);
+    assert(Records[0].vertex_shader == 100 + (70 - DEVICE_LOST_RECORDS));
+    assert(Records[DEVICE_LOST_RECORDS - 1].vertex_shader == 169);
 
     // Asking for fewer copies than the ring holds only copies that many.
     assert(SnapshotDeviceLostRecords(Records, 2) == 2);
+
+    // Frame summaries: NoteFrame publishes the counters of the frame that ended. The earlier
+    // records were all on frame 7, so a boundary at 8 reports frame 7.
+    SanctuaryStats::gpu_frames.store(7);
+    NoteFrame(8);
+    DeviceLostFrame frames[DEVICE_LOST_FRAMES]{};
+    u32 frame_count = SnapshotDeviceLostFrames(frames, DEVICE_LOST_FRAMES);
+    assert(frame_count == 1);
+    assert(frames[0].frame == 7);
+    assert(frames[0].draws == 82); // the two early draws plus the 10 and 70 above
+    assert(frames[0].passes == 2);
+    assert(DescribeDeviceLostFrame(frames[0]) ==
+           "frame 7: 2 pass, 82 draw, 2 dispatch; last pass 1280x720 vs "
+           "0000000000000011 ps 0000000000000022");
+
+    SanctuaryStats::gpu_frames.store(8);
+    NotePass(1280, 720, 0xaa, 0xbb, true);
+    NoteDispatch(false, 0xcc, 2, 3, 4);
+    NoteFrame(9);
+    frame_count = SnapshotDeviceLostFrames(frames, DEVICE_LOST_FRAMES);
+    assert(frame_count == 2);
+    assert(frames[1].frame == 8);
+    assert(frames[1].passes == 1 && frames[1].draws == 0 && frames[1].dispatches == 1);
+    assert(DescribeDeviceLostFrame(frames[1]) ==
+           "frame 8: 1 pass, 0 draw, 1 dispatch; last pass 1280x720 depth vs "
+           "00000000000000aa ps 00000000000000bb");
+
+    // The submit record: the scheduler stores one before each vkQueueSubmit.
+    NoteSubmit(77, 0x1234, 1, 2);
+    const DeviceLostSubmit submit = SnapshotDeviceLostSubmit();
+    assert(submit.valid == 1);
+    assert(submit.tick == 77 && submit.command_buffer == 0x1234);
+    assert(submit.waits == 1 && submit.signals == 2);
 
     std::puts("device-lost ring: ok");
     return 0;

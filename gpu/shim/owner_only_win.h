@@ -5,6 +5,13 @@
 // elevated administrator token's default owner is often BUILTIN\Administrators). Wine's
 // synthetic two-ACE DACL is accepted only under Wine; native stays protected-one-ACE. Linux keeps
 // its 0600/0700 path and does not include this file.
+//
+// A volume that stores no per-file ACLs (exFAT/FAT32/FAT, e.g. a stick or the Voltex D: drive)
+// cannot keep the owner-only DACL at all. Save data keeps refusing there. The diagnostics writer
+// may accept it with the reduced, volume-level guarantee: the caller passes
+// allow_volume_default=true, gets AclMode::VolumeDefault and must name it in its record and on
+// its status line. Any other volume without persistent ACLs (a share, an unknown filesystem)
+// and any ACL-capable volume whose DACL is not owner-only are refused with a short reason.
 #pragma once
 
 #ifdef _WIN32
@@ -17,7 +24,9 @@
 #include <sddl.h>
 #include <fcntl.h>
 #include <io.h>
+#include <string.h>
 #include <sys/stat.h>
+#include <wchar.h>
 
 #include <atomic>
 #include <string>
@@ -88,14 +97,26 @@ inline bool IsSystemSid(PSID sid) {
     return equal;
 }
 
-inline bool VolumeHasPersistentAcls(HANDLE file) {
-    DWORD flags = 0;
-    wchar_t filesystem[64]{};
-    if (!::GetVolumeInformationByHandleW(file, nullptr, 0, nullptr, nullptr, &flags, filesystem,
-                                         64))
-        return false;
-    return (flags & FILE_PERSISTENT_ACLS) != 0;
+// How a file or directory is protected. OwnerOnly is the rule for save data; VolumeDefault is
+// the reduced guarantee the diagnostics writer may accept on a volume that cannot store an ACL.
+enum class AclMode { OwnerOnly, VolumeDefault };
+
+// The filesystems that keep no per-file ACLs. Only these may take the reduced mode: any other
+// volume that reports no persistent ACLs (a share, an unknown filesystem) is refused.
+inline bool IsNoAclFilesystem(const wchar_t* filesystem) {
+    if (!filesystem) return false;
+    return _wcsicmp(filesystem, L"exFAT") == 0 || _wcsicmp(filesystem, L"FAT32") == 0 ||
+           _wcsicmp(filesystem, L"FAT") == 0 || _wcsicmp(filesystem, L"FAT16") == 0 ||
+           _wcsicmp(filesystem, L"FAT12") == 0;
 }
+
+// The outcome of one check. reason is a short fixed token for the caller's status/refusal
+// line (never a path, a SID or a volume serial).
+struct AclResult {
+    AclMode mode = AclMode::OwnerOnly;
+    const char* reason = "ok";
+    wchar_t filesystem[32]{};
+};
 
 /* Wine's CRT _wchmod only toggles the DOS read-only bit. Use the Unix descriptor behind the
  * exact handle and the Linux/Proton fchmod/statx syscalls: synchronous, verified on the same
@@ -401,8 +422,38 @@ inline bool IsOwnerOnlyDescriptor(const void* descriptor, size_t length) {
     return user_aces == 1 && (protected_dacl ? system_aces == 0 : system_aces == 1);
 }
 
-inline bool IsOwnerOnlyHandleMode(HANDLE file, unsigned int mode) {
-    if (::GetFileType(file) != FILE_TYPE_DISK) return false;
+// The ACL half of the check: owner-only descriptor on a volume that keeps ACLs, or (with
+// allow_volume_default) a known no-ACL filesystem. Kind, reparse and Wine path checks stay with
+// the caller, which already does them. false = refused, with result->reason naming the cause.
+inline bool CheckHandleAcl(HANDLE file, bool allow_volume_default, AclResult* result) {
+    AclResult local;
+    AclResult* out = result ? result : &local;
+    *out = AclResult{};
+    if (::GetFileType(file) != FILE_TYPE_DISK) {
+        out->reason = "not-disk";
+        return false;
+    }
+    DWORD flags = 0;
+    if (!::GetVolumeInformationByHandleW(file, nullptr, 0, nullptr, nullptr, &flags,
+                                          out->filesystem, 32)) {
+        out->reason = "volume-unknown";
+        return false;
+    }
+    if ((flags & FILE_PERSISTENT_ACLS) == 0) {
+        // The DACL set at create is not stored: the protection is whatever the volume gives
+        // every user. Save data refuses this always; the diagnostics writer may accept it.
+        if (!allow_volume_default) {
+            out->reason = "no-persistent-acls";
+            return false;
+        }
+        if (!IsNoAclFilesystem(out->filesystem)) {
+            out->reason = "unsupported-filesystem";
+            return false;
+        }
+        out->mode = AclMode::VolumeDefault;
+        out->reason = "volume";
+        return true;
+    }
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     PSID owner = nullptr;
     PACL dacl = nullptr;
@@ -411,15 +462,25 @@ inline bool IsOwnerOnlyHandleMode(HANDLE file, unsigned int mode) {
                                        &owner, nullptr, &dacl, nullptr, &descriptor);
     if (rc != ERROR_SUCCESS || !descriptor) {
         if (descriptor) ::LocalFree(descriptor);
+        out->reason = "acl-unreadable";
         return false;
     }
-    if (!VolumeHasPersistentAcls(file)) {
-        ::LocalFree(descriptor);
-        return false;
-    }
-    const bool ok = IsOwnerOnlyDescriptor(descriptor, ::GetSecurityDescriptorLength(descriptor));
+    const bool ok =
+        IsOwnerOnlyDescriptor(descriptor, ::GetSecurityDescriptorLength(descriptor));
     ::LocalFree(descriptor);
-    return ok && WineCheckHandleMode(file, mode);
+    if (!ok) {
+        out->reason = "not-owner-only";
+        return false;
+    }
+    out->mode = AclMode::OwnerOnly;
+    out->reason = "owner";
+    return true;
+}
+
+inline bool IsOwnerOnlyHandleMode(HANDLE file, unsigned int mode) {
+    AclResult result;
+    return CheckHandleAcl(file, false, &result) && result.mode == AclMode::OwnerOnly &&
+           WineCheckHandleMode(file, mode);
 }
 
 inline bool IsOwnerOnlyHandle(HANDLE file) { return IsOwnerOnlyHandleMode(file, 0600); }
@@ -430,29 +491,65 @@ inline bool IsRegularNonReparse(HANDLE file) {
     return (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0;
 }
 
+inline bool HandleKindMatches(HANDLE file, bool directory) {
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!::GetFileInformationByHandle(file, &info)) return false;
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return false;
+    if (directory) return (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    return IsRegularNonReparse(file);
+}
+
+// The kind + Wine + ACL check for one open handle; result describes the protection on success
+// and the refusal cause on failure. `mode` is the POSIX mode checked under Wine only.
+inline bool CheckHandleProtection(HANDLE file, const std::wstring& path, bool directory,
+                                  unsigned int mode, bool allow_volume_default,
+                                  AclResult* result) {
+    AclResult local;
+    AclResult* out = result ? result : &local;
+    *out = AclResult{};
+    if (!HandleKindMatches(file, directory)) {
+        out->reason = "not-regular";
+        return false;
+    }
+    if (!WineVerifyHandlePath(file, path, directory) ||
+        !WineCheckHandleMode(file, mode)) {
+        out->reason = "wine-check";
+        return false;
+    }
+    return CheckHandleAcl(file, allow_volume_default, out);
+}
+
 inline bool VerifyPath(const std::wstring& path, bool directory) {
     HANDLE file = ::CreateFileW(path.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                                 OPEN_EXISTING,
                                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
-    BY_HANDLE_FILE_INFORMATION info{};
-    const bool regular = ::GetFileInformationByHandle(file, &info) &&
-                         ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) &&
-                         (directory ? ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
-                                    : IsRegularNonReparse(file));
-    const bool ok = regular && WineVerifyHandlePath(file, path, directory) &&
-                    IsOwnerOnlyHandleMode(file, directory ? 0700 : 0600);
+    AclResult result;
+    const bool ok =
+        CheckHandleProtection(file, path, directory, directory ? 0700 : 0600, false, &result);
     ::CloseHandle(file);
     return ok;
 }
 
-inline bool EnsureDirectory(const std::wstring& path) {
+// Creates the leaf (and missing ancestors) with the owner-only descriptor at create time.
+// allow_volume_default: accept a known no-ACL volume and report it in mode/reason.
+inline bool EnsureDirectoryProtected(const std::wstring& path, bool allow_volume_default,
+                                     AclMode* mode, AclResult* result) {
+    AclResult local;
+    AclResult* out = result ? result : &local;
+    *out = AclResult{};
+    // A caller that prints the reason must never see a success token after a failure: every
+    // early return below sets its own token, and this is the fallback (R3/R2 Med 2026-12-15).
+    out->reason = "create-failed";
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
     if (ec) return false;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
-    if (!MakeSecurityDescriptor(&descriptor)) return false;
+    if (!MakeSecurityDescriptor(&descriptor)) {
+        out->reason = "acl-descriptor";
+        return false;
+    }
     SECURITY_ATTRIBUTES attributes{};
     attributes.nLength = sizeof(attributes);
     attributes.lpSecurityDescriptor = descriptor;
@@ -460,12 +557,41 @@ inline bool EnsureDirectory(const std::wstring& path) {
     const BOOL created = ::CreateDirectoryW(path.c_str(), &attributes);
     ::LocalFree(descriptor);
     if (!created && ::GetLastError() != ERROR_ALREADY_EXISTS) return false;
-    return WineSetDirectoryMode(path, 0700) && VerifyPath(path, true);
+    if (!WineSetDirectoryMode(path, 0700)) {
+        out->reason = "wine-check";
+        return false;
+    }
+    HANDLE file = ::CreateFileW(path.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                OPEN_EXISTING,
+                                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        out->reason = "open-failed";
+        return false;
+    }
+    const bool ok = CheckHandleProtection(file, path, true, 0700, allow_volume_default, out);
+    ::CloseHandle(file);
+    if (ok && mode) *mode = out->mode;
+    return ok;
 }
 
-inline FILE* OpenExclusiveFile(const std::wstring& path) {
+inline bool EnsureDirectory(const std::wstring& path) {
+    return EnsureDirectoryProtected(path, false, nullptr, nullptr);
+}
+
+// allow_volume_default: see EnsureDirectoryProtected. On refusal the file is removed again, so
+// no record can land on a volume the caller did not accept.
+inline FILE* OpenExclusiveFileProtected(const std::wstring& path, bool allow_volume_default,
+                                        AclMode* mode, AclResult* result) {
+    AclResult local;
+    AclResult* out = result ? result : &local;
+    *out = AclResult{};
+    out->reason = "create-failed"; // as above: a failure is never reported as a success token
     PSECURITY_DESCRIPTOR descriptor = nullptr;
-    if (!MakeSecurityDescriptor(&descriptor)) return nullptr;
+    if (!MakeSecurityDescriptor(&descriptor)) {
+        out->reason = "acl-descriptor";
+        return nullptr;
+    }
     SECURITY_ATTRIBUTES attributes{};
     attributes.nLength = sizeof(attributes);
     attributes.lpSecurityDescriptor = descriptor;
@@ -476,24 +602,44 @@ inline FILE* OpenExclusiveFile(const std::wstring& path) {
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     ::LocalFree(descriptor);
     if (file == INVALID_HANDLE_VALUE) return nullptr;
-    if (!IsRegularNonReparse(file) || !WineVerifyHandlePath(file, path, false) ||
-        !WineSetHandleMode(file, 0600) || !IsOwnerOnlyHandle(file)) {
+    // Kind and Wine checks before any chmod, as the strict path always did.
+    if (!HandleKindMatches(file, false)) {
+        out->reason = "not-regular";
         ::CloseHandle(file);
         ::DeleteFileW(path.c_str());
         return nullptr;
     }
+    if (!WineVerifyHandlePath(file, path, false) || !WineSetHandleMode(file, 0600)) {
+        out->reason = "wine-check";
+        ::CloseHandle(file);
+        ::DeleteFileW(path.c_str());
+        return nullptr;
+    }
+    if (!CheckHandleProtection(file, path, false, 0600, allow_volume_default, out)) {
+        ::CloseHandle(file);
+        ::DeleteFileW(path.c_str());
+        return nullptr;
+    }
+    if (mode) *mode = out->mode;
     const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(file), _O_WRONLY | _O_BINARY);
     if (fd < 0) {
+        // The ACL check passed, so a failure here is a create/open failure, not "owner".
+        out->reason = "open-failed";
         ::CloseHandle(file);
         ::DeleteFileW(path.c_str());
         return nullptr;
     }
-    FILE* out = _fdopen(fd, "wb");
-    if (!out) {
+    FILE* out_file = _fdopen(fd, "wb");
+    if (!out_file) {
+        out->reason = "open-failed";
         _close(fd);
         ::DeleteFileW(path.c_str());
     }
-    return out;
+    return out_file;
+}
+
+inline FILE* OpenExclusiveFile(const std::wstring& path) {
+    return OpenExclusiveFileProtected(path, false, nullptr, nullptr);
 }
 
 inline bool WriteFileAtomic(const std::wstring& path, const void* data, size_t size) {

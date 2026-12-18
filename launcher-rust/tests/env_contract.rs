@@ -9,8 +9,8 @@ use exmbo_launcher::core::settings::{app_defaults, Settings};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 
-/// Variables built from more than one setting, or from a setting's content, so the catalog rows
-/// (`game_patches`, `controls`) carry no `env`; they are not a 1:1 encoding.
+/// Variables built from more than one setting, from a setting's content, or from the environment
+/// alone, so no catalog row carries a 1:1 `env` (and `smart_delay` no longer has a row at all).
 const DERIVED: &[(&str, &str)] = &[
     ("EXMBO_PATCHES", "game_patches"),
     ("EXMBO_KEY_MAP", "controls"),
@@ -23,6 +23,7 @@ const DERIVED: &[(&str, &str)] = &[
     ("EXMBO_SHADNET_PASSWORD", "online_mode"),
     ("EXMBO_UPNP", "online_mode"),
     ("EXMBO_GAME_UPNP", "online_mode"),
+    ("EXMBO_SMART_DELAY", "smart_delay"),
     ("SHADPS4_P2P_PORT", "online_mode"),
 ];
 
@@ -167,7 +168,10 @@ fn derived_variables_have_no_catalog_row() {
     let env = env_of(&settings, &paths);
     for (name, source) in DERIVED {
         assert!(catalog::run_default(name).is_none(), "{name}");
-        assert!(catalog::setting(source).unwrap().env.is_none(), "{source}");
+        assert!(
+            catalog::setting(source).is_none_or(|row| row.env.is_none()),
+            "{source}"
+        );
     }
     assert!(env.contains_key("EXMBO_KEY_MAP"));
     assert!(env.contains_key("EXMBO_PAD_MAP"));
@@ -195,6 +199,40 @@ fn network_diagnostics_are_on_by_default_and_env_zero_wins() {
                 .collect();
         let env = environment(&fresh, &paths, "en", &base, true);
         assert_eq!(env.get("EXMBO_NET_DIAGNOSTICS").map(String::as_str), Some(expected));
+    }
+}
+
+#[test]
+fn smart_delay_is_always_auto_and_only_the_environment_overrides_it() {
+    let (paths, _dir) = world();
+    // The Network-page switch row is gone; smart_delay is a legacy settings.json key only.
+    assert!(!app_defaults(&|_| None).contains_key("smart_delay"));
+    assert!(catalog::setting("smart_delay").is_none());
+
+    // A fresh settings file gets `auto` (the runtime's default).
+    let fresh = Settings(app_defaults(&|_| None));
+    let env = environment(&fresh, &paths, "en", &IndexMap::new(), true);
+    assert_eq!(env.get("EXMBO_SMART_DELAY").map(String::as_str), Some("auto"));
+
+    // An old file that still says false is tolerated and ignored: the game still gets `auto`.
+    let mut stale = fresh.clone();
+    stale.set("smart_delay", json!(false));
+    let env = environment(&stale, &paths, "en", &IndexMap::new(), true);
+    assert_eq!(env.get("EXMBO_SMART_DELAY").map(String::as_str), Some("auto"));
+
+    // The environment is the only override; `off`/`forced` stay available for diagnostics.
+    for inherited in ["off", "0", "auto", "forced"] {
+        let base: IndexMap<String, String> =
+            [("EXMBO_SMART_DELAY".to_string(), inherited.to_string())]
+                .into_iter()
+                .collect();
+        for settings in [&fresh, &stale] {
+            let env = environment(settings, &paths, "en", &base, true);
+            assert_eq!(
+                env.get("EXMBO_SMART_DELAY").map(String::as_str),
+                Some(inherited)
+            );
+        }
     }
 }
 

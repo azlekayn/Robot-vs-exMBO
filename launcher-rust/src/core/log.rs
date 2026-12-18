@@ -579,6 +579,82 @@ pub fn line_status(line: &str) -> Option<LineStatus> {
     }
 }
 
+/// The final line of the runtime's shutdown summary (`runtime_report`, src/runtime.c). When it
+/// was printed, the process got through its own teardown: a non-zero code after it is a status,
+/// not a crash.
+pub fn is_shutdown_summary(line: &str) -> bool {
+    line.starts_with("Runtime: memory operations=")
+}
+
+/// The runtime's own small exit codes (src/probe.c, vk_device_lost.h), named for the exit line.
+/// They are ordinary process statuses, not NTSTATUS values.
+pub fn runtime_exit_name(code: i32) -> Option<&'static str> {
+    match code {
+        20 => Some("game initialization stopped"),
+        21 => Some("runtime import/TLS error"),
+        22 => Some("guest memory setup failed"),
+        23 => Some("GPU library assertion"),
+        24 => Some("GPU device lost"),
+        124 => Some("watchdog timeout"),
+        _ => None,
+    }
+}
+
+/// How a finished game reads to the player and to the log keeper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitKind {
+    /// Exit code 0.
+    Clean,
+    /// STOP was pressed; its non-zero status is not a crash.
+    Stopped,
+    /// The driver reset the card (hint or code 24): keep the log and explain it.
+    GpuDeviceLost,
+    /// A non-zero status after the runtime's complete shutdown summary with no known cause:
+    /// "exited with code N", not a crash.
+    Exited,
+    /// A real crash: a fault, an abort, or a non-zero status before the shutdown summary.
+    Crashed,
+}
+
+/// Classifies a finished process. The order matters: STOP wins over everything, a lost device is
+/// named even when its report line was cut, and a complete shutdown summary downgrades an
+/// unknown non-zero code to an ordinary exit (the 0xCFFFFFFF the tester bundles reported after a
+/// clean teardown).
+pub fn classify_exit(
+    code: i32,
+    hint: Option<ExitHint>,
+    shutdown_complete: bool,
+    stopped: bool,
+) -> ExitKind {
+    if stopped {
+        return ExitKind::Stopped;
+    }
+    if code == 0 {
+        return ExitKind::Clean;
+    }
+    if hint == Some(ExitHint::GpuDeviceLost) || code == 24 {
+        return ExitKind::GpuDeviceLost;
+    }
+    if hint.is_some() {
+        // A known failure cause (page file, /dev/shm, incomplete dump) is not a clean teardown
+        // even if a summary line slipped out.
+        return ExitKind::Crashed;
+    }
+    if shutdown_complete {
+        return ExitKind::Exited;
+    }
+    ExitKind::Crashed
+}
+
+/// The label for a small runtime code in the exit line: `24 (GPU device lost)`. A Windows NTSTATUS
+/// comes as a `RealExitCode` and is shown by `RealExitCode::label` instead.
+pub fn runtime_exit_label(code: i32) -> String {
+    match runtime_exit_name(code) {
+        Some(name) => format!("{code} ({name})"),
+        None => code.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -927,6 +1003,69 @@ mod tests {
             std::fs::read_to_string(path).unwrap(),
             "Robot vs exMBO 0.8.0-rc10 (commit 939b4d8)\n"
         );
+    }
+
+    #[test]
+    fn journal_escapes_nested_json_and_keeps_one_record_per_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("last_run.log");
+        let mut log = RunLog::open(&path);
+        // run.py prints progress as a JSON line of its own; the journal wraps it as text. The
+        // quotes must be escaped, or a consumer sees a nested object (the eight bad records in
+        // the tester bundles, issue #8).
+        let progress = r#"{"type":"progress","step":1,"steps":7,"name":"Reading the game image","pct":100}"#;
+        log.write(&format!("{progress}\n"));
+        log.write("he said \"hi\" \\ and a path C:\\Games\\x\n");
+        log.finish(Some(0), None);
+        let journal = std::fs::read_to_string(dir.path().join("last_run.jsonl")).unwrap();
+        let records: Vec<Value> = journal
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("one valid record per line"))
+            .collect();
+        let line = records
+            .iter()
+            .find(|record| record["type"] == "line" && record["n"] == 1)
+            .unwrap();
+        assert_eq!(line["text"], progress);
+        let quoted = records
+            .iter()
+            .find(|record| record["type"] == "line" && record["n"] == 2)
+            .unwrap();
+        assert_eq!(quoted["text"], r#"he said "hi" \ and a path C:\Games\x"#);
+        assert!(!journal.contains(r#""text":"{"type""#), "{journal}");
+    }
+
+    #[test]
+    fn exit_classification_separates_a_clean_shutdown_from_a_crash() {
+        // STOP: its status is not a crash.
+        assert_eq!(classify_exit(1, None, false, true), ExitKind::Stopped);
+        assert_eq!(classify_exit(0, None, false, false), ExitKind::Clean);
+        // A device lost is named even when the report line was cut; code 24 alone is enough.
+        assert_eq!(
+            classify_exit(24, None, false, false),
+            ExitKind::GpuDeviceLost
+        );
+        assert_eq!(
+            classify_exit(24, Some(ExitHint::GpuDeviceLost), true, false),
+            ExitKind::GpuDeviceLost
+        );
+        assert!(runtime_exit_label(24).contains("GPU device lost"));
+        // The tester bundles ended with a complete runtime summary and 0xCFFFFFFF: not a crash.
+        assert!(is_shutdown_summary("Runtime: memory operations=364226809\n"));
+        assert_eq!(
+            classify_exit(-805_306_369, None, true, false),
+            ExitKind::Exited
+        );
+        assert_eq!(classify_exit(1, None, true, false), ExitKind::Exited);
+        // Before the summary (or without one) an unknown non-zero code is a crash.
+        assert_eq!(classify_exit(-805_306_369, None, false, false), ExitKind::Crashed);
+        assert_eq!(classify_exit(3, None, false, false), ExitKind::Crashed);
+        // A known hint still wins over the summary downgrade.
+        assert_eq!(
+            classify_exit(1, Some(ExitHint::GuestMemory), true, false),
+            ExitKind::Crashed
+        );
+        assert!(!is_shutdown_summary("Runtime: guest threads created=5060\n"));
     }
 
     #[test]

@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <chrono>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <core/user_settings.h>
 #include "common/elf_info.h"
 #include "common/logging/log.h"
@@ -13,6 +15,7 @@
 #include "core/libraries/libs.h"
 #include "core/libraries/np/np_error.h"
 #include "core/libraries/np/np_handler.h"
+#include "core/libraries/np/np_retry_policy.h"
 #include "core/libraries/np/np_score/np_score.h"
 #include "core/libraries/np/np_score/np_score_ctx.h"
 
@@ -131,6 +134,33 @@ s32 PS4_SYSV_ABI sceNpScoreDeleteNpTitleCtx(s32 titleCtxId) {
 //***********************************
 // Request management functions
 //***********************************
+
+// An id this context never issued is not an error worth a line per call. A title keeps its score
+// request ids in guest memory; when the NP session drops, that table is zeroed and the title then
+// aborts/deletes every slot, so a single reconnect produced 83 "invalid reqId 0" lines in one
+// second (2026-12-09). ReqId 0 is reported at debug (it is the "no request" value), any other
+// invalid id at warning, and both at most once per second with the suppressed count.
+void LogInvalidRequestId(const char* call, s32 reqId) {
+    static std::mutex log_mutex;
+    static Libraries::Np::RetryPolicy::ReportWindow window;
+    const std::int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                    .count();
+    Libraries::Np::RetryPolicy::ReportDecision decision;
+    {
+        std::lock_guard lock(log_mutex);
+        decision = Libraries::Np::RetryPolicy::Note(window, now_ms);
+    }
+    if (!decision.report) return;
+    const std::string more =
+        decision.count > 1 ? " (" + std::to_string(decision.count - 1) + " more)" : "";
+    if (reqId == 0) {
+        LOG_DEBUG(Lib_NpScore, "{}: no request id (0){}", call, more);
+    } else {
+        LOG_WARNING(Lib_NpScore, "{}: invalid reqId {}{}", call, reqId, more);
+    }
+}
+
 s32 PS4_SYSV_ABI sceNpScoreCreateRequest(s32 titleCtxId) {
     std::lock_guard lock(g_mutex);
     auto* tc = LookupTitleCtxUnlocked(titleCtxId);
@@ -157,7 +187,7 @@ s32 PS4_SYSV_ABI sceNpScoreDeleteRequest(s32 reqId) {
     std::lock_guard lock(g_mutex);
     auto req = LookupRequestUnlocked(reqId);
     if (!req) {
-        LOG_ERROR(Lib_NpScore, "invalid reqId {}", reqId);
+        LogInvalidRequestId("DeleteRequest", reqId);
         return ORBIS_NP_COMMUNITY_ERROR_INVALID_ID;
     }
     req->SetResult(ORBIS_NP_COMMUNITY_ERROR_ABORTED);
@@ -173,7 +203,7 @@ s32 PS4_SYSV_ABI sceNpScoreAbortRequest(s32 reqId) {
         req = LookupRequestUnlocked(reqId);
     }
     if (!req) {
-        LOG_ERROR(Lib_NpScore, "invalid reqId {}", reqId);
+        LogInvalidRequestId("AbortRequest", reqId);
         return ORBIS_NP_COMMUNITY_ERROR_INVALID_ID;
     }
     req->SetResult(ORBIS_NP_COMMUNITY_ERROR_ABORTED);
@@ -193,7 +223,7 @@ s32 PS4_SYSV_ABI sceNpScorePollAsync(s32 reqId, s32* result) {
         req = LookupRequestUnlocked(reqId);
     }
     if (!req) {
-        LOG_ERROR(Lib_NpScore, "PollAsync invalid reqId {}", reqId);
+        LogInvalidRequestId("PollAsync", reqId);
         return ORBIS_NP_COMMUNITY_ERROR_INVALID_ID;
     }
     std::lock_guard rlock(req->mutex);
@@ -216,7 +246,7 @@ s32 PS4_SYSV_ABI sceNpScoreWaitAsync(s32 reqId, s32* result) {
         req = LookupRequestUnlocked(reqId);
     }
     if (!req) {
-        LOG_ERROR(Lib_NpScore, "WaitAsync invalid reqId {}", reqId);
+        LogInvalidRequestId("WaitAsync", reqId);
         return ORBIS_NP_COMMUNITY_ERROR_INVALID_ID;
     }
     std::unique_lock rlock(req->mutex);

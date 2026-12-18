@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Starts Robot-vs-exMBO (MOBILE SUIT GUNDAM EXTREME VS. MAXIBOOST ON, PS4 CUSA18683 or CUSA18758,
-# v1.15) from the game dump that sits next to this script. Uses the extracted copy of the AppImage in
-# Robot-vs-exMBO/, so it needs no FUSE (SteamOS does not ship libfuse2 by default).
+# Starts Robot-vs-exMBO (MOBILE SUIT GUNDAM EXTREME VS. MAXIBOOST ON, PS4 CUSA18683, CUSA18758 or
+# CUSA15006, v1.15) from the game dump that sits next to this script. Uses the extracted copy of the
+# AppImage in Robot-vs-exMBO/, so it needs no FUSE (SteamOS does not ship libfuse2 by default).
 #
 #   ./play.sh                 open the launcher first (render resolution and other settings,
 #                             controls, saves); its PLAY starts the game the same way
@@ -34,7 +34,7 @@ export EXMBO_DATA_DIR=$here/exmbo-data
 export EXMBO_PORT_DIR=$app/usr/share/exmbo
 
 if [[ -z ${EXMBO_GAME_DIR:-} ]]; then
-    for id in CUSA18683 CUSA18758; do
+    for id in CUSA18683 CUSA18758 CUSA15006; do
         for candidate in "$here/$id" "$here/extracted/$id"; do
             if [[ -f $candidate/eboot.bin ]]; then EXMBO_GAME_DIR=$candidate; break 2; fi
         done
@@ -55,7 +55,7 @@ export EXMBO_UPDATE_VIEW=1
 # shipped there are reused on first boot.
 
 [[ -f $EXMBO_GAME_DIR/eboot.bin ]] || {
-    echo "No game dump at $EXMBO_GAME_DIR (put CUSA18683/ or CUSA18758/ next to play.sh or in extracted/, or set EXMBO_GAME_DIR)." >&2
+    echo "No game dump at $EXMBO_GAME_DIR (put CUSA18683/, CUSA18758/ or CUSA15006/ next to play.sh or in extracted/, or set EXMBO_GAME_DIR)." >&2
     exit 1
 }
 
@@ -71,7 +71,8 @@ if [[ $lan == 0 ]]; then
     [[ ${EXMBO_ONLINE:-0} == 1 ]] || unset EXMBO_GAME_ENV EXMBO_GAME_ENV_TSS_SLOT
 else
     export EXMBO_LAN=1 EXMBO_NP=${EXMBO_NP:-lan} EXMBO_HTTP=${EXMBO_HTTP:-local} EXMBO_HTTP_ENV=${EXMBO_HTTP_ENV:-file}
-    export EXMBO_PLAYER_NAME=${EXMBO_PLAYER_NAME:-$(cat /etc/hostname 2>/dev/null || echo Player)}
+    # Never the machine hostname: other players see this name in the lobby (privacy).
+    export EXMBO_PLAYER_NAME=${EXMBO_PLAYER_NAME:-Player}
 fi
 # MBON reads its title-service configuration from PSN title storage slot 1; the runtime disables
 # that by default (-1). LAN play and the online module both need it.
@@ -93,7 +94,10 @@ if [[ ${STATS:-0} == 1 ]]; then export EXMBO_FPS_LOG=1 EXMBO_FRAME_STATS=1 EXMBO
 # with EXMBO_NO_LAUNCHER=1, or when this package has no launcher binary.
 # EXMBO_OPEN_LAUNCHER=1 is the old explicit wrapper (launcher.sh); it still works and wins
 # over a stale EXMBO_NO_LAUNCHER because opening the launcher was requested explicitly.
+# The Deck stage keeps the launcher in bin/; the Linux AppImage/tar installs it at the share
+# root (packaging/linux/build.sh). Prefer the Deck path, then the packaged path.
 launcher=$app/usr/share/exmbo/bin/exmbo-launcher
+[[ -x $launcher ]] || launcher=$app/usr/share/exmbo/exmbo-launcher
 use_launcher=0
 if [[ ${EXMBO_OPEN_LAUNCHER:-0} == 1 ]]; then
     # Explicit launcher: drop both switches so a stale direct-start request cannot win.

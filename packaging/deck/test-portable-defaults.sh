@@ -32,6 +32,7 @@ fi
 stage_net=$stage/Robot-vs-exMBO/usr/share/exmbo/bin/gpu/libexmbonet.so
 stage_probe=$stage/Robot-vs-exMBO/usr/share/exmbo/bin/exmbo
 stage_launcher=$stage/Robot-vs-exMBO/usr/share/exmbo/bin/exmbo-launcher
+[[ -x $stage_launcher ]] || stage_launcher=$stage/Robot-vs-exMBO/usr/share/exmbo/exmbo-launcher
 
 echo '== shell syntax =='
 for script in \
@@ -39,9 +40,16 @@ for script in \
     packaging/deck/build-portable.sh packaging/deck/build-portable-inner.sh \
     packaging/deck/stage-portable-inner.sh packaging/deck/portable-gate.sh \
     packaging/deck/build.sh packaging/deck/deploy.sh packaging/deck/install-on-deck.sh \
-    packaging/deck/verify-loader.sh; do
+    packaging/deck/verify-loader.sh packaging/deck/test-play-launcher-path.sh; do
     if bash -n "$script"; then ok "syntax $script"; else bad "syntax $script"; fi
 done
+
+echo '== play.sh launcher layouts =='
+if bash packaging/deck/test-play-launcher-path.sh; then
+    ok 'play.sh resolves bin/ and share-root launchers'
+else
+    bad 'play.sh launcher layout fixture'
+fi
 
 echo '== version comparison =='
 if portable_version_gt 3.4.33 3.4.32; then ok '3.4.33 > 3.4.32'; else bad '3.4.33 > 3.4.32'; fi
@@ -264,6 +272,42 @@ else
     if grep -q 'portable check: ok' "$TMP/check.txt"; then ok 'check reports ok'; else bad 'check output'; fi
 fi
 
+echo '== snapshot mode is a release signal, not --require-launcher =='
+# Stub curl (503) and podman (no local image), so the run reaches the snapshot decision and
+# exits before any container work. The refusal text tells which mode was selected.
+snapbin=$TMP/snapshot-mode-bin
+mkdir -p "$snapbin"
+cat > "$snapbin/curl" <<'CURL'
+#!/usr/bin/env bash
+printf 503
+exit 0
+CURL
+cat > "$snapbin/podman" <<'PODMAN'
+#!/usr/bin/env bash
+exit 1
+PODMAN
+chmod +x "$snapbin/curl" "$snapbin/podman"
+snapshot_mode_run() {
+    # snapshot_mode_run <env...> -- <args...>: combined output, never fails the test script.
+    env -u EXMBO_SNAPSHOT_VERIFY -u EXMBO_RELEASE_TAG -u EXMBO_REBUILD_IMAGE \
+        -u EXMBO_SNAPSHOT_IMAGE_ID PATH="$snapbin:$PATH" "$@" 2>&1 || true
+}
+mode_dev=$(snapshot_mode_run timeout 60 bash build-portable.sh --check --require-launcher)
+if grep -q 'forbids the cache fallback' <<<"$mode_dev"; then
+    bad 'dev --require-launcher build was forced online'
+else
+    ok 'dev --require-launcher build does not force online-only'
+fi
+grep -q 'not cached and current' <<<"$mode_dev" &&
+    ok 'dev build reaches the snapshot fallback image gate' || bad 'dev build snapshot path'
+mode_tag=$(snapshot_mode_run EXMBO_RELEASE_TAG=v0.0.0-test \
+    timeout 60 bash build-portable.sh --check --require-launcher)
+grep -q 'forbids the cache fallback' <<<"$mode_tag" &&
+    ok 'EXMBO_RELEASE_TAG forces online-only snapshot verification' || bad 'release tag online mode'
+mode_release=$(snapshot_mode_run timeout 60 bash build-portable.sh --check --release)
+grep -q 'forbids the cache fallback' <<<"$mode_release" &&
+    ok '--release forces online-only snapshot verification' || bad '--release online mode'
+
 echo '== image provenance, context and container hardening =='
 grep -q 'image_is_current' packaging/deck/build-portable.sh && ok 'image provenance is checked' || bad 'image provenance check'
 grep -q 'org.exmbo.base-image-digest' packaging/deck/build-portable.sh && ok 'image labels include base digest' || bad 'image base-digest label'
@@ -278,6 +322,10 @@ grep -q -- '--cap-drop=ALL' packaging/deck/build-portable.sh && ok 'build drops 
 grep -q -- '--security-opt no-new-privileges' packaging/deck/build-portable.sh && ok 'build blocks privilege escalation' || bad 'build no-new-privileges'
 grep -q -- '--network=none' packaging/deck/build-portable.sh && ok 'build is offline by default' || bad 'build network default'
 grep -q -- '--require-launcher' packaging/deck/build-portable.sh && ok 'release can require a launcher' || bad 'require-launcher'
+grep -q -- '--release) RELEASE=1' packaging/deck/build-portable.sh && ok 'build-portable has an explicit --release flag' || bad 'release flag'
+grep -q 'EXMBO_RELEASE_TAG' packaging/deck/build-portable.sh && ok 'EXMBO_RELEASE_TAG drives release snapshot mode' || bad 'release tag signal'
+grep -q 'EXMBO_SNAPSHOT_VERIFY=${EXMBO_SNAPSHOT_VERIFY:-online}' packaging/deck/build-portable.sh && ok 'release builds never use the snapshot cache fallback' || bad 'release snapshot fallback'
+grep -q 'EXMBO_SNAPSHOT_VERIFY: online' .github/workflows/release.yml && ok 'release workflow forces online snapshot verification' || bad 'release workflow snapshot mode'
 grep -q 'install_runtime' packaging/deck/build-portable.sh && ok 'runtime install is transactional' || bad 'transactional install'
 grep -q 'verify_manifest' packaging/deck/build-portable.sh && ok 'fast path verifies manifest bytes' || bad 'manifest verification'
 grep -q 'stage_manifest_ok' packaging/deck/build-portable.sh && ok 'fast path verifies stage bytes' || bad 'stage verification'
@@ -642,11 +690,17 @@ grep -q 'REMOTE_TMPDIR' "$deploy" && grep -Fq 'TMPDIR=$(q "$REMOTE_TMPDIR")' "$d
 echo '== one portable AppImage route =='
 grep -q 'EXMBO_APPIMAGE_PORTABLE' packaging/linux/build.sh && ok 'AppImage has portable mode' || bad 'AppImage portable mode'
 grep -q 'max_glibc=2.38' packaging/linux/build.sh && ok 'AppImage portable gate is 2.38' || bad 'AppImage 2.38 gate'
-grep -q 'build-portable.sh --require-launcher' .github/workflows/release.yml && ok 'CI builds portable runtime' || bad 'CI portable runtime'
+grep -q 'build-portable.sh --release --require-launcher' .github/workflows/release.yml && ok 'CI builds portable runtime' || bad 'CI portable runtime'
 grep -q 'test-supply-chain.sh' .github/workflows/release.yml && ok 'CI runs the supply-chain suite' || bad 'CI supply-chain suite'
 grep -q 'test-portable-defaults.sh' .github/workflows/release.yml && ok 'CI runs the portable policy suite' || bad 'CI portable suite'
 grep -q 'Policy suites (strict release mode)' .github/workflows/release.yml && ok 'CI runs a strict release policy gate' || bad 'CI strict policy gate'
 grep -q 'EXMBO_RELEASE=1' .github/workflows/release.yml && ok 'CI sets release mode for the strict gate' || bad 'CI release mode'
+# Both release build steps must set release mode themselves: the strict-gate line above is not
+# enough, because the AppImage/Package steps are the ones that ship the assets (R3 #2 / R2 Med).
+awk '/- name: Build AppImage from the portable runtime/{f=1;n=0} f && n<20 {if ($0 ~ /EXMBO_RELEASE: .1./) found=1; n++} END{exit !found}' \
+    .github/workflows/release.yml && ok 'CI AppImage build step sets release mode' || bad 'CI AppImage build step release mode'
+awk '/- name: Package$/{f=1;n=0} f && n<20 {if ($0 ~ /EXMBO_RELEASE: .1./) found=1; n++} END{exit !found}' \
+    .github/workflows/release.yml && ok 'CI Windows package step sets release mode' || bad 'CI Windows package step release mode'
 grep -q 'skipped check(s) are failures' packaging/deck/test-portable-defaults.sh packaging/security/test-supply-chain.sh && ok 'skips fail in release mode' || bad 'release-mode skip handling'
 grep -q 'skip=\$((skip + 1))' packaging/deck/test-portable-defaults.sh packaging/security/test-supply-chain.sh && ok 'suites count skipped checks' || bad 'skip counter'
 policy_line=$(grep -n 'name: Policy suites$' .github/workflows/release.yml | head -1 | cut -d: -f1)

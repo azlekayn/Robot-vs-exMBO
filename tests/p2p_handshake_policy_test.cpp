@@ -266,6 +266,42 @@ int main() {
     check(ShouldQueueHandshakeRestart(9'000, 10'000),
           "a backwards clock does not wedge the queue");
 
+    // Our own UDP endpoint: nothing to do outside a room or once the server published one.
+    check(!AdviseSelfEndpoint(false, false, 0, 5'000, 0).retry_ping,
+          "no endpoint retry outside a room");
+    check(!AdviseSelfEndpoint(true, true, 0, 5'000, 0).retry_ping,
+          "no endpoint retry once the server published our endpoint");
+    // Inside a room without a published endpoint: ping on the retry cadence at once, but do not
+    // alarm the player before kSelfEndpointWarnMs (a slow first ping is not a blocked port).
+    {
+        const auto early = AdviseSelfEndpoint(true, false, 10'000, 10'000 + 1'000, 0);
+        check(early.retry_ping, "unregistered endpoint retries the ping");
+        check(!early.report, "no player notice before kSelfEndpointWarnMs");
+        const auto at_warn = AdviseSelfEndpoint(true, false, 10'000, 10'000 + kSelfEndpointWarnMs, 0);
+        check(at_warn.retry_ping && at_warn.report, "notice at kSelfEndpointWarnMs");
+        // ... and not again until kSelfEndpointReportMs has passed.
+        const std::int64_t last = 10'000 + kSelfEndpointWarnMs;
+        check(!AdviseSelfEndpoint(true, false, 10'000, last + 1'000, last).report,
+              "notice is rate-limited");
+        check(AdviseSelfEndpoint(true, false, 10'000, last + kSelfEndpointReportMs, last).report,
+              "notice repeats after kSelfEndpointReportMs");
+    }
+
+    // Room re-join churn: one join starts the window, joins inside it count, an expired window
+    // starts over, and the report fires once per window at the third join.
+    {
+        check(AddRoomJoin(0, 0, 1'000) == 1, "first join opens the window");
+        check(AddRoomJoin(1, 1'000, 2'000) == 2, "a second join counts");
+        check(AddRoomJoin(2, 1'000, 3'000) == 3, "a third join counts");
+        check(AddRoomJoin(3, 1'000, 1'000 + kRoomJoinLoopWindowMs + 1) == 1,
+              "an expired window starts over");
+        check(!ShouldReportRoomJoinLoop(2, 10'000, 0), "two joins are not a loop");
+        check(ShouldReportRoomJoinLoop(3, 10'000, 0), "three joins are a loop");
+        check(!ShouldReportRoomJoinLoop(9, 10'000, 10'000), "the loop report is rate-limited");
+        check(ShouldReportRoomJoinLoop(9, 10'000 + kRoomJoinLoopReportMs, 10'000),
+              "the loop report repeats after kRoomJoinLoopReportMs");
+    }
+
     if (failures == 0) {
         std::printf("p2p handshake policy: OK\n");
     }

@@ -7,7 +7,7 @@
       "reason": "trophy JSON is game-derived"
     },
     {
-      "pattern": "(^|/)(CUSA18683|CUSA18758)\\.json$",
+      "pattern": "(^|/)(CUSA15006|CUSA18683|CUSA18758)\\.json$",
       "reason": "trophy JSON is game-derived"
     }
   ],

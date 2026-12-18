@@ -273,13 +273,41 @@ FILE* OpenReadFile(const std::string& path) {
 #endif
 }
 
+// How the session directory/file is protected: "owner" (the DACL/POSIX mode was verified
+// owner-only) or "volume" (a volume that stores no per-file ACLs, e.g. exFAT/FAT32: the
+// guarantee is the volume's default access, named in the session record and on the console).
+// Empty while diagnostics are off.
+const char* g_protection = "";
+char g_refusal[64] = "";
+
+// A refusal line must never print a success token. The Windows helper reports fixed refusal
+// tokens; this maps a caller bug (an unset/"ok"/"owner"/"volume" reason on a failure) to a
+// refusal token so the console can never read "refused (ok)" or "refused (owner)"
+// (R3/R2 Med 2026-12-15).
+const char* RefusalToken(const char* reason) {
+    if (!reason || !*reason) return "refused";
+    if (std::strcmp(reason, "owner") == 0 || std::strcmp(reason, "volume") == 0 ||
+        std::strcmp(reason, "ok") == 0)
+        return "create-failed";
+    return reason;
+}
+
 FILE* OpenExclusiveFile(const std::string& path) {
 #ifdef _WIN32
     const std::wstring wide = Utf8ToWide(path);
     if (wide.empty()) {
         return nullptr;
     }
-    return SanctuaryOwnerOnly::OpenExclusiveFile(wide);
+    // The diagnostics leaf (only) may take the named reduced mode on a no-ACL volume; save
+    // data keeps the strict OpenExclusiveFile.
+    SanctuaryOwnerOnly::AclResult acl;
+    FILE* file = SanctuaryOwnerOnly::OpenExclusiveFileProtected(wide, true, nullptr, &acl);
+    if (file) {
+        g_protection = acl.mode == SanctuaryOwnerOnly::AclMode::VolumeDefault ? "volume" : "owner";
+    } else if (!g_refusal[0]) {
+        std::snprintf(g_refusal, sizeof(g_refusal), "%s", RefusalToken(acl.reason));
+    }
+    return file;
 #else
     const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) {
@@ -288,7 +316,9 @@ FILE* OpenExclusiveFile(const std::string& path) {
     FILE* f = fdopen(fd, "wb");
     if (!f) {
         close(fd);
+        return nullptr;
     }
+    g_protection = "owner";
     return f;
 #endif
 }
@@ -517,26 +547,42 @@ bool MakeDirs(const std::string& path) {
     // ancestors with the process umask and leaves them as they are.
 #ifdef _WIN32
     const std::wstring wide = Utf8ToWide(path);
-    return !wide.empty() && SanctuaryOwnerOnly::EnsureDirectory(wide);
+    if (wide.empty()) {
+        return false;
+    }
+    // A volume without per-file ACLs (exFAT/FAT32, e.g. a stick or the Voltex D: drive) is
+    // accepted for diagnostics with the volume-level guarantee; the session record and the
+    // console line name it. Save data still refuses there.
+    SanctuaryOwnerOnly::AclResult acl;
+    if (!SanctuaryOwnerOnly::EnsureDirectoryProtected(wide, true, nullptr, &acl)) {
+        std::snprintf(g_refusal, sizeof(g_refusal), "%s", RefusalToken(acl.reason));
+        return false;
+    }
+    g_protection = acl.mode == SanctuaryOwnerOnly::AclMode::VolumeDefault ? "volume" : "owner";
+    return true;
 #else
     std::error_code ec;
     const std::filesystem::path fs_path(path);
     std::filesystem::create_directories(fs_path, ec);
     if (ec) {
+        std::snprintf(g_refusal, sizeof(g_refusal), "create-failed");
         return false;
     }
     std::error_code check;
     if (!std::filesystem::is_directory(fs_path, check) || check) {
+        std::snprintf(g_refusal, sizeof(g_refusal), "not-directory");
         return false;
     }
     std::error_code link_check;
     if (std::filesystem::is_symlink(fs_path, link_check) || link_check) {
+        std::snprintf(g_refusal, sizeof(g_refusal), "symlink");
         return false;
     }
     std::error_code perm;
     std::filesystem::permissions(fs_path, std::filesystem::perms::owner_all,
                                  std::filesystem::perm_options::replace, perm);
     if (perm) {
+        std::snprintf(g_refusal, sizeof(g_refusal), "chmod-failed");
         return false;
     }
     return true;
@@ -894,6 +940,11 @@ std::atomic<u64> g_match_min_pps{kMatchMinPps};
 std::atomic<u64> g_battle_idle_ns{kBattleIdleNs};
 std::atomic<bool> g_battle_active{false};
 std::atomic<u64> g_battle_gen{0};
+// Linear consumed battle frame of the newest input record. The split/route rows use it to place a
+// network episode on the battle timeline; -1 outside a battle, so a stale frame is never printed.
+std::atomic<std::int64_t> g_battle_frame{-1};
+// Local pad index of the newest input record (-1 until one is recorded). Diagnostics only.
+std::atomic<int> g_local_seat{-1};
 
 void InitInputRing() {
     for (size_t i = 0; i < kInputRingSize; ++i) {
@@ -921,6 +972,7 @@ void InitInputRing() {
     g_test_writer_stall_ms.store(0, std::memory_order_relaxed);
     g_test_writer_stall_entered.store(false, std::memory_order_relaxed);
     g_battle_gen.store(0, std::memory_order_relaxed);
+    g_battle_frame.store(-1, std::memory_order_relaxed);
     g_last_match_sample_ns.store(0, std::memory_order_relaxed);
     g_last_hook_emit_ns = 0;
     g_hook_execute_calls.store(0, std::memory_order_relaxed);
@@ -1051,6 +1103,7 @@ bool EndIdleBattleTransition() {
         return false;
     }
     g_battle_active.store(false, std::memory_order_relaxed);
+    g_battle_frame.store(-1, std::memory_order_relaxed);
     return true;
 }
 
@@ -1067,6 +1120,7 @@ bool EndTeardownBattleTransition(u64 now_ns) {
         return false;
     }
     g_battle_active.store(false, std::memory_order_relaxed);
+    g_battle_frame.store(-1, std::memory_order_relaxed);
     return true;
 }
 
@@ -1269,11 +1323,14 @@ std::string FormatInputFrame(const SanctuaryNetDiagInputFrame& f, u64 last_ts_ns
     line += ",\"seq\":";
     line += std::to_string(g_seq.fetch_add(1, std::memory_order_relaxed) + 1);
     line += ",\"cat\":\"input\",\"name\":\"frame\",\"a\":[";
+    /* status keeps -1 (unknown, no receive hook); only 0/1 are meaningful samples. */
+    const int64_t status = f.status < 0 ? -1 : (f.status == 0 ? 0 : 1);
     const int64_t values[] = {
         f.player,      f.impl,       f.d_frames,    int64_t(f.tick),
         f.serial_gen,  f.serial_recv, f.serial_con, f.players,
         f.pad_us,      f.gen_us,     f.send_age_us, f.recv_age_us,
-        f.consume_us,  f.recv_delta, f.recv_stall, f.status == 0 ? 0 : 1,
+        f.consume_us,  f.recv_delta, f.recv_stall, status,
+        f.slot_mask,   f.state_hash,
     };
     bool first = true;
     for (int64_t value : values) {
@@ -2269,7 +2326,8 @@ void WriteSessionRecord() {
             "\",\"ts_ns\":" + std::to_string(g_session_meta.start_ns) +
             ",\"session\":\"" + g_session_id +
             "\",\"pid\":" + std::to_string(ProcessId()) + ",\"platform\":\"" +
-            PlatformName() + "\",\"arch\":\"" + ArchName() + "\",\"title\":\"" +
+            PlatformName() + "\",\"arch\":\"" + ArchName() + "\",\"acl\":\"" +
+            (g_protection[0] ? g_protection : "owner") + "\",\"title\":\"" +
             JsonEscape(g_session_meta.title.c_str()) + "\",\"serial\":\"" +
             JsonEscape(g_session_meta.serial.c_str()) + "\",\"mode\":\"" +
             JsonEscape(g_session_meta.mode.c_str()) + "\",\"online\":" +
@@ -2470,8 +2528,14 @@ extern "C" int sanctuary_net_diag_start(const char* user_dir, const char* title,
 
     const std::string dir = user_dir && *user_dir ? user_dir : DefaultUserDir();
     const std::string diag_dir = JoinPath(dir, "net-diag");
+    g_protection = "";
+    g_refusal[0] = '\0';
     if (!MakeDirs(diag_dir)) {
-        std::fprintf(stderr, "Net diag: cannot create the session directory; diagnostics off\n");
+        std::fprintf(stderr,
+                     "Net diag: session directory refused (%s); diagnostics off "
+                     "(the run folder must be on NTFS, or on exFAT/FAT32 for the reduced, "
+                     "named protection)\n",
+                     RefusalToken(g_refusal));
         return 0;
     }
     PruneOldSessions(diag_dir);
@@ -2482,6 +2546,8 @@ extern "C" int sanctuary_net_diag_start(const char* user_dir, const char* title,
     g_match_min_pps.store(kMatchMinPps, std::memory_order_relaxed);
     g_battle_idle_ns.store(kBattleIdleNs, std::memory_order_relaxed);
     g_battle_active.store(false, std::memory_order_relaxed);
+    g_battle_frame.store(-1, std::memory_order_relaxed);
+    g_local_seat.store(-1, std::memory_order_relaxed);
     InitInputRing();
 
     const std::string base = JoinPath(diag_dir, UtcStamp());
@@ -2496,7 +2562,11 @@ extern "C" int sanctuary_net_diag_start(const char* user_dir, const char* title,
         g_file = OpenExclusiveFile(path);
     }
     if (!g_file) {
-        std::fprintf(stderr, "Net diag: cannot create a session file; diagnostics off\n");
+        std::fprintf(stderr,
+                     "Net diag: session file refused (%s); diagnostics off "
+                     "(the run folder must be on NTFS, or on exFAT/FAT32 for the reduced, "
+                     "named protection)\n",
+                     RefusalToken(g_refusal));
         return 0;
     }
 
@@ -2587,6 +2657,20 @@ extern "C" int sanctuary_net_diag_start(const char* user_dir, const char* title,
 
 extern "C" int sanctuary_net_diag_enabled(void) {
     return g_enabled.load(std::memory_order_relaxed) ? 1 : 0;
+}
+
+#ifdef RD_TESTING
+/* Test-only: the refusal-token mapping the console line uses. */
+extern "C" const char* sanctuary_net_diag_test_refusal_token(const char* reason) {
+    return RefusalToken(reason);
+}
+#endif
+
+/* "owner" (the DACL/POSIX mode was verified owner-only), "volume" (the volume stores no
+ * per-file ACLs, e.g. exFAT/FAT32: reduced protection, named in the session record) or ""
+ * while diagnostics are off. Never a path, a SID or a volume serial. */
+extern "C" const char* sanctuary_net_diag_protection(void) {
+    return g_enabled.load(std::memory_order_relaxed) ? g_protection : "";
 }
 
 extern "C" const char* sanctuary_net_diag_alias(const char* kind, uint64_t value) {
@@ -2763,6 +2847,14 @@ extern "C" void sanctuary_net_diag_input_frame(const SanctuaryNetDiagInputFrame*
     if (!frame || !g_enabled.load(std::memory_order_relaxed)) {
         return;
     }
+    if (frame->player >= 0) {
+        g_local_seat.store(frame->player, std::memory_order_relaxed);
+    }
+    if (frame->serial_gen >= 0 && frame->d_frames >= 0) {
+        // The same label the desync check compares on: the full consumed serial, not the 8-bit
+        // cursor (which repeats every 256 frames).
+        g_battle_frame.store(frame->serial_gen - frame->d_frames, std::memory_order_relaxed);
+    }
     InputRecord record;
     record.kind = InputRecord::Kind::Frame;
     record.gen = g_battle_gen.load(std::memory_order_acquire);
@@ -2820,6 +2912,20 @@ extern "C" int sanctuary_net_diag_input_ages(uint64_t* send_ns, uint64_t* recv_n
         *rx_packets = g_input_rx_packets.load(std::memory_order_relaxed);
     }
     return enabled && (send != 0 || recv != 0) ? 1 : 0;
+}
+
+extern "C" int64_t sanctuary_net_diag_battle_frame(void) {
+    if (!g_enabled.load(std::memory_order_relaxed)) {
+        return -1;
+    }
+    return g_battle_frame.load(std::memory_order_relaxed);
+}
+
+extern "C" int sanctuary_net_diag_local_seat(void) {
+    if (!g_enabled.load(std::memory_order_relaxed)) {
+        return -1;
+    }
+    return g_local_seat.load(std::memory_order_relaxed);
 }
 
 extern "C" int sanctuary_net_diag_battle_active(void) {
@@ -2890,6 +2996,7 @@ extern "C" void sanctuary_net_diag_shutdown(void) {
     }
     // The writer drained every accepted frame with the battle still visible; now close it.
     g_battle_active.store(false, std::memory_order_relaxed);
+    g_battle_frame.store(-1, std::memory_order_relaxed);
     if (g_file) {
         // The writer has joined, so these counters are final. records_written excludes the
         // session and session_end; lines_written includes session and excludes session_end.

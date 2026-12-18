@@ -182,6 +182,8 @@ static ABI size_t guest_strlen(const char *text) { return strlen(text); }
 static ABI __attribute__((noreturn)) void guest_libc_exit(int status) {
     printf("Runtime: guest requested exit(%d)\n", status);
     runtime_finalize(NULL);
+    /* The game is done with its saves: the plugins get a last both-way window, then the last upload. */
+    exmbogpu_plugins_saves_released(NULL);
     /* Let SaveServ send the last save before the process goes. */
     exmbogpu_plugins_shutdown(4000);
     runtime_report();

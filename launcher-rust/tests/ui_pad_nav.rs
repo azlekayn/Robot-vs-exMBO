@@ -118,6 +118,34 @@ fn dialogs_and_menus_have_focus_targets_that_are_drawn() {
 }
 
 #[test]
+fn community_links_are_home_pad_targets_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_in(dir.path());
+    common::open(&mut state, Page::Home);
+    let ids = |state: &State| -> Vec<String> {
+        nav::targets(state)
+            .into_iter()
+            .map(|target| target.id)
+            .collect()
+    };
+    let home = ids(&state);
+    assert!(home.iter().any(|id| id == "action:discord"), "{home:?}");
+    assert!(home.iter().any(|id| id == "action:releases"), "{home:?}");
+    assert_targets_are_rendered(&state, "Home with community links");
+
+    // The bar is fixed chrome; on a scrolled page its y is not in the content's reading order,
+    // so it is not appended to that page's traversal. This is the documented Home-only policy.
+    common::open(&mut state, Page::Graphics);
+    let graphics = ids(&state);
+    assert!(
+        !graphics
+            .iter()
+            .any(|id| id == "action:discord" || id == "action:releases"),
+        "{graphics:?}"
+    );
+}
+
+#[test]
 fn the_graphics_focus_order_follows_the_rows_down_the_page() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = state_in(dir.path());

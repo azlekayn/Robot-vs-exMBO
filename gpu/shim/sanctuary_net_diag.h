@@ -26,6 +26,9 @@
  *              and the raw samples for a later histogram)
  *   input      input-timing records (detail/aggregate/baseline/capture/battle_end); counters
  *              and timings only, never button, stick or controller contents
+ *   desync             the log-only peer state-hash check (cat "desync": mismatch, sample,
+ *                      config, summary, refused, unchecked, ambiguous); frame numbers, 32-bit
+ *                      hashes, kind masks, counters and booleans only
  *   input/frame        full per-frame input detail, only during the battle-start window,
  *                      scattered 1 s snippets, trigger captures and the end-of-battle flush
  *   input/aggregate    once per second while input flows; every frame is counted (D
@@ -43,7 +46,14 @@
  *
  * input/frame payload (compact, v3): "a":[player, impl, d_frames, tick, serial_gen,
  * serial_recv, serial_con, players, pad_us, gen_us, send_age_us, recv_age_us, consume_us,
- * recv_delta, recv_stall, status]. Negative means unknown/null; status is 0 ok / 1 partial.
+ * recv_delta, recv_stall, status, slot_mask, state_hash]. Negative means unknown/null; status
+ * is 0 ok / 1 partial / -1 unknown (no receive hook), and recv_stall is -1 when the receive leg
+ * is unknown. slot_mask has bit p set when input-ring slot p was still all-0xff at consume
+ * (-1 unknown); state_hash is the sampled, pointer-normalised battle-state fingerprint
+ * (-1 when not sampled this frame), written when the full consumed serial (`serial_gen -
+ * d_frames`) is a multiple of EXMBO_NET_DIAG_STATE_HASH_EVERY. Its value is the replay-oracle
+ * digest (flow/app carry per-peer fields), so it is not peer-comparable; the peer check is the
+ * `desync` category (see docs/net-diagnostics.md).
  * The record carries an absolute "ts_ns", or "dt" (ns since the previous frame row in file
  * order) when the row is within one second of it. The old constant "frame_source" is gone.
  *
@@ -124,6 +134,12 @@ int sanctuary_net_diag_start(const char *user_dir, const char *title, const char
 /* Cached opt-in flag. Cheap enough to call per frame; no lock or allocation. */
 EXMBO_DIAG_EXPORT int sanctuary_net_diag_enabled(void);
 
+/* How the session file is protected: "owner" (the DACL/POSIX mode was verified owner-only) or
+ * "volume" (the volume stores no per-file ACLs, e.g. exFAT/FAT32: the reduced, volume-level
+ * guarantee, named in the session record and on the console line); "" while diagnostics are
+ * off. Never a path, a SID or a volume serial. */
+EXMBO_DIAG_EXPORT const char *sanctuary_net_diag_protection(void);
+
 /* Salted alias for a small identifier (peer, room, context, member). The returned pointer
  * is thread-local and valid until the next alias call on the same thread. Returns "" when
  * diagnostics are off; never returns the input value. */
@@ -164,14 +180,16 @@ typedef struct SanctuaryNetDiagInputFrame {
     int32_t players;       /* player-vector count, -1 when unknown */
     int32_t impl;          /* GetKeyBlockSlot implementation: 0 A, 1 B, -1 unknown */
     int32_t player;        /* player index passed to GetKeyBlockSlot, -1 unknown */
-    int32_t status;        /* 0 ok, 1 partial (missing generate or receive leg) */
+    int32_t status;        /* 0 ok, 1 partial (missing generate leg), -1 unknown (no recv hook) */
     int32_t pad_us;        /* pad sample -> generate start, -1 when unknown */
     int32_t gen_us;        /* Execute hook cost, -1 when unknown */
     int32_t send_age_us;   /* consume time - last game-vport send, -1 when none */
     int32_t recv_age_us;   /* consume time - last game-vport receive, -1 when none */
     int32_t consume_us;    /* receive start -> consume, -1 when unknown */
     int32_t recv_delta;    /* Update received-counter delta, -1 when unknown */
-    int32_t recv_stall;    /* 1 when online and no receive for > 50 ms, 0 ok, -1 offline */
+    int32_t recv_stall;    /* 1 when online and no receive for > 50 ms, 0 ok, -1 unknown/offline */
+    int32_t slot_mask;     /* bit p = input-ring slot p unset (0xff) at consume, -1 unknown */
+    int64_t state_hash;    /* sampled battle-state fingerprint, -1 when not sampled */
 } SanctuaryNetDiagInputFrame;
 
 typedef enum SanctuaryNetDiagInputHook {
@@ -217,7 +235,18 @@ int sanctuary_net_diag_input_ages(uint64_t *send_ns, uint64_t *recv_ns, uint64_t
                                   uint64_t *rx_packets);
 
 /* Approximate battle state, already maintained from P2P peer samples. */
-int sanctuary_net_diag_battle_active(void);
+EXMBO_DIAG_EXPORT int sanctuary_net_diag_battle_active(void);
+
+/* The game's linear consumed battle frame (`serial_gen - d_frames`) of the newest input record,
+ * or -1 when diagnostics are off, no battle is running, or no input frame has been recorded.
+ * Numbers only: it is the join key a split/route row uses, so a reader can line a network
+ * episode up with the frame the simulation was on. */
+EXMBO_DIAG_EXPORT int64_t sanctuary_net_diag_battle_frame(void);
+
+/* The local pad index of the newest input record (the player argument the game passes to its
+ * input slot hook), or -1 when diagnostics are off or no input frame has been recorded. It is the
+ * seat this process drives; the battle-start roster row compares it with the room order. */
+EXMBO_DIAG_EXPORT int sanctuary_net_diag_local_seat(void);
 
 /* Enqueues a bounded path-only internal job. The writer hashes the actually loaded module
  * and records its role + basename + SHA-256; the path is never written. Off: no work. */
@@ -265,6 +294,9 @@ void sanctuary_net_diag_note_hook_call(int hook, int players, int player_arg);
 void sanctuary_net_diag_note_hook_gate(int gate);
 
 #ifdef RD_TESTING
+/* Test-only: the console refusal-token mapping. A failure must never print a success token
+ * ("ok"/"owner"/"volume"), so those map to "create-failed"; real refusal tokens pass through. */
+const char *sanctuary_net_diag_test_refusal_token(const char *reason);
 /* Test-only: arm a one-shot writer stall of ms milliseconds inside WriteBatch. */
 void sanctuary_net_diag_test_stall_writer(uint64_t ms);
 /* Test-only: true once the armed stall has been entered. */

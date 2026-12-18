@@ -472,6 +472,7 @@ fn the_game_exit_lists_the_new_backup() {
             code: 0,
             hint: None,
             status: None,
+            shutdown_complete: false,
         })),
     );
     settle(&mut state, task);

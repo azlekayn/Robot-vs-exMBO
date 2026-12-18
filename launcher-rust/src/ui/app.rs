@@ -1,5 +1,6 @@
 //! The Elm application: state, messages, update, view and subscriptions.
 
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,9 +15,10 @@ use iced::{
 };
 use serde_json::Value;
 
+use crate::core::build_info::BuildInfo;
 use crate::core::desktop::{linux_tools, open_path, LinuxTools};
 use crate::core::gpu::{list_displays, monitor_options, monitor_selection, Display, GpuRow};
-use crate::core::i18n::{is_rtl, launcher_language, system_language, tr};
+use crate::core::i18n::{is_rtl, launcher_language, system_language, tr, tr_fmt};
 use crate::core::installation::Installation;
 use crate::core::invite::{format_code_entry_edit, Invite};
 use crate::core::joysticks::{JoyError, Joysticks};
@@ -24,7 +26,6 @@ use crate::core::log::{LogBuffer, MAX_LOG_LINES};
 use crate::core::paths::Paths;
 use crate::core::platform;
 use crate::core::platform::tool::SystemTools;
-use crate::core::release::ReleaseId;
 use crate::core::server::ServerState;
 use crate::core::settings::SettingsFile;
 use crate::core::single_instance::{self, InviteListener};
@@ -134,6 +135,8 @@ pub struct State {
     pub nav_failed: bool,
     /// What opens that pad; the tests hand in a scripted one.
     pub joystick_opener: fn(&Paths) -> Result<Box<dyn Joysticks>, JoyError>,
+    /// Opens a fixed community URL in the browser; the UI tests replace it to capture the URL.
+    pub link_opener: Arc<dyn Fn(&str) -> io::Result<()> + Send + Sync>,
     pub patches: PatchesView,
     /// The names of the save backups, newest first.
     pub backups: Vec<String>,
@@ -150,6 +153,9 @@ pub struct State {
     /// The release list, the installed release and the download; its host is a fake in the UI
     /// tests.
     pub updater: Updater,
+    /// The release the bar shows: `BuildInfo::current(port_dir)` (the packaged `version.txt` or
+    /// the compiled tag), read once. The update identity stays `updater.installed()`.
+    pub build_release: String,
     pub lang_menu: LangMenu,
     pub version_menu: HoverMenu,
     /// The game and update folders as last read: the Home, the setup, PLAY and the pages answer
@@ -246,8 +252,13 @@ impl State {
         // `start_monitor_listing` lists them under this one.
         let displays_backend = store.text("video_backend");
         let server = ServerState::new(&paths, &store);
+        // The bar's release, read once: the packaged `version.txt`/tag, else the Cargo version.
+        // The update identity stays `updater.installed()` (the tag, or the Cargo fallback), so
+        // this display value never changes what update is offered.
+        let build_release = BuildInfo::current(Some(&paths.port_dir)).release;
         let mut state = State {
             paths,
+            build_release,
             store,
             saved: None,
             page: Page::Home,
@@ -288,6 +299,7 @@ impl State {
             nav_pad: None,
             nav_failed: false,
             joystick_opener: control_center::open_sdl,
+            link_opener: Arc::new(crate::core::desktop::open_url),
             patches: Default::default(),
             backups: Vec::new(),
             backup_choice: String::new(),
@@ -372,12 +384,18 @@ pub enum Message {
     MonitorsListed(Vec<Display>),
     /// Opens a file or folder with the desktop's program for it.
     OpenPath(PathBuf),
+    /// Opens one of the fixed community links in the default browser. Only the two constants
+    /// below are passed here; no typed or remote URL takes this path.
+    OpenLink(&'static str),
     /// Makes the folder when it is missing, then opens it (Python `open_path`).
     OpenFolder(PathBuf),
     /// Saves, then opens `exmbo.ini` (Python `open_path` of an `.ini`).
     OpenIni,
     /// The window's close button: saves first (Python `close`).
     CloseRequested(window::Id),
+    /// A SIGTERM/SIGINT/SIGHUP (or a Windows console break) asked the launcher to close: the
+    /// same path as the close button, so the settings are saved and this run's server stops.
+    ShutdownRequested,
     Play,
     /// PLAY when the player accepted that a remote server did not answer.
     PlayAnyway,
@@ -642,11 +660,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             let discovery_watch = state.store.text("online_mode") == "join"
                 && matches!(state.page, Page::Home | Page::Network);
             state.server.discovery.set_watching(discovery_watch);
-            state.server.sync_at(&state.store, at);
-            // A live game keeps its server even if the launcher exits; Drop must not stop it.
-            if state.game.is_live() {
-                state.server.process.set_stop_on_drop(false);
-            }
+            state.server.sync_with_game(&state.store, at, state.game.is_live());
             if let Some(restart_at) = state.server.restart_at {
                 if restart_at <= at {
                     state.server.restart_at = None;
@@ -736,6 +750,15 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 let _ = open_path(&path);
             })
             .map(|()| Message::Noop);
+        }
+        Message::OpenLink(url) => {
+            // Only the two literal community URLs reach this branch. A failed open is a named
+            // dialog; it never ends the launcher and never retries or opens anything else.
+            if let Err(error) = (state.link_opener)(url) {
+                state.status =
+                    tr_fmt(&state.lang, "Could not open the browser: {}", &[&error.to_string()]);
+                state.modal = Some(Modal::error(state.status.clone()));
+            }
         }
         // Task 21 filled Modal(Dismiss)
         Message::Modal(ModalMessage::Dismiss) => {
@@ -927,6 +950,28 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 return Task::done(Message::OpenPath(state.paths.ini_path()));
             }
         }
+        Message::ShutdownRequested => {
+            // The signal handler only records the request (crate::core::shutdown); closing is the
+            // window's own path below. The default signal action would end the process without
+            // running any destructor, leaving the gvnet-server this run started with its ports
+            // (31333/31350) and its UPnP mapping open (2026-12-14).
+            if let Some(id) = state.window {
+                if let Some(age) = crate::core::shutdown::request_age_seconds() {
+                    if age >= SHUTDOWN_GRACE_SECONDS {
+                        // The close path refused (an unreadable settings file): a service's
+                        // SIGTERM must still end the launcher, and this run's server must not be
+                        // left behind. A live game keeps it, as on the close button.
+                        if state.game.is_live() {
+                            state.server.process.set_stop_on_drop(false);
+                        } else if !state.store.flag("server_keep_running") {
+                            let _ = state.server.process.stop_now(&state.store, &state.paths);
+                        }
+                        return window::close(id);
+                    }
+                    return update(state, Message::CloseRequested(id));
+                }
+            }
+        }
         Message::CloseRequested(id) => {
             // Closing the window mid-setup saves nothing; the setup returns on the next start.
             // A running game keeps running, as it does after the Python launcher closes.
@@ -1114,6 +1159,14 @@ pub fn apply_set(state: &mut State, key: &str, value: Value) -> Task<Message> {
         if key == "online_mode" {
             state.server.refresh_host_code(&state.store);
         }
+        // A deliberate switch to Join puts the cursor in the Home invite field (and opens the
+        // on-screen keyboard for pad/Deck players). It is not issued at start or page load, so
+        // Enter→PLAY for the other modes and the field's own Enter capture are unchanged.
+        let focus = if key == "online_mode" && state.store.text("online_mode") == "join" {
+            crate::ui::pages::server::focus_home_invite()
+        } else {
+            Task::none()
+        };
         // A valid trophy key (or clearing it) re-extracts before PLAY, so the in-game notices do
         // not wait for the Trophies page to be opened.
         if key == "trophy_key" {
@@ -1122,7 +1175,7 @@ pub fn apply_set(state: &mut State, key: &str, value: Value) -> Task<Message> {
                 crate::core::trophies::warm(&state.paths, &state.installation, &state.lang, &text);
             }
         }
-        return follow(state, Cause::Keys(&[key]));
+        return Task::batch([follow(state, Cause::Keys(&[key])), focus]);
     }
     Task::none()
 }
@@ -1342,16 +1395,43 @@ fn dim_close_catcher<'a>() -> Element<'a, Message> {
     mouse_area(dim).on_press(Message::CloseDrawer).into()
 }
 
-/// The installed release and the system at the right of the bar (ruling R82): `v2.8.0 · Windows`
-/// or `v2.8.0 · beta2 · Windows`, with `· Linux` elsewhere (nothing tells a Steam Deck apart
-/// yet). `windows` is a parameter so tests can cover both systems.
-pub fn version_label(installed: &ReleaseId, windows: bool) -> String {
+/// The build release and the system at the right of the bar (ruling R82): `v0.8.0-rc13 · Linux`
+/// or `v2.8.0-beta2 · Windows`, with `· Linux` elsewhere (nothing tells a Steam Deck apart yet).
+/// `release` is `BuildInfo::current(port_dir).release` (`EXMBO_RELEASE_TAG` or the packaged
+/// `version.txt`, else the Cargo version), so a package never shows the stale crate version.
+/// `windows` is a parameter so tests can cover both systems.
+pub fn version_label(release: &str, windows: bool) -> String {
     let system = if windows { "Windows" } else { "Linux" };
-    format!("v{} · {system}", installed.short())
+    format!("v{release} · {system}")
 }
 
 /// The id of the red line along the bar's top edge.
 pub const BAR_EDGE_ID: &str = "bar-edge";
+
+/// The community links in the bar: fixed, literal URLs (no input, query or personal data).
+pub const DISCORD_URL: &str = "https://discord.gg/49DBMreHjp";
+pub const RELEASES_URL: &str = "https://github.com/azlekayn/Robot-vs-exMBO/releases/";
+
+/// One fixed community link: a compact flat button, tagged for the focus ring, with the exact
+/// URL as its hover tooltip. The button label is the accessible name.
+fn community_link<'a>(
+    label: &str,
+    id: &str,
+    url: &'static str,
+    position: iced::widget::tooltip::Position,
+) -> Element<'a, Message> {
+    let link = button(text(label.to_string()).size(12))
+        .padding([2, 8])
+        .style(theme::button_flat)
+        .on_press(Message::OpenLink(url));
+    let tip = container(text(url.to_string()).size(10).style(theme::text_muted))
+        .padding(6)
+        .style(theme::container_card);
+    nav::tag(
+        &nav::action_id(id),
+        iced::widget::tooltip(link, tip, position).into(),
+    )
+}
 
 /// The bottom bar: the red line on top (mockup `#bar` border-top), the nine tabs and the version.
 fn bar(state: &State) -> Element<'_, Message> {
@@ -1360,14 +1440,36 @@ fn bar(state: &State) -> Element<'_, Message> {
         .fold(row![].spacing(2).height(Fill), |tabs, page| {
             tabs.push(tab(state, page))
         });
-    let version = text(version_label(state.updater.installed(), cfg!(windows)))
+    let version = text(version_label(&state.build_release, cfg!(windows)))
         .size(13)
         .style(theme::text_muted);
+    // Fixed community links sit between the build badge and the window edge, toward the edge,
+    // so they never crowd the page tabs. The GitHub tooltip opens left to stay inside the window.
+    let links = row![
+        community_link(
+            "Discord",
+            "discord",
+            DISCORD_URL,
+            iced::widget::tooltip::Position::Top
+        ),
+        community_link(
+            "GitHub",
+            "releases",
+            RELEASES_URL,
+            iced::widget::tooltip::Position::Left
+        ),
+    ]
+    .spacing(6);
+    let edge = if state.rtl {
+        row![links, version].spacing(8)
+    } else {
+        row![version, links].spacing(8)
+    };
     // Right to left, the bar is mirrored: the tabs sit at the right, the version at the left.
     let line = if state.rtl {
-        row![version, space::horizontal(), tabs]
+        row![edge, space::horizontal(), tabs]
     } else {
-        row![tabs, space::horizontal(), version]
+        row![tabs, space::horizontal(), edge]
     };
     let line = line.align_y(Center).padding([0, 16]).height(Fill);
     container(column![widgets::hairline(BAR_EDGE_ID), line])
@@ -1452,10 +1554,16 @@ pub fn subscription(state: &State) -> Subscription<Message> {
     } else {
         Subscription::none()
     };
+    // The window is ours to close: a signal (SIGTERM/SIGINT/SIGHUP, or a Windows console break)
+    // is a request to close it the same way the close button does. A slow poll is enough and it
+    // costs nothing while the window is hidden behind a live game.
+    let shutdown =
+        iced::time::every(Duration::from_millis(200)).map(|_| Message::ShutdownRequested);
     Subscription::batch([
         keys,
         window_events,
         close,
+        shutdown,
         frames,
         clock,
         controls::subscription(state),
@@ -1470,6 +1578,10 @@ pub fn subscription(state: &State) -> Subscription<Message> {
 /// How long the window has to run before its start counts as good: past the first frames, which
 /// a broken driver dies on after the window has already opened.
 pub const WINDOW_CONFIRM: Duration = Duration::from_secs(2);
+
+/// How long a shutdown signal waits for the window's close path (which saves the settings) before
+/// the launcher stops this run's server and closes regardless. A signal must not be swallowed.
+pub const SHUTDOWN_GRACE_SECONDS: u64 = 3;
 
 /// How fast the clock runs.
 #[doc(hidden)]

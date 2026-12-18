@@ -229,4 +229,75 @@ constexpr bool ShouldLogUnresolved(std::int64_t now_ms, std::int64_t last_log_ms
     return !ever_logged || last_log_ms <= 0 || now_ms - last_log_ms >= kUnresolvedLogMs;
 }
 
+// ---- our own UDP endpoint, as the matching server sees it ----
+//
+// The server publishes a member with the endpoint it has a fresh STUN binding for, and with
+// (its TCP address, 0) when it has none. A member published with port 0 cannot be dialled by
+// anybody, and the client had no way to notice: the join reply carried the zero, every peer
+// timed out, the game tore the room down and joined again with a new member id, and nothing was
+// ever reported to the player (playtest of 2026-12-09: 36 minutes, 19 joins, no cause).
+//
+// While no endpoint is registered the client pings on this shorter cadence, so one lost first
+// datagram does not cost a whole 5 s interval of the peer handshake budget.
+constexpr std::int64_t kSelfEndpointRetryPingMs = 1'000;
+// After this long in a room with no registered endpoint, the player is told once (log + notice):
+// UDP is blocked, the NAT maps UDP and TCP to different public addresses, or a firewall drops it.
+constexpr std::int64_t kSelfEndpointWarnMs = 10'000;
+// Repeating that notice only helps after the player has had time to change something.
+constexpr std::int64_t kSelfEndpointReportMs = 60'000;
+
+struct SelfEndpointAdvice {
+    bool retry_ping = false; // ping at kSelfEndpointRetryPingMs instead of the idle cadence
+    bool report = false;     // tell the player once that UDP looks blocked
+};
+
+// `missing_since_ms` is the first pass that saw this context in a room without a published
+// endpoint (0 when it is not in that state); `last_report_ms` is when the player was last told.
+// Both are monotonic milliseconds, 0 meaning "unset".
+constexpr SelfEndpointAdvice AdviseSelfEndpoint(bool in_room, bool published,
+                                                std::int64_t missing_since_ms, std::int64_t now_ms,
+                                                std::int64_t last_report_ms) {
+    SelfEndpointAdvice advice{};
+    if (!in_room || published || missing_since_ms <= 0) {
+        return advice;
+    }
+    advice.retry_ping = true;
+    // The first report waits for kSelfEndpointWarnMs, so a slow first ping is not an alarm.
+    if (now_ms - missing_since_ms >= kSelfEndpointWarnMs &&
+        (last_report_ms <= 0 || now_ms - last_report_ms >= kSelfEndpointReportMs)) {
+        advice.report = true;
+    }
+    return advice;
+}
+
+// ---- room leave/re-join churn ----
+//
+// When a pair cannot connect, the game tears its room session down and joins again, which the
+// server answers with a *new* member id. A client that does this every ~10 s for half an hour is
+// stuck in a loop it cannot see; report it once per window instead of letting it run silently.
+constexpr std::int64_t kRoomJoinLoopWindowMs = 120'000;
+constexpr int kRoomJoinLoopCount = 3;
+constexpr std::int64_t kRoomJoinLoopReportMs = 120'000;
+
+// Count one create/join reply at `now_ms` inside a window that started at `window_start_ms`.
+// Returns the number of joins in the window; the caller keeps it as the new count and resets the
+// start when the window has expired.
+constexpr int AddRoomJoin(int joins_in_window, std::int64_t window_start_ms,
+                          std::int64_t now_ms) {
+    if (window_start_ms <= 0 || now_ms - window_start_ms > kRoomJoinLoopWindowMs) {
+        return 1;
+    }
+    return joins_in_window + 1;
+}
+
+// `joins_in_window` is the value AddRoomJoin just returned. Report at most once per
+// kRoomJoinLoopReportMs.
+constexpr bool ShouldReportRoomJoinLoop(int joins_in_window, std::int64_t now_ms,
+                                        std::int64_t last_report_ms) {
+    if (joins_in_window < kRoomJoinLoopCount) {
+        return false;
+    }
+    return last_report_ms <= 0 || now_ms - last_report_ms >= kRoomJoinLoopReportMs;
+}
+
 } // namespace P2PHandshakePolicy

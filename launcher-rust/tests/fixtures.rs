@@ -72,7 +72,8 @@ fn expected_settings(case: &str, input: &serde_json::Value) -> String {
     }
     // The launcher-only diagnostics toggle has no Python 2.6.0 counterpart. It sits in the
     // launcher's fixed order after `online_server`; add it so the parity fixture still compares
-    // the whole file instead of dropping the key.
+    // the whole file instead of dropping the key. `smart_delay` used to follow it; that switch is
+    // gone in rc13, so the launcher no longer writes the key (an old file keeps it as unknown).
     if !text.contains("\"net_diagnostics\"") {
         let anchor = "  \"online_server\":";
         let at = text.find(anchor).expect("online_server in the fixture");
@@ -275,6 +276,9 @@ fn assert_environment_matches(case: &str) {
     expected.insert("EXMBO_LAN".to_string(), "1".to_string());
     // Launcher-only, on by default; run.py has the same fallback.
     expected.insert("EXMBO_NET_DIAGNOSTICS".to_string(), "1".to_string());
+    // Launcher-only too: rc13 always writes `auto` (the switch is gone). There is no Python
+    // counterpart; the runtime's own default is `auto` as well (src/runtime_smart_delay.c).
+    expected.insert("EXMBO_SMART_DELAY".to_string(), "auto".to_string());
     for decided in decided_defaults(&load_input(case)) {
         if let Some((name, python, rust)) = decided.env {
             assert_eq!(

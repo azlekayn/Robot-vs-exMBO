@@ -89,7 +89,7 @@ if [[ $lan_now != 0 || ${EXMBO_ONLINE:-0} == 1 ]]; then
     fi
     export EXMBO_GAME_ENV_TSS_SLOT=${EXMBO_GAME_ENV_TSS_SLOT:-1}
 fi
-# A dump next to the port (CUSA18758/ or CUSA18683/, with its -UPDATE/ beside it) is found
+# A dump next to the port (CUSA18758/, CUSA18683/ or CUSA15006/, with its -UPDATE/ beside it) is found
 # automatically; EXMBO_GAME_DIR / EXMBO_PATCH_DIR still override it.
 if [[ -z ${EXMBO_GAME_DIR:-} ]]; then
     # In the package this script is at <app>/usr/share/exmbo, so the folder next to the
@@ -100,14 +100,14 @@ if [[ -z ${EXMBO_GAME_DIR:-} ]]; then
         port_root=$(readlink -f -- "$PWD/../../..")
     fi
     search=("$PWD" "$PWD/.." "$PWD/extracted" "$PWD/../extracted" \
-            "$PWD/../cusa18758-dump" "$PWD/../cusa18683-dump" \
+            "$PWD/../cusa18758-dump" "$PWD/../cusa18683-dump" "$PWD/../cusa15006-dump" \
             "$PWD/game" "$HOME/Games/PS4" "$HOME/Games")
     if [[ -n $port_root ]]; then
         # Only inside the port root: `..` from an AppImage mount is /tmp, and a
         # world-writable /tmp/extracted must never be preferred over the real dump.
         search=("$port_root" "$port_root/extracted" "$port_root/game" "${search[@]}")
     fi
-    for id in CUSA18758 CUSA18683; do
+    for id in CUSA18758 CUSA18683 CUSA15006; do
         for base in "${search[@]}"; do
             if [[ -f $base/$id/eboot.bin ]]; then
                 export EXMBO_GAME_DIR=$(readlink -f -- "$base/$id")
@@ -211,7 +211,7 @@ else
     export EXMBO_NP=${EXMBO_NP:-lan}
     export EXMBO_HTTP=${EXMBO_HTTP:-local}
     export EXMBO_HTTP_ENV=${EXMBO_HTTP_ENV:-file}
-    export EXMBO_PLAYER_NAME=${EXMBO_PLAYER_NAME:-$(cat /etc/hostname 2>/dev/null || echo Player)}
+    export EXMBO_PLAYER_NAME=${EXMBO_PLAYER_NAME:-Player}
 fi
 
 # Online play, local or LAN host: start the matching server for this launch (the launcher sets

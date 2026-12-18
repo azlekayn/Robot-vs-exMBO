@@ -1,7 +1,9 @@
 //! Starting the game, reading its merged output and stopping it.
 
 use super::i18n::tr;
-use super::log::{exit_hint, parse_exit_status, ExitHint, RealExitCode, RunLog};
+use super::log::{
+    exit_hint, is_shutdown_summary, parse_exit_status, ExitHint, RealExitCode, RunLog,
+};
 use super::platform;
 use indexmap::IndexMap;
 use std::io::{BufRead, BufReader, Read};
@@ -32,6 +34,9 @@ pub struct Exit {
     /// The real Windows code run.py logged when the process status could not carry it
     /// (`exit code 0xC0000005 (access violation)`).
     pub status: Option<RealExitCode>,
+    /// The runtime printed its complete shutdown summary: a non-zero code is then a status, not
+    /// a crash (`is_shutdown_summary`, src/runtime.c).
+    pub shutdown_complete: bool,
 }
 
 /// Whether the game gets a process group of its own.
@@ -176,6 +181,7 @@ pub fn spawn_game(launch: Launch<'_>) -> Result<GameHandle, LaunchError> {
         let mut buf = Vec::new();
         let mut hint = None;
         let mut status = None;
+        let mut shutdown_complete = false;
         loop {
             buf.clear();
             match reader.by_ref().take(MAX_CHUNK).read_until(b'\n', &mut buf) {
@@ -186,6 +192,7 @@ pub fn spawn_game(launch: Launch<'_>) -> Result<GameHandle, LaunchError> {
             run_log.write(&text);
             hint = exit_hint(&text).or(hint);
             status = parse_exit_status(&text).or(status);
+            shutdown_complete = is_shutdown_summary(&text) || shutdown_complete;
             let _ = tx.send(GameEvent::Output(text));
         }
         let status_code = child.wait().map(returncode).ok();
@@ -194,7 +201,12 @@ pub fn spawn_game(launch: Launch<'_>) -> Result<GameHandle, LaunchError> {
             .filter(|_| code != 0)
             .map(|hint| tr(&lang, hint.text_en()));
         run_log.finish_with_status(status_code, advice.as_deref(), status.as_ref());
-        let _ = tx.send(GameEvent::Exited(Exit { code, hint, status }));
+        let _ = tx.send(GameEvent::Exited(Exit {
+            code,
+            hint,
+            status,
+            shutdown_complete,
+        }));
     });
     Ok(GameHandle {
         pid,

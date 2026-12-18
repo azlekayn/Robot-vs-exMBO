@@ -40,15 +40,6 @@ if [[ ! -f $root/clang64/include/windows.h ]]; then
         python3 -I packaging/windows/msys2_fetch.py "$win/clang64.db" "$win/cache" "$root" "${packages[@]}"
     fi
 fi
-if [[ ! -f gpu/third_party/fsr-vulkan/CMakeLists.txt || ! -f gpu/third_party/imgui/imgui.h ||
-      ! -f gpu/third_party/xbyak/xbyak/xbyak.h ]]; then
-    git submodule update --init --recursive
-fi
-for patch in gpu/patches/fsr-vulkan/*.patch; do
-    if ! git -C gpu/third_party/fsr-vulkan apply --reverse --check "$PWD/$patch" 2>/dev/null; then
-        git -C gpu/third_party/fsr-vulkan apply "$PWD/$patch"
-    fi
-done
 net_args=()
 net_targets=()
 toolchain=packaging/windows/cross-toolchain.cmake
@@ -79,7 +70,7 @@ if [[ ! -f $win/build/build.ninja ]]; then
         -DCMAKE_CXX_FLAGS="$cxx_flags" -DCMAKE_TOOLCHAIN_FILE="$PWD/$toolchain" \
         "${net_args[@]}" >/dev/null
 fi
-if ! ninja -C "$win/build" exmbo exmbo-gpu-capabilities "${net_targets[@]}" > "$win/build.log" 2>&1; then
+if ! ninja -C "$win/build" -j"${EXMBO_BUILD_JOBS:-2}" exmbo exmbo-gpu-capabilities "${net_targets[@]}" > "$win/build.log" 2>&1; then
     grep -v '^\[' "$win/build.log" | tail -40 >&2
     echo "Windows build failed (full log: $win/build.log)" >&2
     exit 1

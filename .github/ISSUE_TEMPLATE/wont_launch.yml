@@ -24,7 +24,7 @@ body:
     id: game_version
     attributes:
       label: Game build / update version
-      description: e.g. CUSA18758 (US) or CUSA18683 (EU), base 1.00 + update 1.15
+      description: e.g. CUSA18758 (US), CUSA18683 (EU) or CUSA15006 (Asia), base 1.00 + update 1.15
     validations:
       required: true
 

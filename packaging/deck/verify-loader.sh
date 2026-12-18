@@ -207,6 +207,7 @@ main_bins=(
     "$app/usr/share/exmbo/bin/exmbo"
     "$app/usr/share/exmbo/bin/exmbo-gpu-capabilities"
     "$app/usr/share/exmbo/bin/exmbo-launcher"
+    "$app/usr/share/exmbo/exmbo-launcher"
     "$app/usr/share/exmbo/bin/gvnet-server"
 )
 for bin in "${main_bins[@]}"; do
@@ -297,10 +298,12 @@ while IFS= read -r f; do
     fi
 done <"$scan_elfs"
 
-if [[ -x $app/usr/share/exmbo/bin/exmbo-launcher ]]; then
+launcher_bin=$app/usr/share/exmbo/bin/exmbo-launcher
+[[ -x $launcher_bin ]] || launcher_bin=$app/usr/share/exmbo/exmbo-launcher
+if [[ -x $launcher_bin ]]; then
     echo "-- launcher --version"
     data_dir=$(mktemp -d "${TMPDIR:-/tmp}/exmbo-deck-verify.XXXXXX")
-    EXMBO_DATA_DIR="$data_dir" timeout 20 "$app/usr/share/exmbo/bin/exmbo-launcher" --version
+    EXMBO_DATA_DIR="$data_dir" timeout 20 "$launcher_bin" --version
     rm -rf "$data_dir"
 fi
 if [[ -x $app/usr/share/exmbo/bin/gvnet-server ]]; then

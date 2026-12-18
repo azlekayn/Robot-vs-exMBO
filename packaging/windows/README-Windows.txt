@@ -2,7 +2,8 @@ Robot vs exMBO for Windows
 ==========================
 
 A native PC port of the PS4 version of Mobile Suit Gundam Extreme VS. Maxi Boost ON: the
-European release (CUSA18683) and the US release (CUSA18758), with update 1.15.
+European release (CUSA18683), the US release (CUSA18758) and the Asia release (CUSA15006), with
+update 1.15.
 
 The Windows build has been checked less than the Linux one. If something fails, send the log
 bundle described under "Sending logs"; it is the fastest way to fix it.

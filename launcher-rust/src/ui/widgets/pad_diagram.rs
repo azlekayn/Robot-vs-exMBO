@@ -839,6 +839,11 @@ mod tests {
             .collect();
         for row in table_rows(Kind::Key) {
             let input = crate::core::controls::default_input(row, Kind::Key).unwrap_or_default();
+            // "None" is how a main row left without an input reads (the d-pad since rc11, so it
+            // does not collide with the attack keys): there is no key to show for it.
+            if input.trim().is_empty() || input.trim().eq_ignore_ascii_case("none") {
+                continue;
+            }
             assert!(ids.contains(&input.to_lowercase()), "{input}");
         }
     }

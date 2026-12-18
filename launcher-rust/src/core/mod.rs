@@ -41,6 +41,7 @@ pub mod secure_file;
 pub mod server;
 pub mod settings;
 pub mod sfo;
+pub mod shutdown;
 pub mod single_instance;
 pub mod steam;
 pub mod steam_art;

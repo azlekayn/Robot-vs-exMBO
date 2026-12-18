@@ -76,9 +76,15 @@ int exmbogpu_mouse_click(void);
 unsigned exmbogpu_symbol_count(void);
 /* Recomp plugins (saveserv-plugin's rp_loader): load them at boot, then tell them when the game
  * reads and finishes a save. save_dir is the folder that makes up the save (MBON's
- * <user>/savedata/<profile>/<title id>.memory). shutdown finishes the last upload on a clean exit. */
+ * <user>/savedata/<profile>/<title id>.memory). saves_released says the game does not hold its
+ * saves any more (save data terminated, or the game is exiting): the plugins may sync both ways
+ * again — without it the only both-way window is the few seconds before the game reads them at
+ * boot. It is not called on a save directory's unmount: the folder a plugin is loaded for is the
+ * one saves_loading named, and releasing another would point it at the wrong save. shutdown
+ * finishes the last upload on a clean exit. */
 void exmbogpu_plugins_start(void);
 void exmbogpu_plugins_saves_loading(const char *save_dir);
+void exmbogpu_plugins_saves_released(const char *save_dir);
 void exmbogpu_plugins_saves_committed(void);
 void exmbogpu_plugins_shutdown(int max_ms);
 #ifdef __cplusplus

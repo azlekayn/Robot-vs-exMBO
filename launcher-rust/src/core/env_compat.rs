@@ -3,7 +3,7 @@
 //! One call at start-up applies the rename rules and prints a single deprecation note. The legacy
 //! entries stay in the environment: a wrapper or plugin that still reads them keeps working. The
 //! rules match `port-core/src/env.rs`, `scripts/env_compat.py`, `scripts/env_compat.sh` and
-//! `src/env_compat.c` (see `RENAME-PLAN.md`):
+//! `src/env_compat.c` (see `docs/env-compat.md`):
 //!
 //! * an empty `EXMBO_*` value is unset, so a non-empty legacy value still applies;
 //! * `LAN` is off when either spelling says `0`;

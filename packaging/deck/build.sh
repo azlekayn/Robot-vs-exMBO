@@ -11,6 +11,8 @@ cd -- "$(dirname -- "$0")/../.."
 }
 # shellcheck source=portable-gate.sh
 source packaging/deck/portable-gate.sh
+# shellcheck source=../release/stage-plugins.sh
+source packaging/release/stage-plugins.sh
 # shellcheck source=../security/upstream-lock.sh
 source packaging/security/upstream-lock.sh
 # shellcheck source=../security/fetch-verified.sh
@@ -63,11 +65,9 @@ cp -r assets/glyphs "$share/assets/" 2>/dev/null || true
 # The game's title-service get_env reply (from MaxiboostPort, GPL-2.0): run.py finds it in data/.
 install -d "$share/data"
 install -m644 data/maxiboost_env.json data/NOTICE.txt "$share/data/"
-# Recomp plugins (SaveServ): plugins/ next to run.py, where the menu looks.
-if [[ -d plugins ]]; then
-    mkdir -p "$share/plugins"
-    cp -a plugins/. "$share/plugins/"
-fi
+# Recomp plugins (SaveServ): plugins/ next to run.py, where the menu looks. The digest check
+# keeps a stale or hand-edited library out of the package.
+stage_plugins plugins "$share/plugins" linux || exit 1
 find "$share" -name __pycache__ -prune -exec rm -r {} + 2>/dev/null || true
 if [[ -x $runtime_out/launcher-deck/release/exmbo-launcher ]]; then
     install -m755 "$runtime_out/launcher-deck/release/exmbo-launcher" "$share/bin/"

@@ -204,7 +204,7 @@ def histogram(values: list[float], edges: list[float]) -> list[tuple[str, int]]:
 INPUT_FRAME_KEYS = (
     "player", "impl", "d_frames", "tick", "serial_gen", "serial_recv", "serial_con",
     "players", "pad_us", "gen_us", "send_age_us", "recv_age_us", "consume_us",
-    "recv_delta", "recv_stall",
+    "recv_delta", "recv_stall", "slot_mask", "state_hash",
 )
 INPUT_FRAME_NULLABLE = set(INPUT_FRAME_KEYS) - {"tick"}
 INPUT_AGG_PLAYER_KEYS = (
@@ -236,7 +236,7 @@ def expand_compact_input(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for index, key in enumerate(INPUT_FRAME_KEYS):
                 row[key] = values[index] if index < len(values) else -1
             code = values[15] if len(values) > 15 else 0
-            row["status"] = "ok" if code == 0 else "partial"
+            row["status"] = "unknown" if code < 0 else ("ok" if code == 0 else "partial")
             if "dt" in record and last_frame_ts is not None:
                 row["ts_ns"] = last_frame_ts + int(record["dt"])
             elif isinstance(record.get("ts_ns"), int):

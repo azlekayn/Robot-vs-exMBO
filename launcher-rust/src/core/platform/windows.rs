@@ -207,7 +207,20 @@ impl Job {
         if !handle.is_null() {
             // SAFETY: `handle` is a live job object and the child's handle is valid while
             // `child` is borrowed.
-            unsafe { AssignProcessToJobObject(handle, child.as_raw_handle() as HANDLE) };
+            let assigned =
+                unsafe { AssignProcessToJobObject(handle, child.as_raw_handle() as HANDLE) } != 0;
+            if !assigned {
+                // The child stays outside the job (an existing non-breakaway job, access denied):
+                // the close rule cannot protect it, so say so and hand back an empty job — the
+                // orderly stop paths still work, and a job with no process would not terminate.
+                eprintln!(
+                    "exmbo-launcher: could not put a child process in a job object: {}",
+                    std::io::Error::last_os_error()
+                );
+                // SAFETY: the handle is ours, live, and used nowhere else.
+                unsafe { CloseHandle(handle) };
+                return Job::none();
+            }
         }
         Job { handle }
     }
@@ -217,6 +230,52 @@ impl Job {
         Job {
             handle: std::ptr::null_mut(),
         }
+    }
+
+    /// Puts `child` in a job that ends every process in it when this launcher's handle closes,
+    /// including after `TerminateProcess` (Task Manager, `taskkill /F`), which no handler can
+    /// catch: a gvnet-server this run started must not outlive the launcher with its ports and
+    /// its UPnP mapping open (2026-12-14). `None` when Windows refused the rule (the orderly stop
+    /// paths still work; the abnormal-death guarantee does not).
+    pub fn attach_kill_on_close(child: &Child) -> Option<Job> {
+        let mut job = Job::attach(child);
+        if !job.set_kill_on_close(true) {
+            return None;
+        }
+        Some(job)
+    }
+
+    /// Arms or disarms the close rule. An orderly exit that keeps the server (a live game,
+    /// `server_keep_running`) disarms it first. Returns whether Windows accepted the change.
+    pub fn set_kill_on_close(&mut self, kill: bool) -> bool {
+        use windows_sys::Win32::System::JobObjects::{
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        if self.handle.is_null() {
+            return false;
+        }
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        if kill {
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        }
+        // SAFETY: the handle is a live job object owned by `self`; `limits` is plain data valid
+        // for the call and its exact size is passed.
+        let set = unsafe {
+            SetInformationJobObject(
+                self.handle,
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&limits).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        } != 0;
+        if !set {
+            eprintln!(
+                "exmbo-launcher: could not set the server job's close rule: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        set
     }
 
     /// Ends every process in the job with exit code 1.

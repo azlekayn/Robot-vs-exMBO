@@ -96,6 +96,28 @@ int main(void) {
     find_screens(&g,&menu,&dialog,&title,&eula);
     assert(!dialog); /* hidden */
 
+    /* Both tasks alive while the flow changes screens: the agreement is modal and is the screen
+     * in front, so the title's left click/quit prompt stay off until it closes (R2 low). */
+    table[1]=0; table[2]=0;
+    put64((unsigned char *)task[0],g.eula_vtable);
+    put64((unsigned char *)task[2],g.title_vtable);
+    table[0]=(uint64_t)(uintptr_t)task[0];
+    table[2]=(uint64_t)(uintptr_t)task[2];
+    title_signature=1;
+    game=&g; title_checked=1; screens_scanned=0;
+    refresh_screens_now();
+    assert(eula_screen==(uint64_t)(uintptr_t)task[0] && !title_screen);
+    /* The pad thread asks for the agreement flag before it samples (runtime_pad.c): the scan is
+     * refreshed by that ask, not by the later pointer call, so it is never a sample behind. */
+    screens_scanned=0;
+    assert(runtime_menu_pointer_eula());
+    assert(!runtime_menu_pointer_title());
+    /* The agreement's destructor zeroes its slot: the title becomes the front screen again. */
+    table[0]=0;
+    screens_scanned=0;
+    refresh_screens_now();
+    assert(!eula_screen && title_screen==(uint64_t)(uintptr_t)task[2]);
+
     free(image);
     puts("PASS: title screen signature");
     return 0;

@@ -295,6 +295,11 @@ pub static SETTINGS: &[Setting] = &[
         Bool(true),
         env("EXMBO_NET_DIAGNOSTICS", "1"),
     ),
+    // `smart_delay` was the rc13 Network-page switch; rc13 now always runs `auto`. The row is
+    // gone on purpose: an old settings.json key stays as an unknown key (preserved when present,
+    // never added to a fresh file) and core::env ignores it. Only an explicit
+    // EXMBO_SMART_DELAY in the environment can select `off` (diagnostic) or `forced`.
+
     // Network page: the standalone gvnet-server the launcher supervises. Change the command for
     // systemd/podman; empty starts the bundled binary with the mode's arguments.
     app("server_start_command", Kind::Text, Text(""), None),

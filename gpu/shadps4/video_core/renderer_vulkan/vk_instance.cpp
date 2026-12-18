@@ -235,8 +235,12 @@ std::string Instance::DescribeDevice() const {
             ? fmt::format("{} MiB usable, {} MiB in use", total_memory_budget / mib,
                           GetDeviceMemoryUsage() / mib)
             : fmt::format("{} MiB usable (no VK_EXT_memory_budget)", total_memory_budget / mib);
-    return fmt::format("{} | {} {} | Vulkan {} | {} | {}", properties.deviceName.data(),
-                       vendor_name, GetDriverVersionName(),
+    // The driver id and the raw driverVersion word as well as the readable form: AMD, Intel and
+    // NVIDIA encode the version differently, and a tester's report must be unambiguous even when
+    // the readable form is unknown.
+    return fmt::format("{} | {} {} (driver {}, version 0x{:08x}) | Vulkan {} | {} | {}",
+                       properties.deviceName.data(), vendor_name, GetDriverVersionName(),
+                       vk::to_string(driver_id), properties.driverVersion,
                        GetReadableVersion(properties.apiVersion), memory,
                        IsIntegrated() ? "integrated" : "discrete");
 }
@@ -460,6 +464,19 @@ bool Instance::CreateDevice() {
     }
     image_view_min_lod = add_extension(VK_EXT_IMAGE_VIEW_MIN_LOD_EXTENSION_NAME);
     supports_memory_budget = add_extension(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    // The driver's own account of a device loss (fault type, address, vendor info). No feature
+    // struct, so enabling it costs nothing until a loss is reported.
+    device_fault = add_extension(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+    // Marker before each submission, read back only after a loss. Off unless the existing
+    // performance diagnostics switch is on: the command is cheap but not free.
+    const char* perf_diag = std::getenv("EXMBO_PERF_DIAG");
+    diagnostic_checkpoints =
+        perf_diag && perf_diag[0] == '1' &&
+        add_extension(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
+    if (perf_diag && perf_diag[0] == '1') {
+        std::printf("GPU: diagnostic checkpoints: %s\n",
+                    diagnostic_checkpoints ? "VK_NV_device_diagnostic_checkpoints" : "unavailable");
+    }
     // sanctuary: FSR 4 v07 INT8 (vk_temporal_upscaler): quad derivatives in compute shaders.
     compute_shader_derivatives = add_extension(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME);
     // sanctuary: FSR 4.1.1 passes (dot2 of halves accumulated in float, as vkd3d-proton translates them).

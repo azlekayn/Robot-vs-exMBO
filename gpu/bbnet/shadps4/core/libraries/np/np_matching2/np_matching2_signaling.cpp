@@ -20,13 +20,16 @@
 #include "common/logging/log.h"
 #include "core/libraries/network/net.h"
 #include "core/libraries/network/p2p_rewrite_policy.h"
+#include "core/libraries/network/p2p_split_log.h"
 #include "core/libraries/network/sockets.h"
 #include "core/libraries/np/np_error.h"
 #include "core/libraries/np/np_matching2/np_matching2_internal.h"
 #include "core/libraries/np/np_matching2/np_matching2_mm.h"
+#include "core/libraries/np/np_matching2/np_matching2_restart_queue.h"
 #include "core/libraries/np/np_matching2/np_matching2_signaling.h"
 #include "core/libraries/np/np_signaling/np_signaling_state.h"
 #include "core/libraries/np/np_signaling/np_signaling_stubs.h"
+#include "imgui/shadnet_notifications_layer.h"
 #include "sanctuary_net_diag.h"
 
 namespace Libraries::Np::NpMatching2 {
@@ -55,16 +58,12 @@ std::thread g_matching2_thread;
 // and runs the blocking resolve itself, so notification delivery is never stalled by a slow
 // matching server. Producers are deduped (a repeated 0x1107 for the same member moves the entry
 // to the back) and the queue is hard-capped: the oldest request is dropped first (review v4-4).
-constexpr std::size_t kMaxPendingRestarts = 64;
-std::mutex g_restart_mutex;
-std::deque<std::tuple<u32, u64, u16>> g_pending_restarts;
+// The queue itself lives in np_matching2_restart_queue.h so its bound and drain order are
+// unit-tested; K17 was a start that ran inline here instead of through it.
+Detail::PeerHandshakeRestartQueue g_pending_restarts;
 
-std::vector<std::tuple<u32, u64, u16>> TakePendingRestarts() {
-    std::lock_guard lock(g_restart_mutex);
-    std::vector<std::tuple<u32, u64, u16>> out(g_pending_restarts.begin(),
-                                               g_pending_restarts.end());
-    g_pending_restarts.clear();
-    return out;
+std::vector<Detail::PeerHandshakeRestart> TakePendingRestarts() {
+    return g_pending_restarts.Take();
 }
 
 enum class Matching2HandshakeKind : u8 {
@@ -950,6 +949,27 @@ void Matching2RelayPass(ContextObject& ctx, std::int64_t now_ms) {
             static_cast<u32>(snap.members.size()), snap.rules.data(),
             static_cast<u32>(snap.rules.size()), snap.grants.data(),
             static_cast<u32>(snap.grants.size()));
+        // The server's member order, for the one battle-start roster row (diagnostics only).
+        Net::P2PSetRoomSeatOrder(snap.seat_order.data(), static_cast<u32>(snap.seat_order.size()));
+    }
+    if (sanctuary_net_diag_enabled()) {
+        // A rule or grant that ran out of TTL changes a pair's route without any packet being
+        // lost: log it, so a route change at a split can be told from a session error.
+        for (const auto& rule : snap.expired_rules) {
+            const std::string member_alias = sanctuary_net_diag_alias("member", rule.dst_member);
+            const std::string relay_alias = sanctuary_net_diag_alias("member", rule.relay_member);
+            const std::string fields =
+                P2PSplitLog::FormatRelayExpired("rule", member_alias, member_alias, relay_alias);
+            sanctuary_net_diag_event("signaling", "relay_expired", fields.c_str());
+        }
+        for (const auto& grant : snap.expired_grants) {
+            const std::string member_alias = sanctuary_net_diag_alias("member", grant.src_member);
+            const std::string dst_alias = sanctuary_net_diag_alias("member", grant.dst_member);
+            const std::string relay_alias = sanctuary_net_diag_alias("member", grant.relay_member);
+            const std::string fields =
+                P2PSplitLog::FormatRelayExpired("grant", member_alias, dst_alias, relay_alias);
+            sanctuary_net_diag_event("signaling", "relay_expired", fields.c_str());
+        }
     }
     if (sanctuary_net_diag_enabled()) {
         for (const auto& event : snap.selected) {
@@ -1018,22 +1038,84 @@ void Matching2RelayPass(ContextObject& ctx, std::int64_t now_ms) {
     }
 }
 
+// Two failure modes that used to be silent, both reported from the worker under the context
+// lock so a teardown cannot race them:
+//
+//  * our own UDP endpoint is not registered with the matching server. Peers get port 0, cannot
+//    dial us, and the game eventually gives up on the pair; the player is told once (log + the
+//    same notice the friend events use) that UDP is probably blocked.
+//  * the game re-joins the room over and over (it does that when a pair cannot connect). A burst
+//    of joins inside the window means the same stuck pair: say so once instead of letting it run.
+//
+// `now_ms` is NowMs().
+void ReportHandshakeHealth(ContextObject& ctx, std::int64_t now_ms) {
+    bool report_endpoint = false;
+    bool report_loop = false;
+    std::int64_t missing_ms = 0;
+    int joins_in_window = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(ctx.mutex);
+        const bool in_room = ctx.room_id != 0;
+        if (!in_room || ctx.self_endpoint_published) {
+            ctx.self_endpoint_missing_since_ms = 0;
+        } else if (ctx.self_endpoint_missing_since_ms == 0) {
+            ctx.self_endpoint_missing_since_ms = now_ms;
+        }
+        missing_ms = ctx.self_endpoint_missing_since_ms;
+        joins_in_window = ctx.room_joins_in_window;
+        const auto advice = P2PHandshakePolicy::AdviseSelfEndpoint(
+            in_room, ctx.self_endpoint_published, ctx.self_endpoint_missing_since_ms, now_ms,
+            ctx.self_endpoint_report_ms);
+        report_endpoint = advice.report;
+        if (report_endpoint) {
+            ctx.self_endpoint_report_ms = now_ms;
+        }
+        if (P2PHandshakePolicy::ShouldReportRoomJoinLoop(ctx.room_joins_in_window, now_ms,
+                                                         ctx.room_join_loop_report_ms)) {
+            report_loop = true;
+            ctx.room_join_loop_report_ms = now_ms;
+        }
+    }
+    if (report_endpoint) {
+        LOG_WARNING(Lib_NpMatching2,
+                    "Matching2 signaling: the matching server has no UDP endpoint for this "
+                    "client after {} s in a room, so other players cannot reach it. Allow UDP "
+                    "3658 (and the P2P port) through the firewall and router, then rejoin.",
+                    static_cast<long long>(missing_ms > 0 ? (now_ms - missing_ms) / 1000 : 0));
+        ImGui::ShadNetNotify::Push(
+            ImGui::ShadNetNotify::Kind::Info,
+            "Peers cannot reach this machine: your UDP port looks blocked. Allow UDP 3658 in the "
+            "firewall/router, then rejoin the room.");
+    }
+    if (report_loop) {
+        LOG_WARNING(Lib_NpMatching2,
+                    "Matching2 signaling: this client left and rejoined a room {} times in the "
+                    "last two minutes; a pair is not completing its handshake. Not repeating "
+                    "this report for two minutes.",
+                    joins_in_window);
+        ImGui::ShadNetNotify::Push(ImGui::ShadNetNotify::Kind::Info,
+                                   "Rejoining the room repeatedly: another player could not be "
+                                   "reached. If it persists, one player's UDP port is blocked.");
+    }
+}
+
 void Matching2HandshakeThreadMain() {
     auto last_stun_ping = std::chrono::steady_clock::time_point{};
     auto last_relay_pass = std::chrono::steady_clock::time_point{};
     while (!g_matching2_stop.load(std::memory_order_acquire)) {
-        // Run queued 0x1107 restarts here, not on the ShadNet notification thread; each may
-        // block on RequestSignalingInfos for up to 5 s.
-        for (const auto& [ctx_id, room_id, member_id] : TakePendingRestarts()) {
+        // Run queued restarts here, not on the ShadNet notification thread; each may block on
+        // RequestSignalingInfos for its whole budget. This is the only place a handshake is
+        // started: the room-entry and member-join callbacks queue instead (K17).
+        for (const auto& restart : TakePendingRestarts()) {
             // Stop may be set while the batch runs (Stop clears the queue, but a producer can
             // re-add before the join); do not start a resolve after the request to stop.
             if (g_matching2_stop.load(std::memory_order_acquire)) {
                 break;
             }
             ContextObject* restart_ctx = ContextManager::Instance().Get(
-                static_cast<OrbisNpMatching2ContextId>(ctx_id));
+                static_cast<OrbisNpMatching2ContextId>(restart.ctx_id));
             if (restart_ctx) {
-                StartMatching2PeerHandshake(*restart_ctx, room_id, member_id);
+                StartMatching2PeerHandshake(*restart_ctx, restart.room_id, restart.member_id);
             }
         }
         // The same channel carries fixed-size handshake packets, link reports and relay
@@ -1046,10 +1128,31 @@ void Matching2HandshakeThreadMain() {
             DispatchMatching2ControlDatagram(from_addr, from_port, datagram,
                                              static_cast<size_t>(rc));
         }
+        // Log-only desync check: the same worker drains its own bounded queue (member-gated and
+        // rate-capped on the network thread) and compares on this side.
+        Net::P2PDrainStateHash();
 
         const auto now = std::chrono::steady_clock::now();
-        const bool should_stun_ping = last_stun_ping.time_since_epoch().count() == 0 ||
-                                      now - last_stun_ping >= kMatching2StunPingInterval;
+        const std::int64_t now_ms = NowMs();
+        // A client whose own UDP binding the server has not learned cannot be dialled by any
+        // peer, so it must not wait a full idle interval between registration attempts: one lost
+        // ping would cost most of the 10 s pair budget.
+        bool endpoint_unregistered = false;
+        for (u32 id = 1; id <= ContextManager::kMaxContexts && !endpoint_unregistered; ++id) {
+            ContextObject* probe =
+                ContextManager::Instance().Get(static_cast<OrbisNpMatching2ContextId>(id));
+            if (!probe) {
+                continue;
+            }
+            std::lock_guard<std::recursive_mutex> lock(probe->mutex);
+            endpoint_unregistered = probe->room_id != 0 && !probe->self_endpoint_published;
+        }
+        const auto ping_interval =
+            endpoint_unregistered
+                ? std::chrono::milliseconds(P2PHandshakePolicy::kSelfEndpointRetryPingMs)
+                : std::chrono::duration_cast<std::chrono::milliseconds>(kMatching2StunPingInterval);
+        const bool should_stun_ping =
+            last_stun_ping.time_since_epoch().count() == 0 || now - last_stun_ping >= ping_interval;
         const bool should_relay_pass = last_relay_pass.time_since_epoch().count() == 0 ||
                                        now - last_relay_pass >= std::chrono::seconds(1);
         for (u32 id = 1; id <= ContextManager::kMaxContexts; ++id) {
@@ -1061,8 +1164,11 @@ void Matching2HandshakeThreadMain() {
             if (should_stun_ping) {
                 SendMatching2StunPing(*ctx);
             }
+            // Player-facing health: "my endpoint is not registered" and room re-join churn, both
+            // once per window (they used to fail silently for 36 minutes).
+            ReportHandshakeHealth(*ctx, now_ms);
             if (should_relay_pass) {
-                Matching2RelayPass(*ctx, NowMs());
+                Matching2RelayPass(*ctx, now_ms);
             }
             /* Copy the due peers under the context lock; replies, member events and leave/teardown
              * mutate the same map on other threads. Sends and events run after it is dropped.
@@ -1281,17 +1387,7 @@ void ConfirmMatching2EndpointTraffic(u32 src_addr_nbo, u16 src_port_nbo) {
 
 void QueueMatching2PeerHandshakeRestart(u32 ctx_id, OrbisNpMatching2RoomId room_id,
                                         OrbisNpMatching2RoomMemberId member_id) {
-    std::lock_guard lock(g_restart_mutex);
-    const auto entry = std::make_tuple(ctx_id, static_cast<u64>(room_id),
-                                       static_cast<u16>(member_id));
-    const auto it = std::find(g_pending_restarts.begin(), g_pending_restarts.end(), entry);
-    if (it != g_pending_restarts.end()) {
-        g_pending_restarts.erase(it);
-    }
-    g_pending_restarts.push_back(entry);
-    while (g_pending_restarts.size() > kMaxPendingRestarts) {
-        g_pending_restarts.pop_front();
-    }
+    g_pending_restarts.Push(ctx_id, static_cast<u64>(room_id), static_cast<u16>(member_id));
 }
 
 // Shared by the real handshake start and by the periodic endpoint refresh: `restart_handshake`
@@ -1425,6 +1521,9 @@ void RefreshMatching2MemberEndpoint(ContextObject& ctx, OrbisNpMatching2RoomId r
     StartMatching2PeerHandshakeImpl(ctx, room_id, member_id, /*restart_handshake=*/false);
 }
 
+// Called from the room-entry request completion, i.e. on the ShadNet reader thread. It must only
+// enqueue: starting a handshake here re-enters RequestSignalingInfos, whose reply this same thread
+// is the only one able to read, so it would wait the whole 1 s budget on every join (K17).
 void StartMatching2SignalingForRoomPeers(ContextObject& ctx, OrbisNpMatching2RoomId room_id) {
     std::vector<OrbisNpMatching2RoomMemberId> members;
     {
@@ -1439,7 +1538,7 @@ void StartMatching2SignalingForRoomPeers(ContextObject& ctx, OrbisNpMatching2Roo
         }
     }
     for (const auto member_id : members) {
-        StartMatching2PeerHandshake(ctx, room_id, member_id);
+        QueueMatching2PeerHandshakeRestart(ctx.ctx_id, room_id, member_id);
     }
 }
 
@@ -1507,10 +1606,7 @@ void StartMatching2HandshakeThread() {
 void StopMatching2HandshakeThread() {
     std::lock_guard lock(g_matching2_thread_mutex);
     g_matching2_stop.store(true, std::memory_order_release);
-    {
-        std::lock_guard restart_lock(g_restart_mutex);
-        g_pending_restarts.clear();
-    }
+    g_pending_restarts.Clear();
     if (!g_matching2_thread.joinable())
         return;
     if (g_matching2_thread.get_id() == std::this_thread::get_id()) {
@@ -1524,12 +1620,9 @@ void StopMatching2HandshakeThread() {
     // The worker never takes g_matching2_thread_mutex, so holding it across join serializes
     // Start against the complete Stop transition (no "joinable but stopped" gap).
     g_matching2_thread.join();
-    {
-        // A producer can re-add between the pre-join clear and the worker's stop check; drop
-        // anything left so it cannot run in the next session.
-        std::lock_guard restart_lock(g_restart_mutex);
-        g_pending_restarts.clear();
-    }
+    // A producer can re-add between the pre-join clear and the worker's stop check; drop anything
+    // left so it cannot run in the next session.
+    g_pending_restarts.Clear();
 }
 
 u32 GetRoomPingUs(const ContextObject& ctx, OrbisNpMatching2RoomId roomId) {

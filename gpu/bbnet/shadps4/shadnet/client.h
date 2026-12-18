@@ -318,8 +318,13 @@ public:
     ShadNetClient(const ShadNetClient&) = delete;
     ShadNetClient& operator=(const ShadNetClient&) = delete;
 
+    // `resume_token` is the *previous* session's UDP binding token, kept in memory by the caller
+    // across a reconnect. It is sent in the login request and is what lets the server move a room
+    // seat from the earlier connection to this one: only the process that held that session has
+    // it, so a relaunched game (which starts with nothing) cannot claim somebody's seat.
     void Start(const std::string& host, u16 port, const std::string& npid,
-               const std::string& password, const std::string& token = {});
+               const std::string& password, const std::string& token = {},
+               u64 resume_token = 0);
     /// Cancel without joining: sets the stop flag, wakes both ordered waits and shuts the
     /// socket down so a blocked connect/recv returns. Safe from a disconnect/shutdown thread;
     /// the owning ConnectUser/Stop caller still performs the joins.
@@ -448,6 +453,8 @@ private:
     std::string m_npid;
     std::string m_password;
     std::string m_token;
+    // Previous session's UDP token, reused as the "same process resuming" proof (0 = none).
+    u64 m_resume_token = 0;
     bool m_appear_offline = false; // user's Appear-Offline preference (sent at login)
 
     std::atomic<bool> m_terminate{false};

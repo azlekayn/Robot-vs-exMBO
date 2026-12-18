@@ -30,10 +30,15 @@ bool SendMatching2StunPing(const ContextObject& ctx);
 // source can be verified without a server round trip on the receive thread.
 bool LookupKnownPeerAddr(std::string_view online_id, u32* out_addr);
 
+// Safe from any thread: enqueues a handshake start for the worker, which runs the blocking
+// endpoint resolve. Callbacks on the ShadNet reader thread must use this, never the start below.
 void QueueMatching2PeerHandshakeRestart(u32 ctx_id, OrbisNpMatching2RoomId room_id,
                                         OrbisNpMatching2RoomMemberId member_id);
+// Blocking (up to the signaling budget). Handshake worker only: called from the queue drain.
 void StartMatching2PeerHandshake(ContextObject& ctx, OrbisNpMatching2RoomId room_id,
                                  OrbisNpMatching2RoomMemberId member_id);
+// Enqueues one restart per member of the room. Non-blocking, so the room-entry reply path (reader
+// thread) can call it; see K17 in np_matching2_mm.cpp.
 void StartMatching2SignalingForRoomPeers(ContextObject& ctx, OrbisNpMatching2RoomId room_id);
 void QueueMatching2DeadForRoomPeers(ContextObject& ctx, OrbisNpMatching2RoomId room_id,
                                     s32 error_code);

@@ -169,7 +169,7 @@ fn real_dump_link_modules_matches_python_and_the_golden() {
     let (python, rust) = assert_equivalent(&case);
     assert_eq!(
         file_hash(&python, 0).as_deref(),
-        Some("1f3caf589fbdc3681f8f426d5cefcf010523ed604439f94fcc11aa61ba19d9e4")
+        Some("b1aa77094b572004ef2b7e9ac285fa5debe4964dcd032852cf99370dd686c426")
     );
     #[cfg(not(windows))]
     assert_eq!(
@@ -358,5 +358,52 @@ fn absolute_relocation_is_not_biased_by_the_module_base() {
     assert_eq!(
         u64::from_le_bytes(image[0x10000..0x10008].try_into().unwrap()),
         0x1234
+    );
+}
+
+/// The last PS4 page: a module whose memory size ends 32 bytes into its final 16 KiB page still
+/// gets that page (the guest writes in the padding), so the linker rounds the segment row and
+/// pads the image to the same page. Python and Rust must write the same bytes: run both real
+/// implementations on the same synthetic inputs and also check the shape they agree on.
+#[test]
+fn page_rounding_matches_python_on_a_partial_final_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let game = dir.path().join("game");
+    fs::create_dir_all(game.join("sce_module")).unwrap();
+    fs::write(game.join("eboot.bin"), module_fixture(true)).unwrap();
+    let mut module = module_fixture(false);
+    // The fixture's one load segment, but its memory size ends 32 bytes into the next page.
+    program_header(&mut module, 0, 1, 5, 0x1000, 0, 16, 0x4020, 0x1000);
+    fs::write(game.join("sce_module/libc.prx"), module).unwrap();
+    let template = dir.path().join("template");
+    fs::create_dir_all(&template).unwrap();
+    fs::write(template.join("boot.bin"), boot_fixture()).unwrap();
+    let out = dir.path().join("out");
+    let args = [
+        s(&game),
+        "--out".into(),
+        s(&out),
+        "--modules".into(),
+        "libc.prx".into(),
+    ];
+    let mut case = Case::new("link_modules/page-rounding", repo())
+        .root(out.join("boot-linked.bin"))
+        .root(out.join("link.json"))
+        .root(&out)
+        .restore(&out, &template);
+    case.python = python_script("link_modules.py", &args);
+    case.rust = port("link-modules", &args);
+    assert_equivalent(&case);
+
+    let binary = fs::read(out.join("boot-linked.bin")).unwrap();
+    let linked = port_core::boot_linked::read(&binary, "boot-linked.bin").unwrap();
+    assert_eq!(
+        linked.segments,
+        vec![[0, 0x10000, 5], [0x10000, 0x8000, 5]],
+        "each row covers whole 16 KiB pages (0xf000 -> 0x10000, 0x4020 -> 0x8000)"
+    );
+    assert_eq!(
+        linked.layout.size, 0x18000,
+        "the image carries the module row's final page (0x14020 -> 0x18000)"
     );
 }

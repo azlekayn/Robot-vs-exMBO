@@ -177,10 +177,28 @@ void BuildCreateJoinRoomPayloadCommon(ContextObject& ctx,
         ctx.room_id = room.roomId;
         ctx.my_member_id = static_cast<OrbisNpMatching2RoomMemberId>(resp.me_member_id());
         ctx.is_room_owner = rc.owner;
+        // A create/join reply that keeps arriving is the game's response to a pair that cannot
+        // connect: count them so the worker can report the loop once instead of silently
+        // rejoining for half an hour with a new member id each time.
+        {
+            const std::int64_t join_now_ms = Matching2NowMs();
+            const int joins = P2PHandshakePolicy::AddRoomJoin(
+                ctx.room_joins_in_window, ctx.room_join_window_start_ms, join_now_ms);
+            if (joins == 1) {
+                ctx.room_join_window_start_ms = join_now_ms;
+            }
+            ctx.room_joins_in_window = joins;
+        }
         for (const auto& g : p.room_groups) {
             rc.groups[g.id] = g;
         }
         const int member_count = resp.members_size();
+        // The server's member order as listed in this reply (diagnostics only: the battle-start
+        // row compares the local pad index with it; nothing here keys on the position).
+        ctx.room_seat_order.clear();
+        for (int i = 0; i < member_count && ctx.room_seat_order.size() < 8; ++i) {
+            ctx.room_seat_order.push_back(static_cast<u16>(resp.members(i).member_id()));
+        }
         for (int i = 0; i < member_count; ++i) {
             const auto& m = resp.members(i);
             MemberCache& mc = rc.members[static_cast<OrbisNpMatching2RoomMemberId>(m.member_id())];
@@ -227,6 +245,10 @@ void BuildCreateJoinRoomPayloadCommon(ContextObject& ctx,
                 SetNpOnlineId(peer.online_id, m.npid());
             }
         }
+        // The server answers a join with the endpoint it has a fresh binding for. A zero means
+        // peers get port 0 and cannot dial us until our next STUN ping registers: the handshake
+        // worker watches this flag, pings faster and reports it once.
+        ctx.self_endpoint_published = have_self && self_addr != 0 && self_port != 0;
     }
 
     if (!same_room) {
@@ -237,6 +259,7 @@ void BuildCreateJoinRoomPayloadCommon(ContextObject& ctx,
     }
     for (const auto& [addr, port] : known_endpoints) {
         Libraries::Net::P2PAddKnownPeerEndpoint(addr, port);
+        Libraries::Net::P2PAddProbeMember(addr, port);
     }
 }
 

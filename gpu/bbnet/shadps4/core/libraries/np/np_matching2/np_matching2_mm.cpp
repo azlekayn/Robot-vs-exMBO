@@ -20,7 +20,9 @@
 #include "core/libraries/np/np_error.h"
 #include "core/libraries/np/np_matching2/np_matching2_internal.h"
 #include "core/libraries/np/np_matching2/np_matching2_mm.h"
+#include "core/libraries/np/np_retry_policy.h"
 #include "core/libraries/np/np_matching2/np_matching2_pending.h"
+#include "compat_gate.h"
 #include "core/libraries/np/np_matching2/np_matching2_signaling.h"
 #include "core/libraries/np/np_signaling/np_signaling_stubs.h"
 #include "shadnet.pb.h"
@@ -171,7 +173,46 @@ void DispatchRequestComplete(const PendingRequest& pr, ShadNet::ErrorType error,
         return;
     }
 
-    const s32 error_code = (error == ShadNet::ErrorType::NoError) ? 0 : static_cast<s32>(error);
+    s32 error_code = (error == ShadNet::ErrorType::NoError) ? 0 : static_cast<s32>(error);
+
+    // Mixed-version refusal at join (compat_gate.h). The reply that carries the room also carries
+    // every member's advertised game-plane capabilities; if any of them lacks the ordered input
+    // plane (0 bits = an older build that sends nothing), the room cannot start: an rc12 peer's
+    // datagrams have no ordinal and an rc13 receiver would append them at the wrong seat. Fail
+    // the request here, before any room state is built, with a message the player can act on.
+    if (error == ShadNet::ErrorType::NoError &&
+        (pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_CREATE_JOIN_ROOM ||
+         pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_CREATE_JOIN_ROOM_A ||
+         pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_JOIN_ROOM ||
+         pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_JOIN_ROOM_A)) {
+        shadnet::JoinRoomReply join;
+        if (join.ParseFromString(ExtractProtoBytes(body)) && join.has_details()) {
+            ShadNetCompat::Room room;
+            room.min_compat = join.details().min_compat();
+            // A server that predates the field publishes no minimum (0) and no member bits: it
+            // cannot vouch for the room, so only a server that declares the requirement is
+            // enforced here. An rc13 server always sets it.
+            if (room.min_compat != 0) {
+                for (const auto& m : join.details().members()) {
+                    room.members.push_back(m.compat_bits());
+                }
+            }
+            const ShadNetCompat::Verdict verdict =
+                ShadNetCompat::Check(ShadNetCompat::kAll, ShadNetCompat::kServerMinimum, room);
+            if (!ShadNetCompat::Allowed(verdict)) {
+                LOG_ERROR(Lib_NpMatching2, "Room refused: {}", ShadNetCompat::Message(verdict));
+                std::printf("Online: %s\n", ShadNetCompat::Message(verdict));
+                std::fflush(stdout);
+                if (sanctuary_net_diag_enabled()) {
+                    sanctuary_net_diag_event("matching", "compat_refused",
+                                             (std::string("\"reason\":\"") +
+                                              ShadNetCompat::Message(verdict) + "\"")
+                                                 .c_str());
+                }
+                error_code = static_cast<s32>(ShadNet::ErrorType::InvalidInput);
+            }
+        }
+    }
 
     // The matching server answers Unauthorized (23) for a request that arrives on a connection
     // which is not signed in. The usual cause is the same player name/ID signing in again: the
@@ -343,6 +384,10 @@ void DispatchRequestComplete(const PendingRequest& pr, ShadNet::ErrorType error,
             std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
             room_id = ctx->room_id;
         }
+        // Enqueues one restart per member; it must not start a handshake here. This runs on the
+        // ShadNet reader thread, and a start resolves the endpoint with RequestSignalingInfos,
+        // whose reply only that same thread can read: inline it always timed out and cost every
+        // join exactly +1.0 s (K17).
         StartMatching2SignalingForRoomPeers(*ctx, room_id);
     }
 }
@@ -475,6 +520,9 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
                 is_self = mc.addr != 0 && mc.port != 0;
                 self_addr = mc.addr;
                 self_port = mc.port;
+                // Feeds the worker's "our UDP endpoint is not registered" report (issue: a
+                // member published with port 0 is undiallable and used to fail silently).
+                ctx->self_endpoint_published = is_self;
             }
             for (const auto& a : n.member_bin_attrs) {
                 MemberBinCache& b = mc.bins[a.attr_id];
@@ -514,6 +562,7 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
         }
         if (add_known) {
             Libraries::Net::P2PAddKnownPeerEndpoint(known_addr, known_port);
+            Libraries::Net::P2PAddProbeMember(known_addr, known_port);
         }
 
         if (sanctuary_net_diag_enabled()) {
@@ -717,6 +766,9 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
                                           new_port);
             }
             Net::P2PAddKnownPeerEndpoint(new_addr, new_port);
+            // The probe keeps one identity per member: adding the redirected endpoint retires
+            // the old one, so a later leave (which names the new endpoint) removes it.
+            Net::P2PAddProbeMember(new_addr, new_port);
             if (restart_handshake) {
                 // Never block the ShadNet notification thread on RequestSignalingInfos: the
                 // handshake worker drains this queue and may take up to the 5 s server timeout.
@@ -881,7 +933,10 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
     ScheduleEvent(std::move(ev));
 
     if (event == ORBIS_NP_MATCHING2_ROOM_EVENT_MEMBER_JOINED) {
-        StartMatching2PeerHandshake(*ctx, room_id, member_id);
+        // Queue for the handshake worker: this callback runs on the ShadNet reader thread, so a
+        // blocking endpoint resolve here could never receive its own reply (K17, same as the
+        // room-entry queue above).
+        QueueMatching2PeerHandshakeRestart(ctx->ctx_id, room_id, member_id);
     }
 }
 
@@ -1129,7 +1184,22 @@ s32 MmSubmitRequest(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2RequestId 
         client = g_mm.client;
     }
     if (!client || !client->IsAuthenticated()) {
-        LOG_ERROR(Lib_NpMatching2, "MmSubmitRequest({}): not connected", static_cast<u16>(cmd));
+        // Normal during a reconnect: the title keeps submitting while the session is being
+        // replaced. One line per second (not one per request; 2026-12-09 logged 83/s during a
+        // single reconnect).
+        static std::mutex not_connected_mutex;
+        static Libraries::Np::RetryPolicy::ReportWindow window;
+        Libraries::Np::RetryPolicy::ReportDecision decision;
+        {
+            std::lock_guard lock(not_connected_mutex);
+            decision = Libraries::Np::RetryPolicy::Note(window, Matching2NowMs());
+        }
+        if (decision.report) {
+            LOG_INFO(Lib_NpMatching2,
+                     "MmSubmitRequest({}): no shadNet session (reconnecting?); {} request(s) "
+                     "refused",
+                     static_cast<u16>(cmd), decision.count);
+        }
         return ORBIS_NP_MATCHING2_ERROR_INVALID_CONTEXT_ID;
     }
 
@@ -1594,22 +1664,61 @@ SignalingInfoStatus RequestSignalingInfosDetailed(std::string_view target_online
 
     std::pair<ShadNet::ErrorType, std::vector<u8>> reply;
     {
-        std::unique_lock lock(g_mm.sig_mutex);
         // The handshake worker also dispatches control datagrams and scans peers, so it must not
         // sit on a 5 s request; callers that can afford it keep the default (review v4-4).
-        if (!g_mm.sig_cv.wait_for(lock,
-                                  std::chrono::milliseconds(timeout_ms == 0 ? 1 : timeout_ms),
-                                  [&] { return g_mm.sig_replies.count(pkt_id) > 0; })) {
+        //
+        // The reply travels on the authenticated TCP link, so a timeout is nearly always the
+        // reader thread being busy rather than a lost packet ("benign race" on every join in the
+        // 2026-12-09 session, 49 times on one client). Wait half the caller's budget, ask again
+        // with the same id, then use the rest: the worst case is unchanged and a request that
+        // raced a stalled reader still gets its answer. A reply for an id whose waiter is gone is
+        // dropped by OnMatchingReply (review n5-1).
+        const auto budget = std::chrono::milliseconds(timeout_ms == 0 ? 1 : timeout_ms);
+        const auto half = budget / 2;
+        bool answered = false;
+        int attempts = 1;
+        {
+            std::unique_lock lock(g_mm.sig_mutex);
+            answered =
+                g_mm.sig_cv.wait_for(lock, half, [&] { return g_mm.sig_replies.count(pkt_id) > 0; });
+        }
+        if (!answered && client->SubmitRequestWithId(ShadNet::CommandType::RequestSignalingInfos,
+                                                     pkt_id, MakeProtoPayload(req))) {
+            ++attempts;
+            std::unique_lock lock(g_mm.sig_mutex);
+            answered =
+                g_mm.sig_cv.wait_for(lock, budget - half,
+                                     [&] { return g_mm.sig_replies.count(pkt_id) > 0; });
+        }
+        if (!answered) {
             // Abandon the id: drop a reply that already arrived, and make OnMatchingReply drop
             // any later one (review n5-1).
-            g_mm.sig_waiters.erase(pkt_id);
-            g_mm.sig_replies.erase(pkt_id);
-            LOG_WARNING(Lib_NpMatching2, "timed out for '{}'", target_online_id);
+            static std::mutex timeout_log_mutex;
+            static Libraries::Np::RetryPolicy::ReportWindow timeout_window;
+            Libraries::Np::RetryPolicy::ReportDecision report;
+            {
+                std::lock_guard lock(g_mm.sig_mutex);
+                g_mm.sig_waiters.erase(pkt_id);
+                g_mm.sig_replies.erase(pkt_id);
+                std::lock_guard log_lock(timeout_log_mutex);
+                report = Libraries::Np::RetryPolicy::Note(timeout_window, Matching2NowMs(), 30'000);
+            }
+            LOG_DEBUG(Lib_NpMatching2, "no reply for '{}' within {} ms ({} attempt(s))",
+                      target_online_id, budget.count(), attempts);
+            if (report.report) {
+                LOG_WARNING(Lib_NpMatching2,
+                            "signaling info for '{}' timed out {} time(s) in the last 30 s; the "
+                            "member stays unresolved and is retried",
+                            target_online_id, report.count);
+            }
             return SignalingInfoStatus::kFailed;
         }
-        g_mm.sig_waiters.erase(pkt_id);
-        reply = std::move(g_mm.sig_replies[pkt_id]);
-        g_mm.sig_replies.erase(pkt_id);
+        {
+            std::lock_guard lock(g_mm.sig_mutex);
+            g_mm.sig_waiters.erase(pkt_id);
+            reply = std::move(g_mm.sig_replies[pkt_id]);
+            g_mm.sig_replies.erase(pkt_id);
+        }
     }
     if (reply.first != ShadNet::ErrorType::NoError) {
         // The server deliberately answers NotFound when the member's live binding is absent or

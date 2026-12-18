@@ -50,8 +50,12 @@ TITLE_ID_RE = re.compile(r'^[A-Z]{4}[0-9]{5}$')
 NTSTATUS_NAMES = {
     # The port's own runtime exit codes (src/probe.c, vk_device_lost.cpp), which are ordinary
     # process statuses rather than NTSTATUS values but are just as opaque in a tester's log.
+    20: 'game initialization stopped',
+    21: 'runtime import/TLS error',
+    22: 'guest memory setup failed',
     23: 'GPU library assertion',
     24: 'GPU device lost',
+    124: 'watchdog timeout',
     0x80000003: 'breakpoint',
     0xC0000005: 'access violation',
     0xC0000006: 'in-page error',
@@ -235,7 +239,8 @@ def graphics_ini(env):
 
 # Glyph files the port draws itself (tools/brand/make_mbon_glyphs.py), by title id: MBON's button
 # font atlas, laid over the game's PlayStation icons.
-GLYPH_FILES = {'CUSA18683': ['mbon_xbox.spg'], 'CUSA18758': ['mbon_xbox.spg']}
+GLYPH_FILES = {'CUSA18683': ['mbon_xbox.spg'], 'CUSA18758': ['mbon_xbox.spg'],
+               'CUSA15006': ['mbon_xbox.spg']}
 
 
 def glyph_atlas(env, probe, title=None):
@@ -374,6 +379,16 @@ def patch_key(game, names, patch_xml, mod_patch_files, patches_dir, patches_conf
 def progress_step(step, steps, name, pct):
     print(json.dumps({'type': 'progress', 'step': step, 'steps': steps, 'name': name,
                       'pct': max(0, min(100, int(pct)))}, separators=(',', ':')), flush=True)
+
+
+def dump_without_toolkit(profile):
+    """True when the dump is a game this port knows but does not ship the PSN toolkit module.
+
+    The profile lists only the modules the dump actually ships. Without the toolkit the port runs
+    until the first toolkit call (the DLC entitlement query at the end of the opening) and stops
+    with "unsupported PS4 import ... libSceNpToolkit2" (GitHub #4), so refuse before launching.
+    """
+    return bool(profile.get('name')) and 'libSceNpToolkit2.prx' not in profile.get('modules', ())
 
 
 def main():
@@ -518,10 +533,7 @@ def main():
     profile = port_api.game_profile(game)
     if profile['name']:
         print(f'Game profile: {profile["name"]} ({", ".join(profile["modules"])})', flush=True)
-        # The profile links only the modules the dump ships. Without the game's PSN toolkit the
-        # port runs until the first toolkit call (the DLC entitlement query at the end of the
-        # opening) and stops there with "unsupported PS4 import ... libSceNpToolkit2" (GitHub #4).
-        if 'libSceNpToolkit2.prx' not in profile['modules']:
+        if dump_without_toolkit(profile):
             fail('The game dump is incomplete: sce_module/libSceNpToolkit2.prx is missing from the '
                  'game and update folders. Dump the game again, or copy this file from a complete '
                  'dump of the same game.')

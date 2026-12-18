@@ -26,7 +26,26 @@ for run in one two; do
     j=$(find "$work/$run/net-diag" -name '*.jsonl' -print -quit)
     test -n "$j"
     cp "$j" "$work/$run.jsonl"
+    # The session header names how the file is protected. POSIX verifies 0600/0700, so the
+    # marker is "owner"; the reduced "volume" marker is the Windows no-ACL-volume case.
+    head -1 "$work/$run.jsonl" | grep -q '"acl":"owner"'
 done
+
+# A net-diag leaf that is a symlink is refused by name, and nothing is written through it
+# (the reduced mode is only for a no-ACL volume, never for a link). Its own names: the rollback
+# checks below reuse `$work/refuse`.
+mkdir -p "$work/refused-leaf" "$work/refused-target"
+ln -s "$work/refused-target" "$work/refused-leaf/net-diag"
+EXMBO_NET_DIAGNOSTICS=1 EXMBO_USER_DIR="$work/refused-leaf" TMPDIR="$tmp_root" \
+    "$bin" --refused-dir > "$work/refused-leaf.out" 2>&1
+grep -q '^refused-dir-ok$' "$work/refused-leaf.out"
+grep -q 'session directory refused (symlink)' "$work/refused-leaf.out"
+test -z "$(find "$work/refused-target" -name '*.jsonl' -print -quit)"
+
+# A refusal line must never print a success token (R3/R2 Med): an unset/"ok"/"owner"/"volume"
+# reason maps to a refusal token; real refusal tokens pass through unchanged.
+"$bin" --refusal-token > "$work/refusal-token.out" 2>&1
+grep -q '^refusal-token-ok$' "$work/refusal-token.out"
 
 # Off path: calling every API must do no alias/format/queue/write work.
 mkdir -p "$work/off"
@@ -99,13 +118,29 @@ done
 # last established-peer teardown flushes immediately, and the D baseline/recv-gap/serial
 # triggers fire once per real incident while constant D=4 stays calm. A 4P interleaved gap
 # must stay armed only for the player that is actually in the gap.
-for mode in hook-execute-update hook-serial-stall hook-dedup-tick hook-menu-gate hook-single-local battle-peer-rate battle-established-peer battle-observed-endpoint battle-teardown-end battle-teardown-delayed-writer input-two-battles input-trigger-calibration input-recv-gap-4p; do
+for mode in hook-execute-update hook-unknown-recv hook-recv-site hook-recv-site-fail hook-serial-stall hook-dedup-tick hook-menu-gate hook-single-local battle-peer-rate battle-established-peer battle-observed-endpoint battle-teardown-end battle-teardown-delayed-writer input-two-battles input-trigger-calibration input-recv-gap-4p; do
     mkdir -p "$work/$mode"
     chmod 0755 "$work/$mode"
     EXMBO_NET_DIAGNOSTICS=1 EXMBO_USER_DIR="$work/$mode" TMPDIR="$tmp_root" \
         "$bin" "--$mode" > "$work/$mode.out" 2>&1
     grep -q "^$mode-ok" "$work/$mode.out"
 done
+
+# R3 N1: the recorded real online call pattern (Execute and both slot hooks fire, Update never
+# does) must still sample the desync check at its cadence.
+mkdir -p "$work/desync-hooks"
+chmod 0755 "$work/desync-hooks"
+EXMBO_NET_DIAGNOSTICS=1 EXMBO_DESYNC_CHECK=1 EXMBO_USER_DIR="$work/desync-hooks" \
+    TMPDIR="$tmp_root" "$bin" --desync-hooks > "$work/desync-hooks.out" 2>&1
+grep -q "^desync-hooks-ok" "$work/desync-hooks.out"
+
+# Split/route rows through the real writer: the transport's field builder and peer_event must
+# write readable rows carrying the battle frame and salted aliases only, never the endpoint.
+mkdir -p "$work/split-rows"
+chmod 0755 "$work/split-rows"
+EXMBO_NET_DIAGNOSTICS=1 EXMBO_USER_DIR="$work/split-rows" TMPDIR="$tmp_root" \
+    "$bin" --split-rows > "$work/split-rows.out" 2>&1
+grep -q "^split-rows-ok" "$work/split-rows.out"
 
 # The lock-free input ring under an 8-thread burst: bounded, exact drop accounting, no
 # malformed lines, and input counters in session_end.

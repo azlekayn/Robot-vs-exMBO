@@ -493,6 +493,24 @@ struct ContextObject {
 
     std::map<OrbisNpMatching2RoomId, RoomCache> room_cache;
 
+    /* The matching server's view of our own UDP endpoint. A member it publishes with port 0
+     * cannot be dialled by any peer, and until now nothing on this side noticed: the worker now
+     * keeps pinging on the retry cadence and reports once that UDP looks blocked (see
+     * P2PHandshakePolicy::AdviseSelfEndpoint). Written under `mutex`: the join reply and the
+     * room-member event set it, the handshake worker reads and ages it. */
+    bool self_endpoint_published = false;
+    std::int64_t self_endpoint_missing_since_ms = 0; // 0 = in a room with a published endpoint
+    std::int64_t self_endpoint_report_ms = 0;        // last player notice (rate limit)
+    /* Room create/join replies inside kRoomJoinLoopWindowMs: the game re-joins when a pair cannot
+     * connect, so a burst of joins is the visible half of an unreachable member. */
+    int room_joins_in_window = 0;
+    std::int64_t room_join_window_start_ms = 0;
+    /* The room member ids in the order the matching server listed them in the last create/join
+     * reply. Diagnostics only: the transport logs it once at battle start next to the local pad
+     * index. Nothing keys on the position (self is matched by member id everywhere). */
+    std::vector<u16> room_seat_order;
+    std::int64_t room_join_loop_report_ms = 0; // last loop notice (rate limit)
+
     CallbackPayload request_payload;
     CallbackPayload* request_payload_override = nullptr;
     CallbackPayload room_event_payload;
@@ -535,6 +553,13 @@ struct ContextObject {
         flag_attr = 0;
         peers.clear();
         room_cache.clear();
+        self_endpoint_published = false;
+        self_endpoint_missing_since_ms = 0;
+        self_endpoint_report_ms = 0;
+        room_joins_in_window = 0;
+        room_join_window_start_ms = 0;
+        room_join_loop_report_ms = 0;
+        room_seat_order.clear();
         // A destroyed session must authorise nothing: drop all relay state and advance the
         // generation so a snapshot built before the teardown cannot be installed afterwards.
         link_reports.clear();
@@ -738,6 +763,15 @@ struct RelaySnapshot {
     std::vector<RelayPassSelected> selected;
     std::vector<RelaySkip> skips;
     std::vector<std::pair<u64, u16>> released;
+    // Outbound rules and inbound grants that were dropped because their TTL ran out. Emitted as
+    // `signaling/relay_expired` so a route change caused by an expiring grant can be told from a
+    // session error in a tester's log. Members only (aliased by the writer).
+    std::vector<P2PRelayPolicy::RuleEntry> expired_rules;
+    std::vector<P2PRelayPolicy::GrantEntry> expired_grants;
+    // The room member ids in the order the matching server listed them at the last create/join
+    // reply. The transport logs it once at battle start next to the local pad index, so a reader
+    // can see whether "entry 0 is me" would be true (it is not assumed anywhere).
+    std::vector<u16> seat_order;
     bool configure = false;
     bool clear_transport = false;
     bool bump_epoch = false;
@@ -792,10 +826,22 @@ inline RelaySnapshot BuildRelaySnapshot(ContextObject& ctx, std::int64_t now_ms,
 
     const bool can_relay = ctx.my_member_id != 0;
     for (auto it = ctx.relay_rules.begin(); it != ctx.relay_rules.end();) {
-        it = it->second.expires_ms <= now_ms ? ctx.relay_rules.erase(it) : std::next(it);
+        if (it->second.expires_ms <= now_ms) {
+            snap.expired_rules.push_back(
+                P2PRelayPolicy::RuleEntry{it->second.dst_member, it->second.relay_member});
+            it = ctx.relay_rules.erase(it);
+        } else {
+            ++it;
+        }
     }
     for (auto it = ctx.relay_grants.begin(); it != ctx.relay_grants.end();) {
-        it = it->second.expires_ms <= now_ms ? ctx.relay_grants.erase(it) : std::next(it);
+        if (it->second.expires_ms <= now_ms) {
+            snap.expired_grants.push_back(P2PRelayPolicy::GrantEntry{
+                it->second.src_member, it->second.dst_member, it->second.relay_member});
+            it = ctx.relay_grants.erase(it);
+        } else {
+            ++it;
+        }
     }
     for (auto it = ctx.link_reports.begin(); it != ctx.link_reports.end();) {
         it = (it->second.room_id != ctx.room_id || now_ms - it->second.received_ms > 10'000)
@@ -1090,6 +1136,12 @@ inline RelaySnapshot BuildRelaySnapshot(ContextObject& ctx, std::int64_t now_ms,
     }
     snap.self_member = static_cast<u16>(ctx.my_member_id);
     snap.room_id = ctx.room_id;
+    for (const u16 id : ctx.room_seat_order) {
+        if (snap.seat_order.size() >= 8) {
+            break;
+        }
+        snap.seat_order.push_back(id);
+    }
     snap.configure = true;
     return snap;
 }

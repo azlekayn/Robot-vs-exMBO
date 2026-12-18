@@ -101,9 +101,10 @@ The portable layer is verified on Linux:
   bounds, its
   replacement path, open-target fail-closed behavior with the old body intact,
   temp cleanup, the stop flag and checked handler install/uninstall).
-- `gvnet-server-predicate-test` passes (security/lobby/regional GameKey rules,
-  including duplicate sign-in across EU/US/JP SKUs, room cleanup once, raw-title
-  spoof rejection, code/title isolation and the STUN binding-move predicates).
+- `gvnet-server-predicate-test` passes (security/one-room-list/regional GameKey rules,
+  including a room created under one code being listed, joined and signalled to other codes and to
+  no code at all, duplicate sign-in across EU/US/JP SKUs, room cleanup once, raw-title spoof
+  rejection, title isolation and the STUN binding-move predicates).
   The native Windows `build.sh` now builds this target too, so the Windows-only
   high-bit HTTP queue test compiles and can be run on Windows; it is not copied
   into the release ZIP.
@@ -152,7 +153,9 @@ remains the reproducible alternative.
 ## Acceptance test (Windows host + Linux clients)
 
 1. Build and start the Windows server on the Windows box.
-2. From Linux, run `tools/shadnet-ping` against `<WINDOWS-IP>:31333`:
+2. From Linux, build `tools/shadnet-ping.c` (`cc -O2 -o /tmp/shadnet-ping
+   tools/shadnet-ping.c`, or the `shadnet-ping` CMake target in
+   `tools/gvnet-server/CMakeLists.txt`) and run it against `<WINDOWS-IP>:31333`:
    login, context, create, search, join.
 3. Use Linux desktop/Deck game clients in Join mode:
    sign-in, room search/create/join/leave, room data, user info, signalling,
@@ -171,8 +174,9 @@ real LAN broadcast, firewall prompts, SmartScreen, UI, or performance.
 - `address already in use`: another process owns 31333/31334/31336/31337.
 - `access denied`: firewall/security software or an address the account cannot
   bind.
-- Clients connect but cannot see rooms: all clients must use the same room code
-  lobby and the same game title group (CUSA15000/CUSA18683/CUSA18758).
+- Clients connect but cannot see rooms: check that they report the same game title group
+  (CUSA15000/CUSA18683/CUSA18758/CUSA15006). The room code does not matter — one server has one room list
+  (rc13+) — so different codes, or a LAN client with none, still see the same rooms.
 - No LAN discovery: use the LAN script, keep the network profile Private, and
   allow UDP 31337 on the LAN only.
 - Players behind one public NAT share a public source IP. UDP/STUN binding

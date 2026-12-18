@@ -26,6 +26,15 @@ message LoginRequest {
     // binding token to every STUN ping. Older clients leave it false and keep the legacy
     // binding rules; a same-NAT attacker cannot set it without a signed-in session.
     bool udp_token_capable = 7;
+    // bbport: the previous session's UDP binding token (8 bytes, little-endian), sent only when
+    // this process is resuming a session it already had (a reconnect, not a fresh start). The
+    // server keeps a room seat only for the process that can present it; an older client and a
+    // relaunched game both leave it empty, which keeps the old leave-and-clean behaviour.
+    bytes resume_token = 8;
+    // bbport: this build's game-plane capabilities (COMPAT_BITS_* in compat_gate.h). An rc13
+    // build sets the input-ordinal bit; an older build sends nothing (0), which is exactly how
+    // the server and the other players recognise it. Ratings are never derived from this.
+    uint32 compat_bits = 9;
 }
 
 // Mid-session Appear-Offline toggle.
@@ -61,6 +70,10 @@ message FriendEntry {
 
 message LoginReply {
     string               avatar_url               = 1;
+    // The minimum capability mask this server requires of a client. A client that does not
+    // carry every bit must refuse online play with a readable "update to rc13" message rather
+    // than join a room whose game plane it cannot parse.
+    uint32               min_compat               = 8;
     uint64               user_id                  = 2;
     repeated FriendEntry friends                  = 3;
     repeated string      friend_requests_sent     = 4;
@@ -282,6 +295,9 @@ message MatchingRoomMemberData {
     uint32                   group_id           = 12;
     uint64                   account_id         = 13;
     uint32                   platform           = 14;
+    // The member's advertised game-plane capabilities (COMPAT_BITS_* in compat_gate.h). 0 means
+    // an older build: its game plane cannot carry the input ordinal, so a room must refuse it.
+    uint32                   compat_bits        = 15;
 }
 
 message MatchingRoomMemberDataExternal {
@@ -321,6 +337,9 @@ message CreateJoinRoomResponse {
     repeated MatchingRoomMemberData members         = 2;
     uint32                          me_member_id    = 3;
     uint32                          owner_member_id = 4;
+    // The capability mask this room requires of every member (the server minimum joined with the
+    // creator's advertised bits). A joiner that lacks a bit is refused before it joins.
+    uint32                          min_compat      = 5;
 }
 
 // Command requests

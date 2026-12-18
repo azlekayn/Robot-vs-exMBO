@@ -7,10 +7,13 @@
 
 mod common;
 
+use std::io;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::natural_size;
+use exmbo_launcher::core::build_info::{from_sources, BuildInfo};
 use exmbo_launcher::core::i18n::tr;
 use exmbo_launcher::core::paths::Paths;
 use exmbo_launcher::core::release::{Channel, Release, ReleaseId};
@@ -18,6 +21,7 @@ use exmbo_launcher::ui::app::{
     self, home_interactive_enabled, home_interactive_opacity, key_message, Message, State,
 };
 use exmbo_launcher::ui::drawer::{self, drawer_width, DrawerState};
+use exmbo_launcher::ui::nav;
 use exmbo_launcher::ui::pages::Page;
 use exmbo_launcher::ui::theme::{self, palette, HEADING_SMALL};
 use exmbo_launcher::ui::update::UpdateMessage;
@@ -28,6 +32,7 @@ use iced::keyboard::{Key, Location, Modifiers};
 use iced::time::Instant;
 use iced::{Background, Point, Rectangle, Size};
 use iced_test::core::Settings;
+use iced_test::selector;
 use iced_test::simulator::{self, simulator, Simulator};
 
 /// The page order of the Global Constraints (SanctuaryPort: the log has no tab).
@@ -319,7 +324,7 @@ fn rtl_puts_the_drawer_on_the_right() {
     assert!(panel.x >= 640.0, "drawer at x = {}", panel.x);
     assert!((panel.x + panel.width - 1280.0).abs() < 1.0, "{panel:?}");
     // The bar is mirrored too: the version sits at the left, the tabs at the right.
-    let label = app::version_label(&ReleaseId::this(), cfg!(windows));
+    let label = app::version_label(&state.build_release, cfg!(windows));
     let version = ui.find(label.as_str()).unwrap().bounds();
     assert!(version.x < 640.0, "version at x = {}", version.x);
     // Arabic needs advanced shaping: iced's default (`Auto`) gives it to every non-ASCII text.
@@ -331,29 +336,139 @@ fn rtl_puts_the_drawer_on_the_right() {
 
 #[test]
 fn the_bar_names_the_version_and_the_system() {
-    // Ruling R82; there is no Steam Deck detection to tell SteamOS apart.
-    let stable = ReleaseId {
-        channel: Channel::Release,
-        version: "2.8.0".into(),
-        build: None,
-    };
-    let beta = ReleaseId {
-        channel: Channel::PreRelease,
-        version: "2.8.0".into(),
-        build: Some("beta2".into()),
-    };
-    assert_eq!(app::version_label(&stable, true), "v2.8.0 · Windows");
-    assert_eq!(app::version_label(&stable, false), "v2.8.0 · Linux");
-    assert_eq!(app::version_label(&beta, false), "v2.8.0 · beta2 · Linux");
+    // Ruling R82; there is no Steam Deck detection to tell SteamOS apart. The release string is
+    // the packaged version.txt/tag (`BuildInfo`), not the lagging crate version.
+    assert_eq!(app::version_label("2.8.0", true), "v2.8.0 · Windows");
+    assert_eq!(app::version_label("2.8.0", false), "v2.8.0 · Linux");
+    assert_eq!(
+        app::version_label("2.8.0-beta2", false),
+        "v2.8.0-beta2 · Linux"
+    );
     let dir = tempfile::tempdir().unwrap();
     let state = state_in(dir.path());
     let mut ui = simulator(app::view(&state));
-    let system = if cfg!(windows) { "Windows" } else { "Linux" };
-    let shown = format!("v{} · {system}", ReleaseId::this().short());
+    let shown = app::version_label(&state.build_release, cfg!(windows));
     assert!(
         ui.find(shown.as_str()).is_ok(),
         "{shown} missing from the bar"
     );
+}
+
+/// The shared gate's cargo stage must catch a stale release: the repository `version.txt` is what
+/// the bar reads (`BuildInfo::current`) and what a release build tags for `--version`. A `-dev`
+/// marker or a disagreeing `EXMBO_RELEASE_TAG` fails here instead of shipping.
+#[test]
+fn the_repository_version_txt_is_a_release_the_bar_can_show() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the repository root");
+    let text =
+        std::fs::read_to_string(root.join("version.txt")).expect("the repository version.txt");
+    let expected = from_sources(None, None, Some(&text), None).release;
+    assert!(
+        !expected.ends_with("-dev"),
+        "version.txt still says {expected}: a public package must not ship -dev"
+    );
+    // The bar reads BuildInfo::current(port_dir); a compiled tag must name the same release.
+    let current = BuildInfo::current(Some(root));
+    assert_eq!(
+        current.release, expected,
+        "the bar release (BuildInfo) and version.txt disagree"
+    );
+    // `--version` prints ReleaseId::plain() for the tag a release build compiles in.
+    let tag = format!("v{expected}");
+    assert_eq!(
+        ReleaseId::from_tag(Some(&tag)).plain(),
+        expected,
+        "the release tag {tag} and version.txt disagree"
+    );
+    assert_eq!(
+        app::version_label(&current.release, false),
+        format!("v{expected} · Linux")
+    );
+}
+
+#[test]
+fn the_bar_community_links_open_only_the_fixed_urls() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_in(dir.path());
+    state.lang = "en".into();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    state.link_opener = Arc::new(move |url| {
+        sink.lock().unwrap().push(url.to_string());
+        Ok(())
+    });
+    let mut ui = simulator(app::view(&state));
+    assert!(ui.find("Discord").is_ok(), "the Discord label");
+    assert!(ui.find("GitHub").is_ok(), "the GitHub label");
+    // The focus ring can reach both (they are tagged in the bar).
+    for id in ["discord", "releases"] {
+        let target = nav::widget_id(&nav::action_id(id));
+        assert!(
+            ui.find(selector::id(target)).is_ok(),
+            "the focus target {id:?} is not drawn"
+        );
+    }
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "opening the launcher must not open a browser"
+    );
+    ui.click("Discord").unwrap();
+    for message in ui.into_messages() {
+        let _ = app::update(&mut state, message);
+    }
+    assert_eq!(app::DISCORD_URL, "https://discord.gg/49DBMreHjp");
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        &[app::DISCORD_URL.to_string()][..]
+    );
+
+    let mut ui = simulator(app::view(&state));
+    ui.click("GitHub").unwrap();
+    for message in ui.into_messages() {
+        let _ = app::update(&mut state, message);
+    }
+    assert_eq!(
+        app::RELEASES_URL,
+        "https://github.com/azlekayn/Robot-vs-exMBO/releases/"
+    );
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        &[
+            app::DISCORD_URL.to_string(),
+            app::RELEASES_URL.to_string()
+        ][..]
+    );
+    // No URL is composed from settings, a user name or a query: only the two literals above.
+    for url in seen.lock().unwrap().iter() {
+        assert!(
+            url.as_str() == app::DISCORD_URL || url.as_str() == app::RELEASES_URL,
+            "{url}"
+        );
+        assert!(!url.contains('?'), "{url}");
+    }
+}
+
+#[test]
+fn a_failed_community_link_says_so_and_keeps_the_launcher_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_in(dir.path());
+    state.lang = "en".into();
+    state.link_opener = Arc::new(|_| Err(io::Error::new(io::ErrorKind::NotFound, "no browser")));
+    let mut ui = simulator(app::view(&state));
+    ui.click("Discord").unwrap();
+    for message in ui.into_messages() {
+        let _ = app::update(&mut state, message);
+    }
+    let modal = state.modal.as_ref().expect("the friendly error");
+    assert!(matches!(&modal.kind, ModalKind::Error), "{:?}", modal.kind);
+    assert!(
+        modal.text.contains("Could not open the browser:"),
+        "{}",
+        modal.text
+    );
+    assert_eq!(state.page, Page::Home, "the launcher stays open");
 }
 
 #[test]

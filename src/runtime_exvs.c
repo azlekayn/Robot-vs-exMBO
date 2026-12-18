@@ -1,4 +1,4 @@
-/* Mobile Suit Gundam Extreme VS. Maxi Boost ON (CUSA18683, CUSA18758): what its Bandai Namco VDK::FWK engine
+/* Mobile Suit Gundam Extreme VS. Maxi Boost ON (CUSA18683, CUSA18758, CUSA15006): what its Bandai Namco VDK::FWK engine
  * asks of the system beyond the shared runtime.
  *
  *   - libSceFiber is real (ucontext): the engine starts jobs on fibers, so they must switch.

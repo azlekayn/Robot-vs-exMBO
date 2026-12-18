@@ -8,7 +8,8 @@ from pathlib import Path
 
 import game_files
 
-# Mobile Suit Gundam Extreme VS. Maxi Boost ON (CUSA18683 EU, CUSA18758 US; 1.00 + update 1.15).
+# Mobile Suit Gundam Extreme VS. Maxi Boost ON (CUSA18683 EU, CUSA18758 US, CUSA15006 Asia;
+# 1.00 + update 1.15).
 # Bandai Namco's own VDK::FWK engine, native C++ (no scripting VM). It ships its PSN toolkit
 # (libSceNpToolkit2.prx), and the SUITE/NP init runs early, so the module is linked. Audio is Ajm
 # batch decode (AT9/MP3) plus nus3 banks; the intro movie is AvPlayer. Development target is the
@@ -25,10 +26,12 @@ MBON = {
             'EXMBO_ALLOWED_RESOLUTIONS': 'native;720p;900p;1440p;1800p'},
 }
 
-# MBON: EU CUSA18683 and US CUSA18758 share the 1.15 executable's code at every patched site.
+# MBON: EU CUSA18683, US CUSA18758 and Asia CUSA15006 share the 1.15 executable's code at
+# every patched site.
 PROFILES = {
     'CUSA18683': MBON,
     'CUSA18758': MBON,
+    'CUSA15006': MBON,
 }
 DEFAULT = {'name': None, 'modules': ('libc.prx', 'libSceFios2.prx')}
 

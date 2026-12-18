@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use super::game::{
-    file_state, missing_game_files, same_folder, FileState, GameFolder, GameInfo, GameProfile,
-    REQUIRED_GAME_FILES, REQUIRED_UPDATE_FILES, TOOLKIT_PRX,
+    file_state, missing_game_files, required_state, same_folder, FileState, GameFolder, GameInfo,
+    GameProfile, REQUIRED_GAME_FILES, REQUIRED_UPDATE_FILES, TOOLKIT_PRX,
 };
 use super::store::Store;
 
@@ -70,7 +70,7 @@ impl Installation {
         let mut game_missing = missing_game_files(game_path, REQUIRED_GAME_FILES);
         // The port reads the update over the game, so the update's toolkit module counts too.
         if !update_dir.is_empty()
-            && file_state(&Path::new(update_dir).join(TOOLKIT_PRX)) == FileState::Ok
+            && required_state(Path::new(update_dir), TOOLKIT_PRX, file_state) == FileState::Ok
         {
             game_missing.retain(|(name, _)| name != TOOLKIT_PRX);
         }
@@ -350,6 +350,10 @@ mod tests {
             vec![(TOOLKIT_PRX.to_string(), FileState::Missing)]
         );
         assert!(!Installation::read(s(game.path()), s(update.path())).verdict().passes());
+        // Either location: the update's root (`/app0/libSceNpToolkit2.prx`) or its sce_module/.
+        put(update.path(), "libSceNpToolkit2.prx", b"prx");
+        assert!(Installation::read(s(game.path()), s(update.path())).verdict().passes());
+        fs::remove_file(update.path().join("libSceNpToolkit2.prx")).unwrap();
         put(update.path(), TOOLKIT_PRX, b"prx");
         assert!(Installation::read(s(game.path()), s(update.path())).verdict().passes());
     }

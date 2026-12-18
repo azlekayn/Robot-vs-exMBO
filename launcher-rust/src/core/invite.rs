@@ -404,6 +404,9 @@ pub fn discovered_invite(server: &str, code: Option<&str>) -> Invite {
 
 /// The display label. It is not part of the code and input accepts it optionally.
 pub const INVITE_LABEL: &str = "RVX";
+/// The masked placeholder shared by the room-code pop-up and the Home invite field. One constant
+/// keeps the two boxes showing the same 5 x 4 group shape.
+pub const INVITE_PLACEHOLDER: &str = "____-____-____-____-____";
 /// The default server port; the 20-character invite never carries a port.
 pub const INVITE_DEFAULT_PORT: u16 = 31333;
 /// Characters in every compact invite: 5 groups of 4.

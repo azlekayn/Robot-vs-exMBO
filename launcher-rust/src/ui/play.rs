@@ -800,6 +800,7 @@ pub fn drain_events(state: &State) -> Vec<GameMessage> {
                     code: -1,
                     hint: None,
                     status: None,
+                    shutdown_complete: false,
                 });
             }
         }
@@ -914,7 +915,7 @@ fn output(state: &mut State, lines: Vec<String>) -> Task<Message> {
 /// The game ended: the exit line and its advice, PLAY back, and the views of the saves folder read
 /// again (the Home facts, the backups, the trophies); a launcher hidden for the game closes
 /// instead.
-fn exited(state: &mut State, Exit { code, hint, status }: Exit) -> Task<Message> {
+fn exited(state: &mut State, Exit { code, hint, status, shutdown_complete }: Exit) -> Task<Message> {
     state.preparing = None;
     let exit = exit_after_game(state);
     let mut handle = match std::mem::take(&mut state.game) {
@@ -924,11 +925,15 @@ fn exited(state: &mut State, Exit { code, hint, status }: Exit) -> Task<Message>
             return Task::none();
         }
     };
-    // An exit with advice (a restart for new settings, a missing file...) is explained, not a
-    // crash — but it is still a failed start, so its log is kept like a crash's (a device lost is
-    // reported with an advice and exit code 24, see vk_device_lost.cpp, and must still be bundled).
-    let failed = code != 0 && !handle.stop_requested;
-    let crashed = failed && hint.is_none();
+    // A non-zero status is only a crash before the runtime's complete shutdown summary. A lost
+    // device is named even when its report line was cut, and STOP is never a crash.
+    let kind = crate::core::log::classify_exit(code, hint, shutdown_complete, handle.stop_requested);
+    let crashed = kind == crate::core::log::ExitKind::Crashed;
+    // The log is kept for the two failures worth a report; a clean-shutdown status is not one.
+    let keep_log = matches!(
+        kind,
+        crate::core::log::ExitKind::Crashed | crate::core::log::ExitKind::GpuDeviceLost
+    );
     handle.close();
     if state.server.process.started_by_us
         && state.store.flag("server_stop_on_exit")
@@ -942,25 +947,51 @@ fn exited(state: &mut State, Exit { code, hint, status }: Exit) -> Task<Message>
     let code_label = status
         .as_ref()
         .map(|status| status.label())
-        .unwrap_or_else(|| code.to_string());
-    state.log.push_text(&tr_fmt(
-        &lang,
-        "\nThe game exited (code {}).\n",
-        &[&code_label],
-    ));
+        .unwrap_or_else(|| crate::core::log::runtime_exit_label(code));
+    if matches!(
+        kind,
+        crate::core::log::ExitKind::Exited | crate::core::log::ExitKind::GpuDeviceLost
+    ) {
+        state.log.push_text(&tr_fmt(
+            &lang,
+            "\nThe game exited with code {}.\n",
+            &[&code_label],
+        ));
+    } else {
+        state.log.push_text(&tr_fmt(
+            &lang,
+            "\nThe game exited (code {}).\n",
+            &[&code_label],
+        ));
+    }
     if let Some(hint) = hint {
         state.log.push_text(&(tr(&lang, hint.text_en()) + "\n"));
     }
     state.status.clear();
-    // SanctuaryPort: a start that ended in an error keeps its log (the next start overwrites
-    // last_run.log) and offers a pre-filled bug report.
-    if failed {
+    // SanctuaryPort: a start that ended in a real error keeps its log (the next start overwrites
+    // last_run.log) and offers a pre-filled bug report. An explained failure — its advice names
+    // the cause (page file, /dev/shm, an incomplete dump) — is not asked about: the advice is the
+    // answer, as it was before 76d4db2. A device loss is explained the same way. Both keep their
+    // log for a report the player chooses to open. Only that advised class gets the old rule back:
+    // 76d4db2's Exited (non-zero after the shutdown summary) and GpuDeviceLost (code 24 with the
+    // report line cut) asked before it and still do not, on purpose.
+    if keep_log {
         let run_log = state.paths.run_log_path(&state.store.text("user_dir"));
         let home = std::env::var("HOME")
             .or_else(|_| std::env::var("USERPROFILE"))
             .ok();
-        let kept = crate::core::crash_report::keep_crash_log(&run_log, home.as_deref()).is_ok();
-        if kept && crashed {
+        // The same runtime values the ZIP bundle uses (player name/NPID/host/install paths), so a
+        // bare identity in a crash line is removed from the directly attachable copy too.
+        let user = state.paths.user_dir(&state.store.text("user_dir"));
+        let known =
+            crate::core::log_bundle::KnownValues::from_runtime(&state.paths, &state.store, &user);
+        let kept =
+            crate::core::crash_report::keep_crash_log_with(&run_log, &known, home.as_deref()).is_ok();
+        // The question is for an unexplained crash: `classify_exit` also calls a hinted failure
+        // Crashed (it is not a clean teardown), but that one has its advice in the log. That is
+        // the old rule for this class only; `Exited` and code 24 without a hint keep 76d4db2's
+        // no-question rule.
+        if kept && crashed && hint.is_none() {
             state.crash_code = Some(code);
             state.crash_status = status.clone();
             if state.modal.is_none() {

@@ -3,7 +3,7 @@
 [English](README.md) · Português (Brasil)
 
 Port nativo para Linux da versão de PS4 de **MOBILE SUIT GUNDAM EXTREME VS. MAXIBOOST ON**
-(MBON): as versões europeia (**CUSA18683**) e americana (**CUSA18758**), jogo base **1.00** com a
+(MBON): as versões europeia (**CUSA18683**), americana (**CUSA18758**) e asiática (**CUSA15006**), jogo base **1.00** com a
 atualização **1.15**. O código x86-64 original do jogo roda direto no seu processador, um runtime
 substitui as bibliotecas do sistema do PS4 e os comandos de GPU são traduzidos para Vulkan. Não há
 emulação de CPU.
@@ -170,4 +170,4 @@ Cross, o botão direito volta e a roda move sliders.
 
 Abra uma issue com o modelo de bug e anexe `user/last_run.log` (o launcher abre em **Avançado →
 Solução de problemas**). Depois de um travamento, anexe também `user/last_crash.log`. Diga a
-versão do jogo (CUSA18683 ou CUSA18758 + 1.15), o sistema e a GPU.
+versão do jogo (CUSA18683, CUSA18758 ou CUSA15006 + 1.15), o sistema e a GPU.

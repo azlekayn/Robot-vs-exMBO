@@ -1637,6 +1637,18 @@ static UI_EXTRA: &[(&str, &[(&str, &str)])] = &[
         &[("ar", "أدخل رمز الدعوة"), ("pt", "Introduzir código de convite"), ("zh", "输入邀请码")],
     ),
     (
+        "Use code",
+        &[("ar", "استخدم الرمز"), ("pt", "Usar código"), ("zh", "使用代码")],
+    ),
+    (
+        "Enter an invite code first.",
+        &[("ar", "أدخل رمز دعوة أولاً."), ("pt", "Introduza primeiro um código de convite."), ("zh", "请先输入邀请码。")],
+    ),
+    (
+        "Could not open the browser: {}",
+        &[("ar", "تعذّر فتح المتصفح: {}"), ("pt", "Não foi possível abrir o navegador: {}"), ("zh", "无法打开浏览器：{}")],
+    ),
+    (
         "Change invite code",
         &[("ar", "تغيير رمز الدعوة"), ("pt", "Alterar código de convite"), ("zh", "更改邀请码")],
     ),
@@ -1849,6 +1861,10 @@ static UI_EXTRA: &[(&str, &[(&str, &str)])] = &[
     (
         "Invite code (20 characters)",
         &[("ar", "رمز الدعوة (20 حرفًا)"), ("pt", "Código de convite (20 caracteres)"), ("zh", "邀请码（20 个字符）")],
+    ),
+    (
+        "or an A- address code",
+        &[("ar", "أو رمز عنوان A-"), ("pt", "ou um código de endereço A-"), ("zh", "或 A- 地址码")],
     ),
     (
         "Ask the host for the port",

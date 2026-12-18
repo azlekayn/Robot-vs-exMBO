@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Entry point of Robot-vs-exMBO (AppImage and tarball). Runs the port on the game dump that sits
-# next to this file (CUSA18683 or CUSA18758, with its -UPDATE folder), or wherever
+# next to this file (CUSA18683, CUSA18758 or CUSA15006, with its -UPDATE folder), or wherever
 # EXMBO_GAME_DIR points.
 set -euo pipefail
 here=$(dirname -- "$(readlink -f -- "$0")")
@@ -16,13 +16,13 @@ export EXMBO_PREBUILT=1
 root=$here
 [[ -n ${APPIMAGE:-} ]] && root=$(dirname -- "$APPIMAGE")
 game=${EXMBO_GAME_DIR:-}
-for id in CUSA18683 CUSA18758; do
+for id in CUSA18683 CUSA18758 CUSA15006; do
     for candidate in "$root/$id" "$root/extracted/$id" "$root/game/$id" "$HOME/Games/$id" "$HOME/Games/PS4/$id"; do
         if [[ -z $game && -f $candidate/eboot.bin ]]; then game=$candidate; fi
     done
 done
 if [[ -z $game ]]; then
-    echo "No game dump found. Put CUSA18683/ or CUSA18758/ (and its -UPDATE/ folder)" >&2
+    echo "No game dump found. Put CUSA18683/, CUSA18758/ or CUSA15006/ (and its -UPDATE/ folder)" >&2
     echo "next to this file or in extracted/, or set EXMBO_GAME_DIR to your dump." >&2
     exit 1
 fi
@@ -56,7 +56,7 @@ else
     export EXMBO_NP=${EXMBO_NP:-lan}
     export EXMBO_HTTP=${EXMBO_HTTP:-local}
     export EXMBO_HTTP_ENV=${EXMBO_HTTP_ENV:-file}
-    export EXMBO_PLAYER_NAME=${EXMBO_PLAYER_NAME:-$(cat /etc/hostname 2>/dev/null || echo Player)}
+    export EXMBO_PLAYER_NAME=${EXMBO_PLAYER_NAME:-Player}
 fi
 if [[ ${EXMBO_LAN:-1} != 0 || ${EXMBO_ONLINE:-0} == 1 ]]; then
     if [[ -z ${EXMBO_GAME_ENV:-} && -f $share/data/maxiboost_env.json ]]; then

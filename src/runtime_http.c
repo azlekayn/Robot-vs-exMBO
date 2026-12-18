@@ -419,15 +419,20 @@ static ABI int32_t http_send(int32_t id, const void *data, uint64_t size) {
     }
     if (data && size) {
         size_t shown = size < 300 ? (size_t)size : 300;
-        printf("HTTP: request body: ");
+        char preview[320];
+        char hex[1024];
+        size_t hex_at = 0;
         for (size_t i = 0; i < shown; ++i) {
             unsigned char c = ((const unsigned char *)data)[i];
-            putchar(c >= 0x20 && c < 0x7f ? c : '.');
+            preview[i] = (char)(c >= 0x20 && c < 0x7f ? c : '.');
+            int n = snprintf(hex + hex_at, sizeof(hex) - hex_at, " %02x", c);
+            if (n > 0) hex_at += (size_t)n;
         }
-        printf("%s\n", size > shown ? "..." : "");
-        printf("HTTP: body hex:");
-        for (size_t i = 0; i < shown; ++i) printf(" %02x", ((const unsigned char *)data)[i]);
-        printf("\n");
+        preview[shown] = '\0';
+        /* One printf for both lines: another thread's line cannot land in the middle of a
+         * request body (issue #8). */
+        printf("HTTP: request body: %s%s\nHTTP: body hex:%s\n", preview,
+               size > shown ? "..." : "", hex);
     }
     fflush(NULL);
     return 0;

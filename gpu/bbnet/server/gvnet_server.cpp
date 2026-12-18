@@ -18,9 +18,10 @@
 //     and an atomically replaced JSON status file (--status-file) for the launcher;
 //   * LAN discovery (--announce): a "GVNET1 {...}" UDP broadcast every two seconds plus answers to
 //     a unicast "GVNET1 ?" query (--discovery-port, no player names or addresses in it);
-//   * room-code lobbies: the sign-in token is a lobby code, and rooms are only listed/joined by
-//     clients with the same code (case-insensitive, dashes and spaces ignored); empty = public
-//     for LOCAL peers. INTERNET peers need a strong code registered by a LOCAL sign-in;
+//   * one room list per server: the sign-in token is a room code that admits an INTERNET client and
+//     nothing else (case-insensitive, dashes and spaces ignored; empty = no code, LOCAL peers).
+//     INTERNET peers need a strong code registered by a LOCAL sign-in. Every signed-in client sees
+//     the same rooms, names and endpoints; groups that must not meet use separate servers;
 //   * an optional server password (--password) that the game's sign-in password must match.
 //
 // It also answers the invite page (GET /join/<CODE>) that turns a code into an exmbo:// deep link.
@@ -60,12 +61,20 @@
 #include "sha256.h"
 #include "upnp_map.h"
 #include "shadnet.pb.h"
+#include "shadnet/compat_gate.h"
 
 namespace platform = gvnet::platform;
 
 namespace {
 
 constexpr uint32_t kProtocolVersion = 1;
+// One room list per server (USER-DECISIONS 2026-12-04; OI-11 section 4, option A): the room code
+// admits an *internet* client at sign-in (CmdLogin) and nothing else. Lobby privacy is the game's
+// own room passwords. Every server-wide table (rooms, names, attributes, UDP bindings) keys its
+// scope with this one constant, so two clients with different codes (and one with none) see the
+// same rooms. Client::lobby / Room::lobby survive only as operator status ("signed in with a
+// code").
+const std::string kServerScope;
 constexpr size_t kHeaderSize = 15;
 // The game's matching messages are small; a 256 KiB packet is already generous. Room chat and
 // attribute payloads have their own, smaller limits below.
@@ -74,11 +83,9 @@ constexpr size_t kMaxRoomMessage = 16 * 1024;
 constexpr size_t kMaxAttrData = 64 * 1024;
 constexpr size_t kMaxBinAttrs = 32;
 // Aggregate storage budgets. A single client can otherwise publish 32 x 64 KiB per name and
-// cycling names/lobbies can retain gigabytes. These bounds are independent of the wire format:
-// legitimate attributes are kept, and eviction still follows the per-lobby/global fairness
-// rules below.
+// cycling names can retain gigabytes. These bounds are independent of the wire format:
+// legitimate attributes are kept, and eviction is oldest-first over the one server namespace.
 constexpr size_t kMaxUserInfoEntryBytes = 256 * 1024;
-constexpr size_t kMaxUserInfoBytesPerLobby = 8 * 1024 * 1024;
 constexpr size_t kMaxUserInfoBytesGlobal = 32 * 1024 * 1024;
 // All binary attributes attached to one room (member, internal, external and search) share this
 // budget. 128 KiB is far more than the matching messages use and keeps a full room reply well
@@ -131,6 +138,11 @@ constexpr size_t kMaxRouteCache = 4096;
 constexpr uint64_t kCodeBackoffCapUsec = 300'000'000;
 constexpr uint64_t kUnauthenticatedTimeoutUsec = 10'000'000;
 constexpr uint32_t kIdleTimeoutDefaultSec = 1800; // authenticated clients; see docs
+// How long a kept room seat waits for the client to prove it is using it. A resumed client is in
+// its room already and issues room-scoped commands (a signaling resolve alone comes within a
+// second), but an idle client waiting alone in a room may send none for a while, so the grace is
+// twice the 30 s relay grant. The seat is still released (and the peers told) afterwards.
+constexpr uint64_t kSeatResumeUsec = 60'000'000;
 constexpr uint64_t kUdpTtlUsec = 120'000'000;
 // A join uses the client's live UDP binding only when it was confirmed by a signed-in STUN ping
 // recently (the game pings every 5 s). An older entry may belong to a previous room/session or
@@ -154,10 +166,10 @@ constexpr uint64_t kInvalidPingSourceTtlUsec = 60'000'000;
 constexpr double kInvalidPingPerSecond = 20.0;
 constexpr double kInvalidPingBurst = 40.0;
 constexpr size_t kMaxUdpEntries = 1024;
+// One namespace per server means one bucket for these tables; the global caps below are the only
+// bound (per-source fairness stays where it always was: accept buckets, cmd/STUN rate limiter).
 constexpr size_t kMaxUserInfoEntries = 1024;
-constexpr size_t kMaxUserInfoPerLobby = 256;
 constexpr size_t kMaxUserIdsGlobal = 4096;
-constexpr size_t kMaxUserIdsPerLobby = 512;
 constexpr size_t kMaxStatusDetailItems = 200;
 constexpr size_t kMaxDiscoveryRepliesPerSecond = 10;
 constexpr uint64_t kDiscoveryPerSourceUsec = 2'000'000;
@@ -182,6 +194,9 @@ enum Notify : uint16_t {
     // 8 raw bytes: the per-session STUN token (little-endian u64), sent once after a successful
     // login reply. An older client ignores an unknown notification type.
     StunToken = 12,
+    // Notification 19: sign this client out and say why. reason 1 = client version, 2 = the
+    // client's game plane (compat bits) is not this server's; message is for the player.
+    ClientRejected = 19,
 };
 enum Error : uint8_t {
     NoError = 0, Malformed = 1, Invalid = 2, InvalidInput = 3, LoginInvalidPassword = 8,
@@ -334,10 +349,11 @@ std::optional<std::string> NormalizeCode(const std::string& in) {
 }
 
 // MBON ships per-region SKUs that are the same game to players and speak the same matching
-// protocol: JP CUSA15000, EU CUSA18683, US CUSA18758. Room ids, names, lobbies, friend lists and
-// signalling are scoped by this canonical key so those SKUs find each other. Every other title
-// keeps its own key, so unrelated games stay isolated exactly as before. CUSA15001 (premium JP)
-// is deliberately not listed until its networking/version is verified to match.
+// protocol: JP CUSA15000, EU CUSA18683, US CUSA18758, Asia CUSA15006. Room ids, names, friend
+// lists and signalling are scoped by this canonical key (the only scope there is; the room code
+// is not one) so those SKUs find each other. Every other title keeps its own key, so unrelated
+// games stay isolated exactly as before. CUSA15001 (premium JP) is deliberately not listed until
+// its networking/version is verified to match.
 //
 // The two namespaces are disjoint and the fallback is injective: a recognized title is
 // "group:mbon", every other raw title is "title:" + title. A client that reports the raw title
@@ -345,7 +361,9 @@ std::optional<std::string> NormalizeCode(const std::string& in) {
 // "title:group:mbon" or "title:title:CUSA18758" and can never collide with the real group or
 // with another title.
 std::string GameKey(const std::string& title) {
-    if (title == "CUSA15000" || title == "CUSA18683" || title == "CUSA18758") return "group:mbon";
+    if (title == "CUSA15000" || title == "CUSA18683" || title == "CUSA18758" ||
+        title == "CUSA15006")
+        return "group:mbon";
     return "title:" + title;
 }
 
@@ -647,10 +665,11 @@ SourceNet MakeSourceNet(const char* ip, unsigned prefix, bool trusted = false) {
 
 // ---- room-code registry (internet entry) -----------------------------------------------------
 //
-// Local/LAN clients keep the legacy behaviour: no token = public lobby, a short token = that
-// lobby. A LOCAL client that signs in with a strong code registers that lobby; internet clients
-// must present the same code, so a public or LAN-only lobby is never reachable from outside. Only
-// a keyed HMAC-SHA-256 of the normalised code is kept, and the code is never logged.
+// The code is a sign-in credential and nothing else (one room list per server): a LOCAL client
+// that signs in with a strong code registers that code for internet entry; an internet client
+// must present a registered code, so an internet client can never enter without one. What the
+// code does NOT do is partition the room list, names, attributes or UDP bindings; see
+// kServerScope. Only a keyed HMAC-SHA-256 of the normalised code is kept, never the code.
 
 std::array<uint8_t, 32> g_code_key{};
 bool g_code_key_ready = false;
@@ -865,10 +884,15 @@ struct Group {
 
 struct Room {
     uint64_t room_id = 0;
+    // The capability mask every joiner must carry (compat_gate.h RoomMask). Published in every
+    // create/join reply so a client can check the room before it starts.
+    uint32_t min_compat = 0;
     uint16_t max_slot = 1;
     uint32_t server_id = 1, world_id = 1, lobby_id = 0, flags = 0;
     std::string title;  // title id of the creator (scopes client lookups)
-    std::string lobby; // room-code lobby of the creator; "" = public (never sent to clients)
+    // The creator's sign-in code class ("" = no strong code). Operator status only: rooms are
+    // server-wide and this value never scopes a lookup (see kServerScope).
+    std::string lobby;
     uint64_t passwd_mask = 0;
     uint32_t public_slots = 0, private_slots = 0, open_public = 0, open_private = 0;
     uint16_t owner = 0, counter = 0;
@@ -924,12 +948,17 @@ struct Room {
 
 struct Client {
     platform::Socket fd = platform::kInvalidSocket;
+    // Game-plane capabilities this client advertised at sign-in (compat_gate.h); 0 = a build
+    // that predates the field, i.e. one whose game datagrams carry no input ordinal.
+    uint32_t compat_bits = 0;
     std::string in;
     std::string out;   // bounded output queue, drained on POLLOUT
     bool authed = false;
     bool dead = false;
     std::string npid, title;
-    std::string lobby; // lobby key from the sign-in token; "" = public (strong codes are keyed)
+    // Sign-in code class from the token ("" = none, "code:<hmac>" = strong, a short label =
+    // legacy LAN). Operator status only; it never scopes rooms, names or UDP bindings.
+    std::string lobby;
     uint64_t user_id = 0;
     uint32_t ctx_id = 0;
     uint64_t room_id = 0;
@@ -952,6 +981,23 @@ struct Client {
     // Last refused-downgrade warning (usec), so a client repeating cmd 41 cannot flood the log
     // (review n5-3).
     uint64_t legacy_refusal_log_usec = 0;
+    // Why this member has no published UDP endpoint. Every gate that drops a STUN ping is silent
+    // (it must answer nothing to an unauthenticated datagram), so the counts are kept here and
+    // printed once when the client joins a room without a binding: that line is what made the
+    // 2026-12-09 36-minute port-0 session diagnosable, instead of 19 identical "no endpoint yet"
+    // lines with no cause. `udp_pings_dropped_source` counts pings whose UDP source address is
+    // not the TCP peer address (a NAT/VPN mapping the two differently), `udp_pings_dropped_token`
+    // a ping whose session token is not this login's.
+    uint32_t udp_pings_accepted = 0;
+    uint32_t udp_pings_dropped_source = 0;
+    uint32_t udp_pings_dropped_token = 0;
+    uint64_t missing_endpoint_log_usec = 0; // rate limit for the "joined without endpoint" line
+    // A room seat a resume moved onto this connection, until the client proves it is really back
+    // in that room (any room-scoped command for it). 0 = nothing pending. A seat whose resume is
+    // never confirmed is released, so a reconnected client that never returns to the room cannot
+    // leave a ghost seat behind (see ReleaseUnresumedSeats).
+    uint64_t seat_pending_room = 0;
+    uint64_t seat_kept_usec = 0;
     TokenBucket cmd_bucket;    // per-connection command rate
 };
 
@@ -990,20 +1036,22 @@ struct IpAcceptBucket {
 std::map<std::string, IpAcceptBucket> g_accept_buckets;
 std::map<platform::Socket, HttpConn> g_http;                            // status/invite requests being read
 std::map<std::pair<std::string, uint64_t>, Room> g_rooms;  // (canonical game key, room id)
-// (canonical game key, lobby, npid) -> observed UDP endpoint. Only authenticated clients can
-// create entries.
+// (canonical game key, server scope, npid) -> observed UDP endpoint. Only authenticated clients
+// can create entries. The scope component is kServerScope for every client (one room list), and a
+// keep-warm future change must keep this key server-wide: a lobby-keyed binding is invisible to a
+// peer that signed in with another code.
 std::map<std::tuple<std::string, std::string, std::string>, UdpEntry> g_udp;
 struct UserInfoEntry {
     std::vector<BinSlot> attrs;
     uint64_t updated = 0;
 };
-// (canonical game key, lobby, npid) -> published attributes; per-lobby and global caps with
-// oldest-first eviction, so one lobby cannot fill the table and starve the others.
+// (canonical game key, server scope, npid) -> published attributes; global caps with oldest-first
+// eviction (one namespace per server, so there is no per-group share to keep fair).
 std::map<std::tuple<std::string, std::string, std::string>, UserInfoEntry> g_user_info;
 
 struct UserIdEntry {
     uint64_t id = 0;
-    std::string title, lobby; // canonical game key and the lobby that created the name
+    std::string title, lobby; // canonical game key and the sign-in code class (status only)
     uint64_t created = 0;
 };
 std::map<std::string, UserIdEntry> g_user_ids;
@@ -1093,26 +1141,33 @@ bool Decode(T& msg, const std::string& payload) {
     return msg.ParseFromArray(payload.data() + 4, static_cast<int>(len));
 }
 
-bool SameLobby(const Client& a, const Client& b) {
-    return GameKey(a.title) == GameKey(b.title) && a.lobby == b.lobby;
+// Every signed-in client of this server is one namespace: the room code is a sign-in credential
+// (CmdLogin) and does not scope room or name lookups. Regional SKUs of MBON share the canonical
+// game key, so the same player name is the same player between them.
+bool SameServer(const Client& a, const Client& b) {
+    return GameKey(a.title) == GameKey(b.title);
 }
 
-// Names only exist inside a (canonical game, lobby): the same npid may play in two independent
-// groups and one cannot take over, message or query the other. Regional SKUs of MBON share the
-// canonical key, so the same player name is the same player between them.
-Client* ClientByNpid(const std::string& title, const std::string& lobby, const std::string& npid) {
+// Names are server-wide: the same npid is one identity here (a duplicate sign-in replaces the
+// earlier session, see CmdLogin). Regional SKUs of MBON share the canonical key.
+Client* ClientByNpid(const std::string& title, const std::string& npid) {
     const std::string game = GameKey(title);
     for (auto& [fd, c] : g_clients)
-        if (c.authed && GameKey(c.title) == game && c.lobby == lobby && c.npid == npid) return &c;
+        if (c.authed && GameKey(c.title) == game && c.npid == npid) return &c;
     return nullptr;
 }
 
-// Finds the client a STUN ping belongs to. The protocol ping carries only the npid, so a name
-// that exists in two lobbies from the same source is ambiguous: dropping it is safer than
-// assigning one group's endpoint to the other (the two instances then need distinct names).
-// Strict mode also requires the UDP source IP to equal the TCP peer IP. --stun-any-source
-// relaxes only the first binding when there is exactly one authenticated owner.
-Client* FindUdpOwner(const std::string& npid, const std::string& ip, bool* ambiguous) {
+// Why a STUN ping found no owner. Kept as a value so the drop can be counted against the right
+// client and described once, instead of the datagram vanishing without a trace.
+enum class UdpOwnerMiss : uint8_t { kNone, kNoSession, kOtherSource, kAmbiguous };
+
+// Finds the client a STUN ping belongs to. The protocol ping carries only the npid and no title,
+// so the same name signed in twice (the same npID in two game titles, one address) is ambiguous:
+// dropping it is safer than assigning one account's endpoint to the other (the two instances then
+// need distinct names). Strict mode also requires the UDP source IP to equal the TCP peer IP.
+// --stun-any-source relaxes only the first binding when there is exactly one authenticated owner.
+Client* FindUdpOwner(const std::string& npid, const std::string& ip, bool* ambiguous,
+                     UdpOwnerMiss* missed, Client** same_name = nullptr) {
     Client* exact = nullptr;
     Client* any = nullptr;
     int exact_count = 0, any_count = 0;
@@ -1126,14 +1181,27 @@ Client* FindUdpOwner(const std::string& npid, const std::string& ip, bool* ambig
         }
     }
     *ambiguous = false;
+    if (missed) *missed = UdpOwnerMiss::kNone;
+    // The signed-in owner of this name, even when the source does not match: its counters are
+    // the only place the "why" of a missing endpoint can be recorded.
+    if (same_name) *same_name = any;
     if (exact_count == 1) return exact;
     if (exact_count > 1) {
         *ambiguous = true;
+        if (missed) *missed = UdpOwnerMiss::kAmbiguous;
         return nullptr;
     }
-    if (!g_stun_any_source) return nullptr;
+    if (!g_stun_any_source) {
+        if (missed) *missed = any_count ? UdpOwnerMiss::kOtherSource : UdpOwnerMiss::kNoSession;
+        return nullptr;
+    }
     if (any_count == 1) return any;
-    if (any_count > 1) *ambiguous = true;
+    if (any_count > 1) {
+        *ambiguous = true;
+        if (missed) *missed = UdpOwnerMiss::kAmbiguous;
+    } else if (missed) {
+        *missed = UdpOwnerMiss::kNoSession;
+    }
     return nullptr;
 }
 
@@ -1145,16 +1213,54 @@ Client* FindUdpOwner(const std::string& npid, const std::string& ip, bool* ambig
 // Known same-NAT limitation: players behind one public NAT share the same public source IP, so
 // this IP-only predicate cannot distinguish them; a same-IP STUN packet can move the binding
 // within that public address. The server still matches the STUN NPID to a signed-in TCP owner and
-// keeps the (title, lobby, npid) key, so two players behind one NAT need distinct public UDP
-// endpoints (or must wait for the TTL); this predicate deliberately does not widen beyond that.
+// keeps the (title, npid) key, so two players behind one NAT need distinct public UDP endpoints
+// (or must wait for the TTL); this predicate deliberately does not widen beyond that.
 bool UdpBindingMayMove(const std::string& known_client_ip, const std::string& source_ip,
                        const std::string& owner_peer_ip) {
     return known_client_ip == source_ip || source_ip == owner_peer_ip;
 }
 
-void EraseUdpFor(const std::string& title, const std::string& lobby, const std::string& npid) {
-    g_udp.erase({GameKey(title), lobby, npid});
+void EraseUdpFor(const std::string& title, const std::string& npid) {
+    g_udp.erase({GameKey(title), kServerScope, npid});
 }
+void DoLeave(Client& c, uint64_t room_id, uint32_t cause);
+
+// A kept seat is a promise that the same client will keep using it. If no room-scoped command for
+// that room arrives within kSeatResumeUsec, the client is either gone or no longer interested, and
+// the room must not keep a member that nobody is driving: leave it (which also tells the other
+// members) and drop the marker.
+void ReleaseUnresumedSeats(uint64_t now) {
+    for (auto& [fd, c] : g_clients) {
+        if (c.seat_pending_room == 0) continue;
+        if (c.room_id != c.seat_pending_room) {
+            c.seat_pending_room = 0; // leave/create/join already moved it
+            continue;
+        }
+        if (now < c.seat_kept_usec || now - c.seat_kept_usec < kSeatResumeUsec) continue;
+        const uint64_t room_id = c.seat_pending_room;
+        c.seat_pending_room = 0;
+        LOG("%s did not resume room %llu within %llu s; releasing the kept seat",
+            c.npid.c_str(), static_cast<unsigned long long>(room_id),
+            static_cast<unsigned long long>(kSeatResumeUsec / 1'000'000ull));
+        // This runs from the maintenance pass, outside Handle's boundary: a failed allocation in
+        // the member-left event must not terminate the server. One client failing loses its
+        // cleanup, not everybody else's.
+        try {
+            DoLeave(c, room_id, kCauseLeave);
+            // DoLeave leaves room_id alone when the room is already gone; the client must not
+            // keep pointing at a room that no longer exists.
+            if (c.room_id == room_id) c.room_id = 0;
+        } catch (const std::exception& e) {
+            LOG("%s: releasing the kept seat failed (%s); dropping the marker", c.npid.c_str(),
+                e.what());
+            c.room_id = 0;
+        } catch (...) {
+            LOG("%s: releasing the kept seat failed; dropping the marker", c.npid.c_str());
+            c.room_id = 0;
+        }
+    }
+}
+
 void PurgeUdp(uint64_t now) {
     for (auto it = g_udp.begin(); it != g_udp.end();) {
         if (now > it->second.seen + kUdpTtlUsec) it = g_udp.erase(it);
@@ -1168,6 +1274,18 @@ void PurgeUdp(uint64_t now) {
 bool FreshBinding(const UdpEntry& entry, uint64_t now) {
     return !entry.ip.empty() && entry.port != 0 && entry.seen != 0 &&
            now <= entry.seen + kBindingFreshUsec;
+}
+
+// A live binding may be published only when it can be attributed to that member's *current*
+// connection: the address its STUN pings are accepted from is its TCP peer address, or the token
+// it confirmed the binding with is the token of this session. A binding kept across a sign-in
+// therefore never lends a previous machine's endpoint to a new session with the same name (the
+// same (game, lobby, npid) from another machine): that session is published as
+// (TCP address):0 until its own ping confirms its mapping. Moving the entry was already guarded;
+// this also guards publishing it.
+bool BindingBelongsTo(const UdpEntry& entry, const std::string& peer_ip, uint64_t udp_token) {
+    if (!entry.client_ip.empty() && entry.client_ip == peer_ip) return true;
+    return udp_token != 0 && entry.bound_token != 0 && entry.bound_token == udp_token;
 }
 
 constexpr bool PushDue(uint64_t last_push, uint64_t now) {
@@ -1321,83 +1439,56 @@ std::string RawBlob(const std::string& body) {
     return out + body;
 }
 
-// Fair per-lobby eviction: the oldest name/attributes of this lobby go first, and at the global
-// cap the lobby holding the most entries pays. Other lobbies are not disturbed by a flood.
-void EvictOldestUserIdForLobby(const std::string& title, const std::string& lobby) {
+// Oldest-first over the one server namespace. The global caps are the only bound now; the
+// per-source accept buckets and command/STUN rate limiters are what stop one client filling them.
+void EvictOldestUserId() {
     auto oldest = g_user_ids.end();
     for (auto it = g_user_ids.begin(); it != g_user_ids.end(); ++it) {
-        if (it->second.title != title || it->second.lobby != lobby) continue;
         if (oldest == g_user_ids.end() || it->second.created < oldest->second.created) oldest = it;
     }
     if (oldest != g_user_ids.end()) g_user_ids.erase(oldest);
-}
-void EvictFromLargestUserIdLobby() {
-    std::map<std::pair<std::string, std::string>, size_t> counts;
-    for (const auto& [npid, e] : g_user_ids) ++counts[{e.title, e.lobby}];
-    const std::pair<std::string, std::string>* biggest = nullptr;
-    size_t most = 0;
-    for (const auto& [key, count] : counts)
-        if (count > most) { most = count; biggest = &key; }
-    if (biggest) EvictOldestUserIdForLobby(biggest->first, biggest->second);
 }
 size_t UserInfoEntryBytes(const UserInfoEntry& entry) {
     size_t total = 0;
     for (const auto& attr : entry.attrs) total += attr.data.size();
     return total;
 }
-bool EvictOldestUserInfoForLobby(const std::string& title, const std::string& lobby) {
+bool EvictOldestUserInfo() {
     auto oldest = g_user_info.end();
     for (auto it = g_user_info.begin(); it != g_user_info.end(); ++it) {
-        if (std::get<0>(it->first) != title || std::get<1>(it->first) != lobby) continue;
         if (oldest == g_user_info.end() || it->second.updated < oldest->second.updated) oldest = it;
     }
     if (oldest == g_user_info.end()) return false;
     g_user_info.erase(oldest);
     return true;
 }
-bool EvictFromLargestUserInfoLobby() {
-    std::map<std::pair<std::string, std::string>, size_t> counts;
-    for (const auto& [key, e] : g_user_info) ++counts[{std::get<0>(key), std::get<1>(key)}];
-    const std::pair<std::string, std::string>* biggest = nullptr;
-    size_t most = 0;
-    for (const auto& [key, count] : counts)
-        if (count > most) { most = count; biggest = &key; }
-    return biggest && EvictOldestUserInfoForLobby(biggest->first, biggest->second);
-}
-// Make room for one new/updated entry. Entry count and byte budgets are both enforced; eviction
-// is still oldest-first inside a lobby and largest-lobby-first globally.
-void TrimUserInfoForNewEntry(const std::string& game, const std::string& lobby,
-                             size_t incoming_bytes) {
+// Make room for one new/updated entry. Entry count and aggregate byte budget are both enforced,
+// oldest first. A publish that alone exceeds the aggregate budget is still stored: it is already
+// bounded by kMaxUserInfoEntryBytes, and the alternative (dropping a legitimate publish) is worse
+// than one entry above the soft aggregate cap.
+void TrimUserInfoForNewEntry(size_t incoming_bytes) {
     while (true) {
-        size_t lobby_entries = 0, lobby_bytes = 0, global_bytes = 0;
-        for (const auto& [key, entry] : g_user_info) {
-            const size_t bytes = UserInfoEntryBytes(entry);
-            global_bytes += bytes;
-            if (std::get<0>(key) == game && std::get<1>(key) == lobby) {
-                ++lobby_entries;
-                lobby_bytes += bytes;
-            }
-        }
-        if (lobby_entries >= kMaxUserInfoPerLobby ||
-            lobby_bytes + incoming_bytes > kMaxUserInfoBytesPerLobby) {
-            if (EvictOldestUserInfoForLobby(game, lobby)) continue;
-        }
+        size_t global_bytes = 0;
+        for (const auto& entry : g_user_info) global_bytes += UserInfoEntryBytes(entry.second);
         if (g_user_info.size() >= kMaxUserInfoEntries ||
             global_bytes + incoming_bytes > kMaxUserInfoBytesGlobal) {
-            if (EvictFromLargestUserInfoLobby()) continue;
+            if (EvictOldestUserInfo()) continue;
         }
         break;
     }
 }
 
-// A room is only visible to clients in the same room-code lobby. Rooms in another lobby answer
-// exactly like missing ones, so a code cannot be probed for.
+// Room ids are server-wide: g_rooms is already keyed by (canonical game, room id), so any
+// signed-in client of this server can look up any room of the same title. Names are filtered by
+// the game's own room password/allow/block lists when the client joins.
 Room* FindRoom(Client& c, uint64_t room_id) {
     const auto it = g_rooms.find({GameKey(c.title), room_id});
-    if (it == g_rooms.end() || it->second.lobby != c.lobby) return nullptr;
+    if (it == g_rooms.end()) return nullptr;
     return &it->second;
 }
-bool Visible(const Room& r, const Client& c) { return r.lobby == c.lobby; }
+// Kept as a symbol so the two list loops read the same as before; the room list is one per
+// server and the loop's game key already filters by title.
+bool Visible(const Room&, const Client&) { return true; }
 
 // ---- room data in the protocol's shape ----
 
@@ -1488,8 +1579,12 @@ shadnet::MatchingRoomMemberData MemberData(const Member& m, const Client& recipi
     std::string ip = m.addr;
     uint16_t port = m.port;
     uint64_t seen = m.endpoint_seen;
-    if (const auto it = g_udp.find({GameKey(recipient.title), recipient.lobby, m.npid});
-        it != g_udp.end() && FreshBinding(it->second, now)) {
+    // Same attribution rule as SelfAddr: only a binding that belongs to this member's current
+    // session may replace the room copy (see BindingBelongsTo).
+    const Client* owner = ClientByNpid(recipient.title, m.npid);
+    if (const auto it = g_udp.find({GameKey(recipient.title), kServerScope, m.npid});
+        it != g_udp.end() && FreshBinding(it->second, now) && owner != nullptr &&
+        BindingBelongsTo(it->second, owner->peer_ip, owner->udp_token)) {
         ip = it->second.ip;
         port = it->second.port;
         seen = it->second.seen;
@@ -1500,6 +1595,9 @@ shadnet::MatchingRoomMemberData MemberData(const Member& m, const Client& recipi
     if (seen == 0 || now > seen + kBindingFreshUsec) {
         port = 0;
     }
+    // The member's advertised game-plane capabilities (0 = an older build). A client refuses a
+    // room whose member list contains a 0, which is how mixed rc12/rc13 is kept apart.
+    pb.set_compat_bits(owner != nullptr ? owner->compat_bits : 0);
     const std::string public_ip = PublicIpForMembers();
     if (m.source == SourceClass::Local && recipient.source == SourceClass::Internet &&
         PublicAddr::ValidIPv4(ip) && public_ip.empty() && PublicIpWarningAllowed()) {
@@ -1541,6 +1639,7 @@ shadnet::CreateJoinRoomResponse CreateJoin(const Room& r, uint16_t me, const Cli
     for (const auto& [id, m] : r.members) *pb.add_members() = MemberData(m, recipient);
     pb.set_me_member_id(me);
     pb.set_owner_member_id(r.owner);
+    pb.set_min_compat(r.min_compat);
     return pb;
 }
 bool Wanted(const google::protobuf::RepeatedField<uint32_t>& ids, uint16_t attr) {
@@ -1586,7 +1685,7 @@ shadnet::MatchingRoomDataExternal RoomExternal(const Room& r,
 void NotifyMembers(const Room& r, shadnet::NotifyRoomEvent ev, const std::string& except = {}) {
     for (const auto& [id, m] : r.members) {
         if (m.npid == except) continue;
-        Client* c = ClientByNpid(r.title, r.lobby, m.npid);
+        Client* c = ClientByNpid(r.title, m.npid);
         if (!c || !c->ctx_id) continue;
         ev.set_ctx_id(c->ctx_id);
         SendRaw(c->fd, Packet(Notification, RoomEvent, 0, Blob(ev)));
@@ -1598,7 +1697,7 @@ void MemberEvent(const Room& r, uint32_t event, uint32_t cause, const Member& m,
     // host's public address, while the same member keeps its private address for LAN peers.
     for (const auto& [id, member] : r.members) {
         if (member.npid == except) continue;
-        Client* c = ClientByNpid(r.title, r.lobby, member.npid);
+        Client* c = ClientByNpid(r.title, member.npid);
         if (!c || !c->ctx_id) continue;
         shadnet::NotifyRoomEvent ev;
         ev.set_room_id(r.room_id);
@@ -1617,11 +1716,32 @@ void SelfAddr(const Client& c, std::string& addr, uint16_t& port, uint64_t* seen
     addr = c.peer_ip;
     port = 0;
     if (seen) *seen = 0;
-    const auto it = g_udp.find({GameKey(c.title), c.lobby, c.npid});
-    if (it == g_udp.end() || !FreshBinding(it->second, NowUsec())) return;
+    const auto it = g_udp.find({GameKey(c.title), kServerScope, c.npid});
+    if (it == g_udp.end() || !FreshBinding(it->second, NowUsec()) ||
+        !BindingBelongsTo(it->second, c.peer_ip, c.udp_token)) {
+        return;
+    }
     addr = it->second.ip;
     port = it->second.port;
     if (seen) *seen = it->second.seen;
+}
+
+// One line per member that enters a room with no publishable endpoint, with the ping counters
+// that explain why. Peers get (tcp address):0 and cannot dial it; the alternative was a line per
+// re-join with no cause (2026-12-09: 19 identical lines, 36 minutes, no diagnosis). Rate-limited
+// per connection so a re-join loop cannot flood the log.
+constexpr uint64_t kMissingEndpointLogUsec = 60'000'000;
+void LogJoinedWithoutEndpoint(Client& c, uint64_t room_id) {
+    const uint64_t now = NowUsec();
+    if (c.missing_endpoint_log_usec != 0 && now < c.missing_endpoint_log_usec + kMissingEndpointLogUsec)
+        return;
+    c.missing_endpoint_log_usec = now;
+    LOG("%s joined room %llu with no UDP endpoint yet (%s:0): %u STUN ping(s) accepted, %u "
+        "dropped from a different source address than the TCP connection, %u dropped with an "
+        "unknown or stale session token. Peers get port 0 until an accepted ping registers it "
+        "(blocked UDP, a NAT that maps UDP and TCP differently, or a firewall).",
+        c.npid.c_str(), static_cast<unsigned long long>(room_id), c.peer_ip.c_str(),
+        c.udp_pings_accepted, c.udp_pings_dropped_source, c.udp_pings_dropped_token);
 }
 
 bool ApplyBin(Room& r, const shadnet::MatchingBinAttr& a, uint16_t member, uint64_t date) {
@@ -1665,6 +1785,7 @@ void DoLeave(Client& c, uint64_t room_id, uint32_t cause) {
     r.members.erase(left.member_id);
     if (left.bin.set && left.bin.data.size() <= r.attr_bytes) r.attr_bytes -= left.bin.data.size();
     if (c.room_id == room_id) c.room_id = 0;
+    if (c.seat_pending_room == room_id) c.seat_pending_room = 0; // nothing left to resume
     if (r.members.empty()) {
         LOG("room %llu closed", static_cast<unsigned long long>(room_id));
         g_rooms.erase(it);
@@ -1691,7 +1812,7 @@ bool CleanName(const std::string& s, size_t max) {
 
 void NotifyFriendsStatus(const Client& subject, bool online) {
     for (auto& [fd, other] : g_clients) {
-        if (!other.authed || other.fd == subject.fd || !SameLobby(other, subject)) continue;
+        if (!other.authed || other.fd == subject.fd || !SameServer(other, subject)) continue;
         shadnet::NotifyFriendStatus n;
         n.set_npid(subject.npid);
         n.set_online(online);
@@ -1705,7 +1826,7 @@ constexpr uint64_t kUdpLegacyWindowUsec = 10'000'000; // 10 s after a successful
 // True once this session's own binding carries its token. A downgrade after that would only
 // weaken a live session, so it is refused (review v4-1).
 bool UdpSessionTokenBound(const Client& c) {
-    const auto it = g_udp.find({GameKey(c.title), c.lobby, c.npid});
+    const auto it = g_udp.find({GameKey(c.title), kServerScope, c.npid});
     return it != g_udp.end() && it->second.bound_token != 0;
 }
 
@@ -1746,18 +1867,37 @@ void ApplyUdpLegacyDowngrade(Client& c) {
     c.udp_token_capable = false;
 }
 
+// Whether ending a session also gives up the player's room seat. A duplicate sign-in from the
+// same player is a *transport* change, not a leave: the seat is moved to the new connection so
+// the player is not evicted from the room (and the other members never see a leave/join pair).
+enum class EndMode : uint8_t { kLeaveRoom, kKeepSeat };
+
 // Ends the current session on this fd/socket before the identity changes (a re-login, a takeover
-// or a disconnect): leaves the room, drops the UDP endpoint and tells this lobby the name went
+// or a disconnect): leaves the room, drops a stale UDP endpoint and tells this lobby the name went
 // offline. Without this a same-connection re-login left a ghost room with an unreachable member.
-void EndSession(Client& c) {
+//
+// The UDP binding is erased together with the session except when the seat is kept: there the
+// very same process is about to continue (it proved continuity with its previous token), so its
+// binding still describes the socket it owns. Every other end erases it, because a relaunched
+// game or a player who quit must not leave an endpoint the server would keep publishing for up to
+// the 20 s freshness window while nobody is behind it (2026-12-07: a stale endpoint blocked a
+// 2v2 pair). The client re-pings within 1 s after its next login (net-2), so the port-0 window a
+// fresh join opens is short.
+void EndSession(Client& c, EndMode mode = EndMode::kLeaveRoom) {
     if (!c.authed) return;
-    if (c.room_id) DoLeave(c, c.room_id, kCauseLeave);
+    if (mode == EndMode::kLeaveRoom) {
+        if (c.room_id) DoLeave(c, c.room_id, kCauseLeave);
+        NotifyFriendsStatus(c, false);
+    }
     c.room_id = 0;
     c.ctx_id = 0;
+    c.seat_pending_room = 0;
+    c.seat_kept_usec = 0;
     c.udp_token = 0;
     c.udp_token_capable = false;
-    EraseUdpFor(c.title, c.lobby, c.npid);
-    NotifyFriendsStatus(c, false);
+    if (mode == EndMode::kLeaveRoom) {
+        EraseUdpFor(c.title, c.npid);
+    }
     c.authed = false;
 }
 
@@ -1766,6 +1906,20 @@ Error CmdLogin(Client& c, const std::string& in, std::string& out) {
     if (!Decode(req, in) || req.npid().empty()) return Malformed;
     if (!CleanName(req.npid(), kMaxNpid) || !CleanName(req.title_id(), kMaxTitle)) return Malformed;
     if (req.password().size() > 256 || req.token().size() > 256) return Malformed;
+    // Mixed-version refusal at sign-in (compat_gate.h): this server's matching plane only pairs
+    // builds whose game datagrams carry the input ordinal. An older client sends nothing; it is
+    // signed out with a readable message instead of joining a room it cannot parse or be parsed
+    // by. The check is on the advertised bits, never on a version string.
+    if (!ShadNetCompat::Covers(req.compat_bits(), ShadNetCompat::kServerMinimum)) {
+        shadnet::NotifyClientRejected rej;
+        rej.set_reason(2);
+        rej.set_message(ShadNetCompat::Message(ShadNetCompat::Verdict::kOurBuildTooOld));
+        SendRaw(c.fd, Packet(Notification, ClientRejected, 0, Blob(rej)));
+        LOG("%s sign-in rejected: no ordered input plane (compat %#x, server needs %#x)",
+            req.npid().c_str(), req.compat_bits(), ShadNetCompat::kServerMinimum);
+        c.close_after_reply = true;
+        return InvalidInput;
+    }
     const auto code = NormalizeCode(req.token());
     const uint64_t login_now = NowUsec();
     const std::string source_key = c.source_key.empty() ? SourceKey(c.peer_ip) : c.source_key;
@@ -1798,8 +1952,8 @@ Error CmdLogin(Client& c, const std::string& in, std::string& out) {
             LOG("%s: sign-in rejected (wrong server password)", req.npid().c_str());
             return LoginInvalidPassword;
         }
-        // A local/LAN host registers its strong code on its own sign-in. Short legacy LAN codes
-        // and the empty public lobby are not registered, so internet clients cannot enter them.
+        // A local/LAN host registers its strong code on its own sign-in. Short LAN labels and the
+        // no-code class are not registered, so internet clients cannot enter with them.
         if (code && IsStrongCode(*code) && !RegisterCode(*code, login_now)) {
             LOG("%s: sign-in rejected (room-code registry unavailable)", req.npid().c_str());
             return InvalidInput;
@@ -1819,14 +1973,63 @@ Error CmdLogin(Client& c, const std::string& in, std::string& out) {
     EndSession(c);
     const std::string title = req.title_id(), lobby = lobby_key;
     const std::string game = GameKey(title);
-    if (Client* old = ClientByNpid(title, lobby, req.npid()); old && old->fd != c.fd) {
-        LOG("%s signs in again in the same lobby: the earlier connection is closed", req.npid().c_str());
-        EndSession(*old);
-        KillClient(*old);
-    }
     c.npid = req.npid();
     c.title = title;
     c.lobby = lobby;
+    // A second sign-in for the same player on the same server replaces the earlier connection:
+    // names are one namespace per server now (kServerScope), so the duplicate is a reconnect, not
+    // a second seat, exactly as it already was inside one code group. A seat is only kept when
+    // the new connection *proves it is the same running client*:
+    //
+    //   * the same remote address (the new socket is from the same machine);
+    //   * it presents the previous session's UDP token in the login request (`resume_token`).
+    //
+    // The room code is no longer part of that proof: it admits an internet client at sign-in and
+    // nothing else, and a player who knows a victim's npid could already replace that player's
+    // session from the same address inside one code group. One server is one player namespace;
+    // an operator who needs separate namespaces runs separate servers (docs/online-server.md).
+    //
+    // The token is issued per login over the authenticated connection and only ever lives in the
+    // memory of the process that received it, so presenting it means "the process that held that
+    // seat is still running". A relaunched game (the common crash + restart case) has no token
+    // and is therefore treated exactly as before: the earlier connection is closed and its seat
+    // is given up. Keeping a seat the new process knows nothing about would be a ghost: other
+    // members would see a member that never sends traffic, the game's next CreateRoom/JoinRoom
+    // would collide with it, and the old member id's relay grants and UDP binding would stay
+    // attached to a client that no longer exists.
+    uint64_t seat_room = 0;
+    bool keep_seat = false;
+    const bool has_resume_field = req.resume_token().size() == sizeof(uint64_t);
+    if (Client* old = ClientByNpid(title, req.npid()); old && old->fd != c.fd) {
+        const bool same_addr = !c.peer_ip.empty() && old->peer_ip == c.peer_ip;
+        const uint64_t presented =
+            has_resume_field ? GetLE(req.resume_token().data(), 8) : 0;
+        const bool presented_ok = has_resume_field && old->udp_token != 0 &&
+                                  ConstantTimeEqualU64(old->udp_token, presented);
+        keep_seat = old->room_id != 0 && same_addr && presented_ok;
+        seat_room = old->room_id;
+        if (keep_seat) {
+            LOG("%s signs in again from %s with its previous session token: the earlier "
+                "connection is closed and its room %llu seat is moved to the new connection",
+                req.npid().c_str(), c.peer_ip.c_str(), static_cast<unsigned long long>(seat_room));
+        } else {
+            LOG("%s signs in again from %s (earlier connection from %s): the earlier connection "
+                "is closed and no seat is kept (%s)",
+                req.npid().c_str(), c.peer_ip.c_str(), old->peer_ip.c_str(),
+                old->room_id == 0            ? "it was not in a room"
+                : !same_addr                 ? "different address"
+                : !has_resume_field          ? "no previous session token (a new process)"
+                                             : "the session token did not match");
+        }
+        EndSession(*old, keep_seat ? EndMode::kKeepSeat : EndMode::kLeaveRoom);
+        KillClient(*old);
+        if (keep_seat) {
+            // The member row is now owned by this connection, but the login is not finished. If
+            // anything below throws, Disconnect must give the seat up (see the non-authenticated
+            // branch there) instead of leaving a member no connection drives.
+            c.room_id = seat_room;
+        }
+    }
     auto id = g_user_ids.find(c.npid);
     if (id == g_user_ids.end()) {
         // The same account id for a name every time (title user storage and saves keyed by it
@@ -1838,13 +2041,9 @@ Error CmdLogin(Client& c, const std::string& in, std::string& out) {
             taken = false;
             for (const auto& [name, other] : g_user_ids) if (other.id == uid) { taken = true; ++uid; }
         }
-        // Bounded and fair: this lobby may keep at most kMaxUserIdsPerLobby names; at the global
-        // cap the lobby with the most names loses its oldest one, so other groups still fit.
-        size_t lobby_names = 0;
-        for (const auto& [name, entry] : g_user_ids)
-            if (entry.title == game && entry.lobby == lobby) ++lobby_names;
-        if (lobby_names >= kMaxUserIdsPerLobby) EvictOldestUserIdForLobby(game, lobby);
-        if (g_user_ids.size() >= kMaxUserIdsGlobal) EvictFromLargestUserIdLobby();
+        // One namespace, one bound: the oldest name goes at the global cap. The per-source
+        // accept/command limits keep one client from cycling names fast enough to evict the rest.
+        if (g_user_ids.size() >= kMaxUserIdsGlobal) EvictOldestUserId();
         id = g_user_ids.emplace(c.npid, UserIdEntry{uid, game, lobby, NowUsec()}).first;
     }
     c.user_id = id->second.id;
@@ -1861,17 +2060,57 @@ Error CmdLogin(Client& c, const std::string& in, std::string& out) {
         LOG("warning: no session token for %s; its UDP binding uses the legacy rules",
             c.npid.c_str());
     }
+    c.compat_bits = req.compat_bits();
     shadnet::LoginReply rep;
+    rep.set_min_compat(ShadNetCompat::kServerMinimum);
     rep.set_user_id(c.user_id);
     for (auto& [fd, other] : g_clients) {
-        if (!other.authed || other.fd == c.fd || !SameLobby(other, c)) continue;
+        if (!other.authed || other.fd == c.fd || !SameServer(other, c)) continue;
         auto* f = rep.add_friends();
         f->set_npid(other.npid);
         f->set_online(true);
+        // A kept seat is a transport change for a player who is already signed in here: nobody
+        // else needs a "now your friend" notice. Repeating it on every reconnect is what made
+        // the same name pop up six times per peer in the 2026-12-09 session.
+        if (keep_seat) continue;
         shadnet::NotifyFriendNew n;
         n.set_npid(c.npid);
         n.set_online(true);
         SendRaw(other.fd, Packet(Notification, FriendNew, 0, Blob(n)));
+    }
+    // Give the player their room seat back. The member row lives in the room, keyed by npid, and
+    // carries its member id, attributes, group/team and the owner flag, so nothing has to be
+    // re-created and no member-left/joined event is sent: the other players keep seeing the same
+    // member id, which is also what stops the client's peer/handshake state from resetting.
+    if (keep_seat) {
+        Room* seat = FindRoom(c, seat_room);
+        Member* m = seat ? seat->ByNpid(c.npid) : nullptr;
+        if (m) {
+            // Refresh the endpoint from this connection's live binding. With no fresh binding the
+            // member is published as (tcp address):0, exactly like a fresh join: publishing the
+            // previous connection's mapping would hand peers an endpoint nobody confirmed.
+            std::string addr;
+            uint16_t port = 0;
+            uint64_t seen = 0;
+            SelfAddr(c, addr, port, &seen);
+            m->addr = addr;
+            m->port = port;
+            m->endpoint_seen = seen;
+            c.room_id = seat_room;
+            // Pending until a room-scoped command for this room arrives; ReleaseUnresumedSeats
+            // gives the seat back if the client never returns to it.
+            c.seat_pending_room = seat_room;
+            c.seat_kept_usec = NowUsec();
+            LOG("%s kept room %llu member %#x on the new connection (%s:%u)", c.npid.c_str(),
+                static_cast<unsigned long long>(seat_room), m->member_id, m->addr.c_str(),
+                m->port);
+        } else {
+            c.room_id = 0;
+            c.seat_pending_room = 0;
+            c.seat_kept_usec = 0;
+            LOG("%s: the seat in room %llu is gone; the new connection starts outside a room",
+                c.npid.c_str(), static_cast<unsigned long long>(seat_room));
+        }
     }
     LOG("%s signed in (%s, user %llu)", c.npid.c_str(), c.title.c_str(),
         static_cast<unsigned long long>(c.user_id));
@@ -1885,6 +2124,7 @@ Error CmdCreateRoom(Client& c, const std::string& in, std::string& out) {
     if (c.room_id) DoLeave(c, c.room_id, kCauseLeave);
     Room r;
     r.room_id = g_next_room++;
+    r.min_compat = ShadNetCompat::RoomMask();
     r.title = c.title;
     r.lobby = c.lobby;
     r.max_slot = static_cast<uint16_t>(std::min<uint32_t>(64, std::max<uint32_t>(1, req.max_slots())));
@@ -1963,6 +2203,9 @@ Error CmdCreateRoom(Client& c, const std::string& in, std::string& out) {
     LOG("%s created room %llu (%u slots, world %u, flags %#x, %s:%u)", c.npid.c_str(),
         static_cast<unsigned long long>(r.room_id), r.max_slot, r.world_id, r.flags,
         owner.addr.c_str(), owner.port);
+    // The owner's own endpoint is published to joiners the same way a joiner's is: an owner
+    // without a binding makes the room unreachable from the start, so say why.
+    if (owner.port == 0) LogJoinedWithoutEndpoint(c, r.room_id);
     g_rooms[{GameKey(c.title), r.room_id}] = std::move(r);
     return NoError;
 }
@@ -1973,6 +2216,39 @@ Error CmdJoinRoom(Client& c, const std::string& in, std::string& out) {
     Room* found = FindRoom(c, req.room_id());
     if (!found) return RoomMissing;
     Room& r = *found;
+    // Mixed-version refusal (compat_gate.h): a client whose game datagrams carry no input
+    // ordinal cannot play in a room that expects them. Refuse before any member state is
+    // created, and tell the player why (Notification 19 reaches the launcher and the log).
+    if (!ShadNetCompat::Covers(c.compat_bits, r.min_compat)) {
+        shadnet::NotifyClientRejected rej;
+        rej.set_reason(2);
+        rej.set_message(ShadNetCompat::Message(ShadNetCompat::Verdict::kOurBuildTooOld));
+        SendRaw(c.fd, Packet(Notification, ClientRejected, 0, Blob(rej)));
+        LOG("%s join of room %llu refused: no ordered input plane (compat %#x, room needs %#x)",
+            c.npid.c_str(), static_cast<unsigned long long>(r.room_id), c.compat_bits,
+            r.min_compat);
+        return InvalidInput;
+    }
+    if (c.room_id == r.room_id) {
+        // The client is already in this room (a seat a resume moved onto this connection, and the
+        // game re-asserted its membership after reconnecting). Answer idempotently with the seat
+        // it already has: no new member id, no leave/join event for the other players.
+        Member* me = r.ByNpid(c.npid);
+        if (!me) return RoomMissing;
+        shadnet::JoinRoomReply rep;
+        rep.set_room_id(r.room_id);
+        rep.set_member_id(me->member_id);
+        rep.set_max_slots(r.max_slot);
+        rep.set_flags(r.flags);
+        rep.set_cur_members(static_cast<uint32_t>(r.members.size()));
+        *rep.mutable_details() = CreateJoin(r, me->member_id, c);
+        if (!ReplyFits(rep)) return InvalidInput; // same preflight as a fresh join
+        out = Blob(rep);
+        c.seat_pending_room = 0; // resumed
+        LOG("%s re-asserted room %llu as member %#x (kept seat)", c.npid.c_str(),
+            static_cast<unsigned long long>(r.room_id), me->member_id);
+        return NoError;
+    }
     if (r.members.size() >= r.max_slot) return RoomFull;
     if (r.ByNpid(c.npid)) return RoomAlreadyJoined;
     if ((!r.allowed.empty() && std::find(r.allowed.begin(), r.allowed.end(), c.npid) == r.allowed.end()) ||
@@ -1994,11 +2270,9 @@ Error CmdJoinRoom(Client& c, const std::string& in, std::string& out) {
         SelfAddr(c, m.addr, m.port, &m.endpoint_seen);
         if (m.port == 0) {
             // The server has no UDP mapping for this client yet, so peers get (addr, 0) and cannot
-            // dial it. The first STUN ping fills the room entry in (HandleUdpOnce); say it once
-            // here so an operator can see why a pair had to wait.
-            LOG("%s joined room %llu with no UDP endpoint yet; peers resolve it after its first "
-                "STUN ping",
-                c.npid.c_str(), static_cast<unsigned long long>(r.room_id));
+            // dial it. The first accepted STUN ping fills the room entry in (HandleUdpOnce); the
+            // line says which gate is dropping that client's pings.
+            LogJoinedWithoutEndpoint(c, r.room_id);
         }
         m.join_date = NowUsec();
         m.team_id = static_cast<uint8_t>(req.team_id());
@@ -2091,7 +2365,7 @@ Error CmdKickout(Client& c, const std::string& in, std::string& out) {
         r.attr_bytes -= gone.bin.data.size();
     r.Recount();
     r.flags &= ~kRoomFlagFull;
-    if (Client* t = ClientByNpid(r.title, r.lobby, gone.npid)) {
+    if (Client* t = ClientByNpid(r.title, gone.npid)) {
         if (t->room_id == r.room_id) t->room_id = 0;
         shadnet::NotifyRoomEvent ev;
         ev.set_ctx_id(t->ctx_id);
@@ -2199,8 +2473,10 @@ Error CmdMemberExternalList(Client& c, const std::string& in, std::string& out) 
     shadnet::GetRoomMemberDataExternalListRequest req;
     if (!Decode(req, in)) return Malformed;
     Room* room = FindRoom(c, req.room_id());
-    // RPCN room_manager.rs:1485-1496: any same-lobby caller may read the list as long as the
-    // room exists; room existence is still required.
+    // RPCN room_manager.rs:1485-1496: any caller of the same game may read the list as long as
+    // the room exists (FindRoom scopes ids to the caller's game title, one room list per server);
+    // room existence is still required. The reply carries npids, member ids, account ids, platform,
+    // join dates and roles, never signaling addresses.
     if (!room) return RoomMissing;
     shadnet::GetRoomMemberDataExternalListReply rep;
     size_t used = rep.ByteSizeLong();
@@ -2240,11 +2516,11 @@ Error CmdSetUserInfo(Client& c, const std::string& in, std::string& out) {
         attr_bytes += bytes;
     }
     const std::string game = GameKey(c.title);
-    const auto key = std::make_tuple(game, c.lobby, c.npid);
+    const auto key = std::make_tuple(game, kServerScope, c.npid);
     const uint64_t now = NowUsec();
     // Replace, not accumulate: the old entry's bytes must not count against the new budget.
     g_user_info.erase(key);
-    TrimUserInfoForNewEntry(game, c.lobby, attr_bytes);
+    TrimUserInfoForNewEntry(attr_bytes);
     auto entry = g_user_info.emplace(key, UserInfoEntry{}).first;
     entry->second.attrs = std::move(attrs);
     entry->second.updated = now;
@@ -2268,10 +2544,10 @@ Error CmdGetUserInfoList(Client& c, const std::string& in, std::string& out) {
     for (const auto& npid : req.npids()) {
         if (++count > kMaxListItems) break;
         if (npid.size() > kMaxNpid) continue;
-        // Names are only visible inside the requester's (canonical game, lobby); same room first
-        // when the requester is in one. No global account ids for names from another group.
-        Client* visible = ClientByNpid(c.title, c.lobby, npid);
-        const auto info = g_user_info.find({game, c.lobby, npid});
+        // Names are visible across the whole server of the requester's canonical game (the room
+        // code no longer scopes them); another game's names stay invisible.
+        Client* visible = ClientByNpid(c.title, npid);
+        const auto info = g_user_info.find({game, kServerScope, npid});
         if (!visible && info == g_user_info.end()) continue;
         const size_t entry_bytes = kEntryOverhead + npid.size();
         if (used > kMaxReplyMessage || entry_bytes > kMaxReplyMessage - used) break;
@@ -2320,9 +2596,12 @@ Error CmdSignalingInfos(Client& c, const std::string& in, std::string& out) {
     // (plus the member-data update pushed there) repairs it.
     std::string ip;
     uint16_t port = 0;
+    const Client* target_client = ClientByNpid(room->title, target->npid);
     const auto binding =
-        g_udp.find({GameKey(room->title), room->lobby, target->npid});
-    if (binding != g_udp.end() && FreshBinding(binding->second, NowUsec())) {
+        g_udp.find({GameKey(room->title), kServerScope, target->npid});
+    if (binding != g_udp.end() && FreshBinding(binding->second, NowUsec()) &&
+        target_client != nullptr &&
+        BindingBelongsTo(binding->second, target_client->peer_ip, target_client->udp_token)) {
         ip = binding->second.ip;
         port = binding->second.port;
     }
@@ -2386,7 +2665,7 @@ Error CmdSendRoomMessage(Client& c, const std::string& in, std::string& out) {
     n.set_msg(req.msg());
     for (const Member* t : targets) n.add_dst_member_ids(t->member_id);
     for (const Member* t : targets) {
-        Client* tc = ClientByNpid(r.title, r.lobby, t->npid);
+        Client* tc = ClientByNpid(r.title, t->npid);
         if (!tc || !tc->ctx_id) continue;
         n.set_ctx_id(tc->ctx_id);
         SendRaw(tc->fd, Packet(Notification, RoomMessage, 0, Blob(n)));
@@ -2506,6 +2785,50 @@ Error CmdWorldInfoList(Client& c, const std::string& in, std::string& out) {
     return NoError;
 }
 
+// Whether a command that has just succeeded proves the client is still driving its kept seat.
+// Commands without an explicit room id are answered only for the client's current room (their
+// handlers look the member up in c.room_id), so success is proof by itself. Commands that carry a
+// room id are also legal outside a room, so they count only when the id is the held room.
+bool SeatCommandConfirms(const Client& c, uint16_t cmd, const std::string& in) {
+    const uint64_t held = c.seat_pending_room;
+    if (held == 0) return false;
+    const auto is_held = [held](uint64_t room_id) { return room_id == held; };
+    switch (cmd) {
+    case RequestSignalingInfos:
+        return true;
+    case SetRoomDataInternal: {
+        shadnet::SetRoomDataInternalRequest r;
+        return Decode(r, in) && is_held(r.room_id());
+    }
+    case SetRoomDataExternal: {
+        shadnet::SetRoomDataExternalRequest r;
+        return Decode(r, in) && is_held(r.room_id());
+    }
+    case SendRoomMessage: {
+        shadnet::SendRoomMessageRequest r;
+        return Decode(r, in) && is_held(r.room_id());
+    }
+    case KickoutRoomMember: {
+        shadnet::KickoutRoomMemberRequest r;
+        return Decode(r, in) && is_held(r.room_id());
+    }
+    case GetRoomMemberDataExternalList: {
+        shadnet::GetRoomMemberDataExternalListRequest r;
+        return Decode(r, in) && is_held(r.room_id());
+    }
+    case GetRoomDataExternalList: {
+        shadnet::GetRoomDataExternalListRequest r;
+        if (!Decode(r, in)) return false;
+        for (const uint64_t room_id : r.room_ids()) {
+            if (is_held(room_id)) return true;
+        }
+        return false;
+    }
+    default:
+        return false;
+    }
+}
+
 void Handle(Client& c, uint16_t cmd, uint64_t id, const std::string& in) {
     std::string body;
     Error err = NoError;
@@ -2584,6 +2907,9 @@ void Handle(Client& c, uint16_t cmd, uint64_t id, const std::string& in) {
         platform::ShutdownBoth(c.fd);
         return;
     }
+    // A kept seat counts as resumed only after a command for that room succeeded. A malformed or
+    // failed request must not confirm it (S3-3), so this runs after the handler, not before.
+    if (err == NoError && SeatCommandConfirms(c, cmd, in)) c.seat_pending_room = 0;
     if (err != NoError && err != NotFound)
         LOG("%s: command %u failed with error %u", c.npid.c_str(), cmd, err);
     // The token goes before the login reply so a capable client has it before its first ping.
@@ -2606,6 +2932,13 @@ void Disconnect(platform::Socket fd) {
         if (c.authed) {
             LOG("%s signed out", c.npid.c_str());
             EndSession(c); // DoLeave/NotifyFriendsStatus may allocate
+        } else if (c.room_id) {
+            // A kept seat is committed before the login finishes (S3-5). A failure after that
+            // leaves a member row that only this connection owns; EndSession does nothing until
+            // authed, so give the seat up here.
+            DoLeave(c, c.room_id, kCauseLeave);
+            c.room_id = 0;
+            c.seat_pending_room = 0;
         }
     } catch (const std::exception& e) {
         // Disconnect runs from the accept/read loop, not inside Handle's boundary. A failure
@@ -2653,18 +2986,38 @@ bool HandleUdpOnce(platform::Socket sock) {
     const uint16_t port = ntohs(from.sin_port);
     const uint64_t now = NowUsec();
     bool ambiguous = false;
-    Client* owner = FindUdpOwner(npid, ip, &ambiguous);
+    UdpOwnerMiss missed = UdpOwnerMiss::kNone;
+    Client* same_name = nullptr;
+    Client* owner = FindUdpOwner(npid, ip, &ambiguous, &missed, &same_name);
     if (ambiguous) {
         static uint64_t last_log = 0;
         if (now > last_log + 10'000'000) {
-            LOG("STUN for %s is ambiguous (same name from one address in several lobbies); "
-                "two instances need distinct player names", npid.c_str());
+            LOG("STUN for %s is ambiguous (same name from one address in more than one game "
+                "title); two instances need distinct player names", npid.c_str());
             last_log = now;
         }
         return true;
     }
-    if (!owner) return true; // not a signed-in name (or a different source in strict mode)
-    const auto key = std::make_tuple(GameKey(owner->title), owner->lobby, npid);
+    if (!owner) {
+        // Not a signed-in name, or a name whose UDP source is not its TCP address. Both are
+        // dropped silently towards the client (an unauthenticated datagram must not be answered),
+        // but the owner's counters remember why, and a rate-limited line says it out loud: this
+        // is the only way to tell "UDP is blocked" apart from "the NAT maps UDP and TCP to
+        // different public addresses" from the server log.
+        if (same_name && missed == UdpOwnerMiss::kOtherSource) {
+            ++same_name->udp_pings_dropped_source;
+            static uint64_t last_source_log = 0;
+            if (now > last_source_log + 10'000'000) {
+                LOG("STUN ping for %s came from %s:%u but that name signed in from %s; the "
+                    "binding needs both to be the same address (firewall, VPN split tunnel, or a "
+                    "NAT that maps UDP and TCP differently)",
+                    npid.c_str(), ip.c_str(), port, same_name->peer_ip.c_str());
+                last_source_log = now;
+            }
+        }
+        return true;
+    }
+    const auto key = std::make_tuple(GameKey(owner->title), kServerScope, npid);
     PurgeUdp(now);
 
     // A new client appends its per-session UDP token after the fixed 21-byte ping head. An older
@@ -2683,7 +3036,10 @@ bool HandleUdpOnce(platform::Socket sock) {
         (token_present && !token_valid) || (!token_present && owner->udp_token_capable);
     if (no_token_authority) {
         // The invalid datagram is dropped regardless; the per-source budget only rate-limits the
-        // warning. The victim's entry and bucket were never touched.
+        // warning. The victim's entry and bucket were never touched. The owner's counter records
+        // it: a ping from a replaced or stale session is a likely cause of a member that never
+        // gets a binding.
+        ++owner->udp_pings_dropped_token;
         AdmitInvalidPingSource(ip, now);
         return true;
     }
@@ -2697,6 +3053,7 @@ bool HandleUdpOnce(platform::Socket sock) {
         // endpoint exists, another source waits for the 120 s TTL instead of stealing it.
         // The datagram is dropped regardless; the per-source budget only rate-limits the warning.
         // The victim's entry/bucket are untouched.
+        ++owner->udp_pings_dropped_source;
         AdmitInvalidPingSource(ip, now);
         return true;
     }
@@ -2729,6 +3086,7 @@ bool HandleUdpOnce(platform::Socket sock) {
     entry.port = port;
     entry.client_ip = ip;
     entry.seen = now;
+    ++owner->udp_pings_accepted;
     if (token_valid) {
         entry.bound_token = ping_token;
     }
@@ -2801,6 +3159,8 @@ void HandleUdp(platform::Socket sock) {
 
 std::string SnapshotJson(bool detail) {
     size_t players = 0, rooms = g_rooms.size();
+    // Distinct sign-in code classes in use (operator information). `lobbies` counts how many kinds
+    // of code are in play, not how many room lists: there is exactly one room list per server.
     std::set<std::string> lobbies;
     for (const auto& [fd, c] : g_clients) {
         if (!c.authed) continue;
@@ -2821,6 +3181,7 @@ std::string SnapshotJson(bool detail) {
     j += ",\"upnp\":" + JsonQuote(UpnpMap::StateName());
     j += ",\"upnp_retry_in\":" + std::to_string(UpnpMap::RetryInSeconds());
     j += ",\"lobbies\":" + std::to_string(lobbies.size());
+    j += ",\"one_room_list\":true";
     j += ",\"totals\":{\"players\":" + std::to_string(players) +
          ",\"rooms\":" + std::to_string(rooms) + "}";
     // The arrays are personal data (names) and are only present when the operator asks for
@@ -2843,6 +3204,7 @@ std::string SnapshotJson(bool detail) {
             j += ",\"title\":" + JsonQuote(c.title);
             j += ",\"game\":" + JsonQuote(GameLabel(c.title));
             j += ",\"room_id\":" + std::to_string(c.room_id);
+            // "signed in with a strong code": operator information, not a list membership.
             j += ",\"lobby_set\":";
             j += c.lobby.empty() ? "false" : "true";
             j += "}";
@@ -3190,7 +3552,7 @@ void HttpRequest(platform::Socket fd, const std::string& request) {
         if (authority.empty()) {
             // Prefer the configured public URL (it may be a reverse proxy); otherwise use the
             // address already published to peers (--public-ip or UPnP).
-            const std::string public_ip = PublicIpForMembers();
+    const std::string public_ip = PublicIpForMembers();
             if (!public_ip.empty()) authority = public_ip + ":" + std::to_string(g_port);
         }
         const std::string link = JoinDeepLink(*code, authority);
@@ -3485,10 +3847,11 @@ const char* kUsage =
     "Secrets can also come from GVNET_PASSWORD and GVNET_STATUS_TOKEN (or the *-file options), so\n"
     "they do not appear in argv/ps. An explicit option wins over the environment.\n"
     "\n"
-    "Room codes: the game's sign-in token is a lobby code (A-Z and 0-9; case-insensitive, dashes and\n"
-    "spaces ignored); rooms, signaling, user info and friends are scoped to it. Empty = public for\n"
-    "LOCAL peers. INTERNET peers must present a strong (12 or 16 base32 character) code registered by a\n"
-    "LOCAL host signing in with it or at startup (--room-code/--room-codes-file/\n"
+    "Room codes: the game's sign-in token is a room code (A-Z and 0-9; case-insensitive, dashes and\n"
+    "spaces ignored). It admits an INTERNET client and nothing else: one server has ONE room list,\n"
+    "so rooms, signaling, user info and friends are server-wide whatever code was used. Empty = no\n"
+    "code (LOCAL only). INTERNET peers must present a strong (12 or 16 base32 character) code\n"
+    "registered by a LOCAL host signing in with it or at startup (--room-code/--room-codes-file/\n"
     "--generate-room-code); otherwise the connection is refused and closed. A detected container\n"
     "treats every peer as INTERNET; run the server natively for LAN play.\n";
 
@@ -3538,15 +3901,18 @@ void ReadSecretFile(const std::string& path, std::string& out, const char* what)
     out = value;
 }
 
-} // namespace
 
-#ifndef GVNET_TEST
-int main(int argc, char** argv) {
-    std::string platform_error;
-    if (!platform::Startup(&platform_error)) {
-        std::fprintf(stderr, "gvnet: %s\n", platform_error.c_str());
-        return 1;
-    }
+// ---- start-up, event loop and shutdown ----
+//
+// main() below is only a driver: parse the command line, resolve the configuration, bind the
+// sockets, run the poll loop, close everything. Each step is the code the driver used to
+// inline; the state it shares lives in the g_* globals above.
+
+// Rebinds argv from the native UTF-16 command line on Windows (the ANSI entry point can
+// misread non-ASCII --status-file/--password-file paths) and parses the options into the
+// configuration globals. Returns the exit code when start-up must stop, or nullopt to go on.
+std::optional<int> ParseArguments(int argc, char** argv, std::string& password_file,
+                                  std::string& status_token_file) {
 #ifdef _WIN32
     // The ANSI main() entry point can misread non-ASCII --status-file,
     // --password-file and --status-token-file paths. Rebuild argv from the
@@ -3562,7 +3928,6 @@ int main(int argc, char** argv) {
 #endif
     g_name = kDefaultServerName;
     g_started_unix = static_cast<uint32_t>(std::time(nullptr));
-    std::string password_file, status_token_file;
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
         const auto value = [&](const char* name) -> const char* {
@@ -3673,6 +4038,12 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+    return std::nullopt;
+}
+
+// Secrets (option > file > environment), the safe defaults, the container/internet notices and
+// the room-code registration. Returns 0 to continue, or the exit code when start-up must stop.
+int ResolveConfiguration(const std::string& password_file, const std::string& status_token_file) {
     // Secrets: explicit option > file > environment. The launcher should use the environment (or
     // a 0600 file) so they never appear in argv/ps or the systemd command line.
     if (g_password.empty() && !password_file.empty()) ReadSecretFile(password_file, g_password, "password");
@@ -3844,7 +4215,12 @@ int main(int argc, char** argv) {
             g_room_codes_file_code.clear();
         }
     }
+    return 0;
+}
 
+// Binds the matching TCP port and its UDP port + 1, then starts the UPnP mapper for a bind that
+// can be reached from the internet. Returns 0, or the exit code after shutting platform down.
+int OpenServerSockets(platform::Socket* listener_out, platform::Socket* udp_out) {
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(g_port);
@@ -3885,6 +4261,14 @@ int main(int argc, char** argv) {
     if (!g_name.empty()) LOG("name: %s", g_name.c_str());
     if (!g_password.empty()) LOG("a server password is required to sign in");
 
+    *listener_out = listener;
+    *udp_out = udp;
+    return 0;
+}
+
+// The optional read-only HTTP status endpoint: losing it must never stop online play, so only an
+// unusable --status-bind is fatal. Returns 0, or the exit code for that case.
+int OpenStatusEndpoint() {
     if (g_status_port) {
         sockaddr_in sa{};
         sa.sin_family = AF_INET;
@@ -3916,6 +4300,12 @@ int main(int argc, char** argv) {
         }
     }
 
+    return 0;
+}
+
+// The optional LAN discovery sockets: a unicast reply socket and a separate broadcast socket.
+// A failure disables that part of discovery and is reported, never fatal.
+void OpenDiscoverySockets() {
     if (g_announce) {
         g_discovery_fd = platform::CreateUdp();
         std::string discovery_error;
@@ -3957,202 +4347,222 @@ int main(int argc, char** argv) {
             }
         }
     }
+}
 
-    WriteStatusFile();
-    if (!platform::InstallTerminationHandler(OnStopSignal)) {
-        std::fprintf(stderr,
-                     "gvnet: warning: cannot install the stop handler; Ctrl+C may not stop "
-                     "cleanly\n");
+// Accepts one pending game connection and queues the protocol server-info frame.
+void AcceptClient(platform::Socket listener) {
+    sockaddr_in peer{};
+    std::string accept_error;
+    const platform::Socket fd = platform::Accept(listener, &peer, &accept_error);
+    if (!platform::IsValid(fd)) return;
+    const std::string ip = platform::IPv4ToString(peer.sin_addr);
+    const std::string source_key = SourceKey(ip);
+    const uint64_t now = NowUsec();
+    // Per-source connection rate. Hard-cap the table with LRU eviction; a botnet rotating
+    // addresses must not grow it without bound between time-based prunes.
+    auto bucket_it = g_accept_buckets.find(source_key);
+    if (bucket_it == g_accept_buckets.end()) {
+        if (g_accept_buckets.size() >= kMaxAcceptBuckets) {
+            auto oldest = std::min_element(
+                g_accept_buckets.begin(), g_accept_buckets.end(),
+                [](const auto& a, const auto& b) { return a.second.seen < b.second.seen; });
+            g_accept_buckets.erase(oldest);
+        }
+        bucket_it = g_accept_buckets.emplace(source_key, IpAcceptBucket{}).first;
     }
-    uint64_t next_announce = 0, next_status_file = NowUsec() + kStatusFileIntervalUsec;
+    IpAcceptBucket& bucket = bucket_it->second;
+    bucket.seen = now;
+    if (!bucket.bucket.Take(now, static_cast<double>(g_conn_rate_per_min) / 60.0,
+                            static_cast<double>(g_conn_burst))) {
+        platform::Close(fd);
+        return;
+    }
+    size_t same_source = 0, unauth = 0, unauth_source = 0;
+    for (const auto& [ofd, c] : g_clients) {
+        if (c.source_key == source_key) ++same_source;
+        if (!c.authed) {
+            ++unauth;
+            if (c.source_key == source_key) ++unauth_source;
+        }
+    }
+    if (g_clients.size() >= g_max_clients || same_source >= g_max_clients_per_ip ||
+        unauth >= g_max_unauth_clients || unauth_source >= g_max_unauth_per_source) {
+        platform::Close(fd);
+        return;
+    }
+    if (!platform::SetNonBlocking(fd, &accept_error)) {
+        std::fprintf(stderr, "gvnet: accepted client cannot be non-blocking: %s\n",
+                     accept_error.c_str());
+        platform::Close(fd);
+        return;
+    }
+    if (!platform::SetNoDelay(fd, &accept_error)) {
+        std::fprintf(stderr, "gvnet: accepted client cannot set TCP_NODELAY: %s\n",
+                     accept_error.c_str());
+    }
+    Client c;
+    c.fd = fd;
+    c.peer_ip = ip;
+    c.source_key = source_key;
+    c.source = (g_all_peers_internet || g_container_source_guard)
+                   ? SourceClass::Internet
+                   : g_source_classifier.Classify(ip, now);
+    c.accepted = now;
+    c.last_rx = now;
+    g_clients[fd] = c;
+    std::string version;
+    PutLE(version, kProtocolVersion, 4);
+    SendRaw(fd, Packet(ServerInfo, 0, 0, version));
+}
 
-    const auto accept_client = [&] {
-        sockaddr_in peer{};
-        std::string accept_error;
-        const platform::Socket fd = platform::Accept(listener, &peer, &accept_error);
-        if (!platform::IsValid(fd)) return;
-        const std::string ip = platform::IPv4ToString(peer.sin_addr);
-        const std::string source_key = SourceKey(ip);
-        const uint64_t now = NowUsec();
-        // Per-source connection rate. Hard-cap the table with LRU eviction; a botnet rotating
-        // addresses must not grow it without bound between time-based prunes.
-        auto bucket_it = g_accept_buckets.find(source_key);
-        if (bucket_it == g_accept_buckets.end()) {
-            if (g_accept_buckets.size() >= kMaxAcceptBuckets) {
-                auto oldest = std::min_element(
-                    g_accept_buckets.begin(), g_accept_buckets.end(),
-                    [](const auto& a, const auto& b) { return a.second.seen < b.second.seen; });
-                g_accept_buckets.erase(oldest);
-            }
-            bucket_it = g_accept_buckets.emplace(source_key, IpAcceptBucket{}).first;
-        }
-        IpAcceptBucket& bucket = bucket_it->second;
-        bucket.seen = now;
-        if (!bucket.bucket.Take(now, static_cast<double>(g_conn_rate_per_min) / 60.0,
-                                static_cast<double>(g_conn_burst))) {
-            platform::Close(fd);
-            return;
-        }
-        size_t same_source = 0, unauth = 0, unauth_source = 0;
-        for (const auto& [ofd, c] : g_clients) {
-            if (c.source_key == source_key) ++same_source;
-            if (!c.authed) {
-                ++unauth;
-                if (c.source_key == source_key) ++unauth_source;
-            }
-        }
-        if (g_clients.size() >= g_max_clients || same_source >= g_max_clients_per_ip ||
-            unauth >= g_max_unauth_clients || unauth_source >= g_max_unauth_per_source) {
-            platform::Close(fd);
-            return;
-        }
-        if (!platform::SetNonBlocking(fd, &accept_error)) {
-            std::fprintf(stderr, "gvnet: accepted client cannot be non-blocking: %s\n",
-                         accept_error.c_str());
-            platform::Close(fd);
-            return;
-        }
-        if (!platform::SetNoDelay(fd, &accept_error)) {
-            std::fprintf(stderr, "gvnet: accepted client cannot set TCP_NODELAY: %s\n",
-                         accept_error.c_str());
-        }
-        Client c;
-        c.fd = fd;
-        c.peer_ip = ip;
-        c.source_key = source_key;
-        c.source = (g_all_peers_internet || g_container_source_guard)
-                       ? SourceClass::Internet
-                       : g_source_classifier.Classify(ip, now);
-        c.accepted = now;
-        c.last_rx = now;
-        g_clients[fd] = c;
-        std::string version;
-        PutLE(version, kProtocolVersion, 4);
-        SendRaw(fd, Packet(ServerInfo, 0, 0, version));
+// Waits up to 500 ms for socket activity and dispatches it. Returns false when poll fails and
+// the loop must end.
+enum class PollResult { kOk, kInterrupted, kFailed };
+
+PollResult PollOnce(platform::Socket listener, platform::Socket udp) {
+    std::string error;
+    std::vector<platform::PollItem> fds;
+    const auto poll_for = [&](platform::Socket fd, bool read, bool write) {
+        platform::PollItem item;
+        item.fd = fd;
+        item.want_read = read;
+        item.want_write = write;
+        fds.push_back(item);
     };
-
-    while (!g_stop.IsSet()) {
-        std::vector<platform::PollItem> fds;
-        const auto poll_for = [&](platform::Socket fd, bool read, bool write) {
-            platform::PollItem item;
-            item.fd = fd;
-            item.want_read = read;
-            item.want_write = write;
-            fds.push_back(item);
-        };
-        poll_for(listener, true, false);
-        poll_for(udp, true, false);
-        if (platform::IsValid(g_status_listener)) poll_for(g_status_listener, true, false);
-        if (platform::IsValid(g_discovery_fd)) poll_for(g_discovery_fd, true, false);
-        for (const auto& [fd, c] : g_clients) poll_for(fd, true, !c.out.empty());
-        for (const auto& [fd, h] : g_http) poll_for(fd, true, !h.out.empty());
-        int poll_error = 0;
-        if (!platform::Poll(fds, 500, &poll_error, &error)) {
-            if (platform::Interrupted(poll_error)) continue;
-            std::fprintf(stderr, "gvnet: poll: %s\n", error.c_str());
-            break;
-        }
-        for (const platform::PollItem& p : fds) {
-            if (!p.readable && !p.writable && !p.error && !p.hangup) continue;
-            if (p.fd == listener) {
-                accept_client();
-            } else if (p.fd == udp) {
-                HandleUdp(udp);
-            } else if (p.fd == g_status_listener) {
-                HttpAccept(g_status_listener);
-            } else if (p.fd == g_discovery_fd) {
-                HandleDiscovery(g_discovery_fd);
-            } else if (g_http.count(p.fd)) {
-                if (p.writable) FlushHttp(p.fd);
-                if (p.readable || p.hangup || p.error) HttpRead(p.fd);
-            } else {
-                const auto it = g_clients.find(p.fd);
-                if (it == g_clients.end()) continue;
-                Client& c = it->second;
-                if (p.readable || p.hangup || p.error) {
-                    char buf[65536];
-                    const int n = platform::Recv(p.fd, buf, sizeof(buf));
-                    if (n < 0 && platform::WouldBlock(platform::GetSocketError())) {
-                        // spurious readable, nothing to do
-                    } else if (n <= 0) {
-                        Disconnect(p.fd);
-                        continue;
-                    } else {
-                        const uint64_t now_rx = NowUsec();
-                        c.last_rx = now_rx;
-                        c.in.append(buf, static_cast<size_t>(n));
-                        bool bad = false;
-                        while (c.in.size() >= kHeaderSize) {
-                            const uint32_t size = static_cast<uint32_t>(GetLE(c.in.data() + 3, 4));
-                            if (size < kHeaderSize || size > kMaxPacket) { bad = true; break; }
-                            if (c.in.size() < size) break;
-                            const uint16_t cmd = static_cast<uint16_t>(GetLE(c.in.data() + 1, 2));
-                            const uint64_t id = GetLE(c.in.data() + 7, 8);
-                            const std::string payload = c.in.substr(kHeaderSize, size - kHeaderSize);
-                            c.in.erase(0, size);
-                            if (!c.cmd_bucket.Take(now_rx, static_cast<double>(g_cmd_rate_per_sec),
-                                                   static_cast<double>(g_cmd_burst))) {
-                                LOG("%s: command rate limit exceeded; disconnecting",
-                                    c.peer_ip.c_str());
-                                c.dead = true;
-                                c.out.clear();
-                                c.in.clear();
-                                platform::ShutdownBoth(c.fd);
-                                break;
-                            }
-                            Handle(c, cmd, id, payload);
-                            // The handler may have dropped this client (parse/allocation
-                            // failure); do not parse frames already buffered after it.
-                            if (c.dead || g_clients.find(p.fd) == g_clients.end()) break;
+    poll_for(listener, true, false);
+    poll_for(udp, true, false);
+    if (platform::IsValid(g_status_listener)) poll_for(g_status_listener, true, false);
+    if (platform::IsValid(g_discovery_fd)) poll_for(g_discovery_fd, true, false);
+    for (const auto& [fd, c] : g_clients) poll_for(fd, true, !c.out.empty());
+    for (const auto& [fd, h] : g_http) poll_for(fd, true, !h.out.empty());
+    int poll_error = 0;
+    if (!platform::Poll(fds, 500, &poll_error, &error)) {
+        if (platform::Interrupted(poll_error)) return PollResult::kInterrupted;
+        std::fprintf(stderr, "gvnet: poll: %s\n", error.c_str());
+        return PollResult::kFailed;
+    }
+    for (const platform::PollItem& p : fds) {
+        if (!p.readable && !p.writable && !p.error && !p.hangup) continue;
+        if (p.fd == listener) {
+            AcceptClient(listener);
+        } else if (p.fd == udp) {
+            HandleUdp(udp);
+        } else if (p.fd == g_status_listener) {
+            HttpAccept(g_status_listener);
+        } else if (p.fd == g_discovery_fd) {
+            HandleDiscovery(g_discovery_fd);
+        } else if (g_http.count(p.fd)) {
+            if (p.writable) FlushHttp(p.fd);
+            if (p.readable || p.hangup || p.error) HttpRead(p.fd);
+        } else {
+            const auto it = g_clients.find(p.fd);
+            if (it == g_clients.end()) continue;
+            Client& c = it->second;
+            if (p.readable || p.hangup || p.error) {
+                char buf[65536];
+                const int n = platform::Recv(p.fd, buf, sizeof(buf));
+                if (n < 0 && platform::WouldBlock(platform::GetSocketError())) {
+                    // spurious readable, nothing to do
+                } else if (n <= 0) {
+                    Disconnect(p.fd);
+                    continue;
+                } else {
+                    const uint64_t now_rx = NowUsec();
+                    c.last_rx = now_rx;
+                    c.in.append(buf, static_cast<size_t>(n));
+                    bool bad = false;
+                    while (c.in.size() >= kHeaderSize) {
+                        const uint32_t size = static_cast<uint32_t>(GetLE(c.in.data() + 3, 4));
+                        if (size < kHeaderSize || size > kMaxPacket) { bad = true; break; }
+                        if (c.in.size() < size) break;
+                        const uint16_t cmd = static_cast<uint16_t>(GetLE(c.in.data() + 1, 2));
+                        const uint64_t id = GetLE(c.in.data() + 7, 8);
+                        const std::string payload = c.in.substr(kHeaderSize, size - kHeaderSize);
+                        c.in.erase(0, size);
+                        if (!c.cmd_bucket.Take(now_rx, static_cast<double>(g_cmd_rate_per_sec),
+                                               static_cast<double>(g_cmd_burst))) {
+                            LOG("%s: command rate limit exceeded; disconnecting",
+                                c.peer_ip.c_str());
+                            c.dead = true;
+                            c.out.clear();
+                            c.in.clear();
+                            platform::ShutdownBoth(c.fd);
+                            break;
                         }
-                        if (bad) { Disconnect(p.fd); continue; }
+                        Handle(c, cmd, id, payload);
+                        // The handler may have dropped this client (parse/allocation
+                        // failure); do not parse frames already buffered after it.
+                        if (c.dead || g_clients.find(p.fd) == g_clients.end()) break;
                     }
+                    if (bad) { Disconnect(p.fd); continue; }
                 }
-                if (p.writable) FlushClient(c);
-                if (c.dead) Disconnect(p.fd);
             }
+            if (p.writable) FlushClient(c);
+            if (c.dead) Disconnect(p.fd);
         }
-        const uint64_t now = NowUsec();
-        // Clients killed by an overflowing output queue (a notification path, not their own fd).
-        std::vector<platform::Socket> dead;
-        for (const auto& [fd, c] : g_clients)
-            if (c.dead) dead.push_back(fd);
-        for (const platform::Socket fd : dead) Disconnect(fd);
-        // Idle limits: an unauthenticated socket is cheap to cycle; a signed-in game is given the
-        // configured slack so a quiet lobby is not kicked by mistake.
-        for (const auto& [fd, c] : g_clients) {
-            if (!c.authed) {
-                // The login deadline starts at accept and is never extended by traffic, so a
-                // slow trickle of partial frames cannot keep an unauthenticated slot forever.
-                if (now > c.accepted + static_cast<uint64_t>(g_login_timeout_sec) * 1'000'000ull ||
-                    now > c.last_rx + kUnauthenticatedTimeoutUsec) {
-                    dead.push_back(fd);
-                }
-            } else if (g_idle_timeout_sec &&
-                       now > c.last_rx + static_cast<uint64_t>(g_idle_timeout_sec) * 1'000'000ull) {
+    }
+    return PollResult::kOk;
+}
+
+// Time-based work: dead and idle clients, HTTP request timeouts, expired UDP bindings, the LAN
+// announcement and the status file.
+void RunMaintenance(uint64_t* next_announce, uint64_t* next_status_file) {
+    const uint64_t now = NowUsec();
+    // Clients killed by an overflowing output queue (a notification path, not their own fd).
+    std::vector<platform::Socket> dead;
+    for (const auto& [fd, c] : g_clients)
+        if (c.dead) dead.push_back(fd);
+    for (const platform::Socket fd : dead) Disconnect(fd);
+    // Idle limits: an unauthenticated socket is cheap to cycle; a signed-in game is given the
+    // configured slack so a quiet lobby is not kicked by mistake.
+    for (const auto& [fd, c] : g_clients) {
+        if (!c.authed) {
+            // The login deadline starts at accept and is never extended by traffic, so a
+            // slow trickle of partial frames cannot keep an unauthenticated slot forever.
+            if (now > c.accepted + static_cast<uint64_t>(g_login_timeout_sec) * 1'000'000ull ||
+                now > c.last_rx + kUnauthenticatedTimeoutUsec) {
                 dead.push_back(fd);
             }
-        }
-        for (const platform::Socket fd : dead) Disconnect(fd);
-        for (auto it = g_http.begin(); it != g_http.end();) {
-            if (now > it->second.deadline) {
-                platform::Close(it->first);
-                it = g_http.erase(it);
-            } else {
-                ++it;
-            }
-        }
-        PurgeUdp(now);
-        if (g_announce && platform::IsValid(g_announce_fd) && now >= next_announce) {
-            Announce(g_announce_fd);
-            next_announce = now + kAnnounceIntervalUsec;
-        }
-        if (!g_status_file.empty() && now >= next_status_file) {
-            WriteStatusFile();
-            next_status_file = now + kStatusFileIntervalUsec;
+        } else if (g_idle_timeout_sec &&
+                   now > c.last_rx + static_cast<uint64_t>(g_idle_timeout_sec) * 1'000'000ull) {
+            dead.push_back(fd);
         }
     }
+    for (const platform::Socket fd : dead) Disconnect(fd);
+    ReleaseUnresumedSeats(now);
+    for (auto it = g_http.begin(); it != g_http.end();) {
+        if (now > it->second.deadline) {
+            platform::Close(it->first);
+            it = g_http.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    PurgeUdp(now);
+    if (g_announce && platform::IsValid(g_announce_fd) && now >= *next_announce) {
+        Announce(g_announce_fd);
+        *next_announce = now + kAnnounceIntervalUsec;
+    }
+    if (!g_status_file.empty() && now >= *next_status_file) {
+        WriteStatusFile();
+        *next_status_file = now + kStatusFileIntervalUsec;
+    }
+}
 
+// Runs the poll/dispatch loop until the stop flag is set.
+void RunEventLoop(platform::Socket listener, platform::Socket udp) {
+    uint64_t next_announce = 0, next_status_file = NowUsec() + kStatusFileIntervalUsec;
+    while (!g_stop.IsSet()) {
+        const PollResult polled = PollOnce(listener, udp);
+        if (polled == PollResult::kFailed) break;
+        // An interrupted poll goes straight back to the stop check, as the inline loop did.
+        if (polled == PollResult::kInterrupted) continue;
+        RunMaintenance(&next_announce, &next_status_file);
+    }
+}
+
+// Closes every socket and removes the status file.
+void Shutdown(platform::Socket listener, platform::Socket udp) {
     LOG("shutting down");
     UpnpMap::Stop();
     for (const auto& [fd, c] : g_clients) platform::Close(fd);
@@ -4169,2745 +4579,41 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "gvnet: warning: could not remove the stop handler\n");
     }
     platform::Cleanup();
+}
+
+} // namespace
+
+#ifndef GVNET_TEST
+int main(int argc, char** argv) {
+    std::string platform_error;
+    if (!platform::Startup(&platform_error)) {
+        std::fprintf(stderr, "gvnet: %s\n", platform_error.c_str());
+        return 1;
+    }
+    std::string password_file, status_token_file;
+    if (const std::optional<int> code =
+            ParseArguments(argc, argv, password_file, status_token_file)) {
+        return *code;
+    }
+    if (const int code = ResolveConfiguration(password_file, status_token_file)) return code;
+    platform::Socket listener = platform::kInvalidSocket;
+    platform::Socket udp = platform::kInvalidSocket;
+    if (const int code = OpenServerSockets(&listener, &udp)) return code;
+    if (const int code = OpenStatusEndpoint()) return code;
+    OpenDiscoverySockets();
+
+    WriteStatusFile();
+    if (!platform::InstallTerminationHandler(OnStopSignal)) {
+        std::fprintf(stderr,
+                     "gvnet: warning: cannot install the stop handler; Ctrl+C may not stop "
+                     "cleanly\n");
+    }
+    RunEventLoop(listener, udp);
+    Shutdown(listener, udp);
     return 0;
 }
 #else
-// -DGVNET_TEST: predicate checks for the pieces with no network path (security filters, code
-// parsing). Built by the standalone CMake project; not part of the normal binary.
-int main() {
-    std::string platform_error;
-    if (!platform::Startup(&platform_error)) {
-        std::printf("FAIL: platform startup: %s\n", platform_error.c_str());
-        return 1;
-    }
-    int failures = 0;
-
-    // Internet peers must be told the host's public IPv4 for a LAN member, because the private
-    // address is not routable to them. LAN↔LAN and internet↔internet are unchanged; the port is
-    // always preserved.
-    {
-        Member lan;
-        lan.npid = "lan-host";
-        lan.member_id = 1;
-        lan.addr = "192.0.2.10";
-        lan.port = 3658;
-        lan.endpoint_seen = NowUsec();
-        lan.source = SourceClass::Local;
-        Member net;
-        net.npid = "net-peer";
-        net.member_id = 2;
-        net.addr = "198.51.100.20";
-        net.port = 62117;
-        net.endpoint_seen = NowUsec();
-        net.source = SourceClass::Internet;
-        Client lan_client;
-        lan_client.source = SourceClass::Local;
-        Client net_client;
-        net_client.source = SourceClass::Internet;
-
-        g_public_ip = "203.0.113.10";
-        const auto lan_seen_by_net = MemberData(lan, net_client);
-        const auto lan_seen_by_lan = MemberData(lan, lan_client);
-        const auto net_seen_by_net = MemberData(net, net_client);
-        if (lan_seen_by_net.addr() != "203.0.113.10" || lan_seen_by_net.port() != 3658) {
-            std::printf("FAIL LAN member not replaced with public IP for internet peer\n");
-            ++failures;
-        }
-        if (lan_seen_by_lan.addr() != "192.0.2.10") {
-            std::printf("FAIL LAN member address changed for LAN peer\n");
-            ++failures;
-        }
-        if (net_seen_by_net.addr() != "198.51.100.20" || net_seen_by_net.port() != 62117) {
-            std::printf("FAIL internet member address changed for internet peer\n");
-            ++failures;
-        }
-        g_public_ip.clear();
-        const auto redacted = MemberData(lan, net_client);
-        if (!redacted.addr().empty() || redacted.port() != 0) {
-            std::printf("FAIL unknown public IP must redact the LAN member for internet peers\n");
-            ++failures;
-        }
-    }
-
-    // A member's endpoint is captured when it joins, but the STUN ping that registers it can
-    // arrive afterwards. The server must publish the live binding then (the 2026-12-06 playtest
-    // handed every peer `member=<id>` with port 0 and they all stalled), and must never invent a
-    // port when it has none.
-    {
-        Member member;
-        member.npid = "late-ping";
-        member.member_id = 3;
-        member.addr = "198.51.100.30";
-        member.port = 0; // joined before its first STUN ping
-        member.source = SourceClass::Internet;
-        Client reader;
-        reader.source = SourceClass::Internet;
-        reader.title = "CUSA18758";
-        reader.lobby = "";
-        const auto key = std::make_tuple(GameKey(reader.title), reader.lobby, member.npid);
-        g_udp.erase(key);
-
-        if (MemberData(member, reader).port() != 0) {
-            std::printf("FAIL member with no UDP binding must publish port 0, not a guess\n");
-            ++failures;
-        }
-        if (MemberData(member, reader).addr() != "198.51.100.30") {
-            std::printf("FAIL member without a binding must keep its join-time address\n");
-            ++failures;
-        }
-
-        UdpEntry binding;
-        binding.ip = "203.0.113.77";
-        binding.port = 43210;
-        binding.seen = NowUsec();
-        g_udp[key] = binding;
-        const auto live = MemberData(member, reader);
-        if (live.addr() != "203.0.113.77" || live.port() != 43210) {
-            std::printf("FAIL member endpoint must come from the live UDP binding\n");
-            ++failures;
-        }
-        // The stale join-time port must not win over the live binding, and the live binding must
-        // not win once it is gone (a member that left the UDP table keeps its last room copy).
-        member.addr = "198.51.100.31";
-        member.port = 3658;
-        member.endpoint_seen = NowUsec();
-        const auto live_still = MemberData(member, reader);
-        if (live_still.addr() != "203.0.113.77" || live_still.port() != 43210) {
-            std::printf("FAIL live UDP binding must win over a stale room endpoint\n");
-            ++failures;
-        }
-        // A binding older than kBindingFreshUsec is not published, even if it is still in the
-        // table: the room copy follows the same freshness rule as the join path. With both the
-        // live binding and the room copy stale, only the address is published.
-        const uint64_t stale_seen =
-            NowUsec() > kBindingFreshUsec ? NowUsec() - kBindingFreshUsec - 1 : 1;
-        binding.seen = stale_seen;
-        member.endpoint_seen = stale_seen;
-        g_udp[key] = binding;
-        const auto stale_live = MemberData(member, reader);
-        if (stale_live.port() != 0) {
-            std::printf("FAIL a stale live binding must publish port 0\n");
-            ++failures;
-        }
-        g_udp.erase(key);
-        member.endpoint_seen = NowUsec();
-        const auto fallback = MemberData(member, reader);
-        if (fallback.addr() != "198.51.100.31" || fallback.port() != 3658) {
-            std::printf("FAIL join-time endpoint used when no live binding exists\n");
-            ++failures;
-        }
-    }
-
-    // A LOCAL member's live address must never be published to an INTERNET recipient when the
-    // host has no public address (--no-upnp and no --public-ip): redact the address and the port
-    // instead of leaking a current LAN-IP:port.
-    {
-        Member member;
-        member.npid = "lan-live";
-        member.member_id = 6;
-        member.addr = "192.0.2.60";
-        member.port = 3658;
-        member.source = SourceClass::Local;
-        Client reader;
-        reader.source = SourceClass::Internet;
-        reader.title = "CUSA18758";
-        reader.lobby = "";
-        const auto key = std::make_tuple(GameKey(reader.title), reader.lobby, member.npid);
-
-        UdpEntry binding;
-        binding.ip = "192.0.2.61";
-        binding.port = 41111;
-        binding.seen = NowUsec();
-        g_udp[key] = binding;
-        g_public_ip.clear();
-        const auto redacted = MemberData(member, reader);
-        if (!redacted.addr().empty() || redacted.port() != 0) {
-            std::printf("FAIL LAN member live endpoint leaked to internet without public IP\n");
-            ++failures;
-        }
-        // A LAN recipient still sees the live LAN endpoint.
-        Client lan_reader;
-        lan_reader.source = SourceClass::Local;
-        lan_reader.title = reader.title;
-        lan_reader.lobby = reader.lobby;
-        const auto visible = MemberData(member, lan_reader);
-        if (visible.addr() != "192.0.2.61" || visible.port() != 41111) {
-            std::printf("FAIL LAN recipient must keep the live LAN endpoint\n");
-            ++failures;
-        }
-        // With a public address the internet recipient gets it, same port.
-        g_public_ip = "203.0.113.10";
-        const auto mapped = MemberData(member, reader);
-        if (mapped.addr() != "203.0.113.10" || mapped.port() != 41111) {
-            std::printf("FAIL public address must replace the LAN endpoint\n");
-            ++failures;
-        }
-        g_public_ip.clear();
-        g_udp.erase(key);
-    }
-
-    // UPnP external-address classification: a private-IP IGD (double NAT) and every non-public
-    // answer are refused; a documentation address is accepted only in the test build.
-    {
-        struct Case {
-            int valid;
-            const char* text;
-            bool allow_docs;
-            bool want;
-        };
-        const Case cases[] = {
-            {2, "203.0.113.10", true, false},
-            {1, "", false, false},
-            {1, "not-an-ip", false, false},
-            {1, "127.0.0.1", false, false},
-            {1, "10.1.2.3", false, false},
-            {1, "100.64.0.1", false, false},
-            {1, "169.254.1.1", false, false},
-            {1, "224.0.0.1", false, false},
-            {1, "255.255.255.255", false, false},
-            {1, "203.0.113.10", false, false},
-            {1, "203.0.113.10", true, true},
-            {1, "1.1.1.1", false, true},
-            {0, "1.1.1.1", false, false},
-            {3, "1.1.1.1", false, false},
-        };
-        for (const auto& c : cases) {
-            if (UpnpMap::ExternalAddressUsable(c.valid, c.text, c.allow_docs) != c.want) {
-                std::printf("FAIL UPnP external address valid=%d text=%s allow_docs=%d\n", c.valid,
-                            c.text, c.allow_docs ? 1 : 0);
-                ++failures;
-            }
-        }
-    }
-
-    // UPnP retry policy and WAN classification. The mapper retries 5/15/60 s then every 5 min,
-    // and renews before half the lease; the launcher reads both /status values.
-    {
-        const unsigned want[] = {5, 15, 60, 300, 300, 300};
-        for (unsigned attempt = 0; attempt < sizeof(want) / sizeof(want[0]); ++attempt) {
-            if (UpnpMap::RetryDelaySeconds(attempt) != want[attempt]) {
-                std::printf("FAIL UPnP retry attempt %u = %u\n", attempt,
-                            UpnpMap::RetryDelaySeconds(attempt));
-                ++failures;
-            }
-        }
-        if (UpnpMap::RenewIntervalSeconds(3600, 1800) != 1800 ||
-            UpnpMap::RenewIntervalSeconds(60, 55) != 30 ||
-            UpnpMap::RenewIntervalSeconds(1, 1) != 1) {
-            std::printf("FAIL UPnP renewal interval %u/%u\n",
-                        UpnpMap::RenewIntervalSeconds(60, 55),
-                        UpnpMap::RenewIntervalSeconds(3600, 1800));
-            ++failures;
-        }
-        struct WanCase {
-            const char* text;
-            const char* want;
-        };
-        const WanCase wan_cases[] = {
-            {"203.0.113.10", "unknown"}, {"1.1.1.1", "public"},
-            {"192.168.1.1", "private"},  {"10.0.0.1", "private"},
-            {"100.64.0.1", "cgnat"},     {"100.127.255.254", "cgnat"},
-            {"100.128.0.1", "public"},   {"224.0.0.1", "unknown"},
-            {"198.18.0.1", "unknown"},   {"192.0.2.1", "unknown"},
-            {"255.255.255.255", "unknown"}, {"not-an-ip", "unknown"},
-        };
-        for (const auto& c : wan_cases) {
-            if (std::strcmp(UpnpMap::AddressClass(c.text), c.want) != 0) {
-                std::printf("FAIL WAN class %s = %s (want %s)\n", c.text,
-                            UpnpMap::AddressClass(c.text), c.want);
-                ++failures;
-            }
-        }
-    }
-
-    // The server mapper accepts a control URL only on the description's private-LAN host:port.
-    {
-        const auto check_control = [&](const char* desc, const char* control, bool want) {
-            if (UpnpMap::ControlUrlConfined(desc, control) != want) {
-                std::printf("FAIL control URL confinement desc=%s control=%s\n", desc, control);
-                ++failures;
-            }
-        };
-        check_control("http://192.168.1.1:5000/root.xml", "http://192.168.1.1:5000/ctl/ip", true);
-        check_control("http://192.168.1.1:5000/root.xml", "http://10.0.0.9:5000/ctl/ip", false);
-        check_control("http://192.168.1.1:5000/root.xml", "http://192.168.1.1:5001/ctl/ip", false);
-        check_control("http://8.8.8.8/root.xml", "http://8.8.8.8/ctl/ip", false);
-        check_control("http://router/root.xml", "http://router/ctl/ip", false);
-        check_control("https://192.168.1.1/root.xml", "https://192.168.1.1/ctl/ip", false);
-        const auto check_client = [&](const char* client, const char* desc, const char* lan,
-                                      bool want) {
-            if (UpnpMap::ConflictMayReplace(client, desc, lan) != want) {
-                std::printf("FAIL conflict client=%s desc=%s lan=%s\n",
-                            client ? client : "(null)", desc ? desc : "(null)", lan);
-                ++failures;
-            }
-        };
-        check_client("192.168.1.5", "exmbo", "192.168.1.5", true);
-        check_client("192.168.1.5", "other", "192.168.1.5", false);
-        check_client("192.168.1.6", "exmbo", "192.168.1.5", false);
-        check_client(nullptr, "exmbo", "192.168.1.5", false);
-        const auto check_lan = [&](const char* text, bool want) {
-            if (UpnpMap::IsPrivateLanIPv4(text) != want) {
-                std::printf("FAIL private LAN %s\n", text);
-                ++failures;
-            }
-        };
-        check_lan("10.1.2.3", true);
-        check_lan("172.16.0.1", true);
-        check_lan("192.168.1.1", true);
-        check_lan("169.254.1.1", true);
-        check_lan("100.64.0.1", false);
-        check_lan("8.8.8.8", false);
-        check_lan("127.0.0.1", false);
-        check_lan("not-an-ip", false);
-    }
-
-    // /shutdown: header parsing stops at the blank line, and Host/Origin are loopback-only.
-    {
-        const std::string body_token =
-            "POST /shutdown HTTP/1.1\r\nHost: 127.0.0.1:31336\r\n\r\n"
-            "Authorization: Bearer body-token\r\n";
-        if (!HeaderValue(body_token, "authorization").empty()) {
-            std::printf("FAIL HeaderValue read a body line as a header\n");
-            ++failures;
-        }
-        const std::string header_token =
-            "POST /shutdown HTTP/1.1\r\nHost: 127.0.0.1:31336\r\n"
-            "Authorization: Bearer header-token\r\n\r\nbody";
-        if (HeaderValue(header_token, "authorization") != "Bearer header-token") {
-            std::printf("FAIL HeaderValue missed the real Authorization header\n");
-            ++failures;
-        }
-        if (!HeaderPresent("POST /shutdown HTTP/1.1\r\nOrigin: \r\n\r\n", "origin")) {
-            std::printf("FAIL an empty Origin header was not detected\n");
-            ++failures;
-        }
-        if (HeaderPresent("POST /shutdown HTTP/1.1\r\nHost: 127.0.0.1:31336\r\n\r\n"
-                          "Origin: http://evil.example\r\n",
-                          "origin")) {
-            std::printf("FAIL HeaderPresent read a body line as a header\n");
-            ++failures;
-        }
-        const auto check_host = [&](const char* host, bool want) {
-            if (ShutdownHostAllowed(host, 31336) != want) {
-                std::printf("FAIL shutdown Host %s\n", host);
-                ++failures;
-            }
-        };
-        check_host("127.0.0.1:31336", true);
-        check_host("localhost:31336", true);
-        check_host("127.0.0.1", false);
-        check_host("127.0.0.1:31337", false);
-        check_host("evil.example:31336", false);
-        check_host("", false);
-    }
-
-    // --all-peers-internet disables the rewrite; the startup warning must say so plainly.
-    {
-        const char* warning = AllPeersInternetWarning();
-        if (warning == nullptr || std::strstr(warning, "not rewritten") == nullptr ||
-            std::strstr(warning, "LAN members") == nullptr) {
-            std::printf("FAIL --all-peers-internet warning does not name the disabled rewrite\n");
-            ++failures;
-        }
-    }
-
-#ifdef _WIN32
-    {
-        // A Win64 SOCKET above 31 bits must survive the HTTP helper lookup. This
-        // uses the queue path only (no real send), so it runs without a socket.
-        const auto high = static_cast<platform::Socket>(uintptr_t{1} << 40);
-        g_http[high] = HttpConn{};
-        HttpSend(high, 200, "OK", "text/plain", "x");
-        const auto it = g_http.find(high);
-        if (it == g_http.end() || it->second.out.empty()) {
-            std::printf("FAIL high SOCKET was truncated by HttpSend\n");
-            ++failures;
-        }
-        g_http.erase(high);
-    }
-#endif
-    const auto check_discovery = [&](const char* text, bool want) {
-        in_addr a{};
-        if (!platform::ParseIPv4(text, &a)) { std::printf("FAIL parse %s\n", text); ++failures; return; }
-        const bool got = DiscoverySourceAllowed(a);
-        if (got != want) {
-            std::printf("FAIL discovery %s -> %d (want %d)\n", text, got, want);
-            ++failures;
-        }
-    };
-    check_discovery("127.0.0.1", true);
-    check_discovery("127.255.255.254", true);
-    check_discovery("10.1.2.3", true);
-    check_discovery("172.16.0.1", true);
-    check_discovery("172.31.255.255", true);
-    check_discovery("172.32.0.1", false);
-    check_discovery("192.168.1.20", true);
-    check_discovery("169.254.1.1", true);
-    check_discovery("100.64.0.1", true);
-    check_discovery("100.127.255.255", true);
-    check_discovery("100.128.0.1", false);
-    check_discovery("8.8.8.8", false);
-    check_discovery("1.1.1.1", false);
-    check_discovery("0.0.0.0", false);
-
-    // S3 discovery reply destination: only a unicast source is answered. A subnet broadcast
-    // (or its network address) must be dropped before a reply is built.
-    const auto make_iface = [](const char* ip, unsigned prefix) {
-        platform::InterfaceBroadcast iface;
-        iface.ip = ip;
-        iface.prefix = prefix;
-        in_addr a{};
-        if (platform::ParseIPv4(ip, &a)) {
-            const uint32_t mask = prefix == 0 ? 0u
-                                 : prefix >= 32 ? 0xFFFFFFFFu
-                                                : (0xFFFFFFFFu << (32 - prefix));
-            iface.broadcast.s_addr = htonl((ntohl(a.s_addr) & mask) | ~mask);
-        }
-        return iface;
-    };
-    const std::vector<platform::InterfaceBroadcast> local_nets = {
-        make_iface("192.168.1.1", 24), make_iface("10.0.0.5", 16),
-        make_iface("172.16.5.1", 28), make_iface("100.64.0.1", 10),
-        make_iface("100.100.100.5", 32),
-        // /31 (RFC 3021) and /30 boundaries. make_iface computes a Windows-style broadcast for
-        // the /31 entries, which is exactly the case the prefix > 30 skip must handle.
-        make_iface("198.18.0.0", 31), make_iface("192.168.1.2", 31),
-        make_iface("172.20.0.5", 30)};
-    const auto check_unicast = [&](const char* text, unsigned short port, bool want) {
-        sockaddr_in a{};
-        a.sin_family = AF_INET;
-        a.sin_port = htons(port);
-        if (!platform::ParseIPv4(text, &a.sin_addr)) {
-            std::printf("FAIL unicast parse %s\n", text);
-            ++failures;
-            return;
-        }
-        const bool got = DiscoverySourceIsUnicast(a, local_nets);
-        if (got != want) {
-            std::printf("FAIL unicast %s:%u -> %d (want %d)\n", text, port, got, want);
-            ++failures;
-        }
-    };
-    check_unicast("192.168.1.2", 4000, true);
-    check_unicast("192.168.1.1", 4000, true);
-    check_unicast("192.168.1.255", 4000, false);
-    check_unicast("192.168.1.0", 4000, false);
-    check_unicast("10.0.0.5", 4000, true);
-    check_unicast("10.0.255.255", 4000, false);
-    check_unicast("10.0.0.0", 4000, false);
-    check_unicast("172.16.5.14", 4000, true);
-    check_unicast("172.16.5.15", 4000, false);
-    check_unicast("172.16.5.0", 4000, false);
-    check_unicast("100.64.0.255", 4000, true); // valid host in the /10
-    check_unicast("100.127.255.255", 4000, false);
-    check_unicast("100.64.0.0", 4000, false);
-    check_unicast("100.100.100.5", 4000, true); // /32 host is not a broadcast
-    check_unicast("198.18.0.0", 4000, true);    // /31 first host (also its network address)
-    check_unicast("198.18.0.1", 4000, true);    // /31 peer (Windows calls this a broadcast)
-    check_unicast("192.168.1.2", 4000, true);   // /31 first host
-    check_unicast("192.168.1.3", 4000, true);   // /31 peer
-    check_unicast("172.20.0.5", 4000, true);    // /30 host
-    check_unicast("172.20.0.6", 4000, true);    // /30 other host
-    check_unicast("172.20.0.4", 4000, false);   // /30 network
-    check_unicast("172.20.0.7", 4000, false);   // /30 broadcast
-    check_unicast("255.255.255.255", 4000, false);
-    check_unicast("127.0.0.0", 4000, false);
-    check_unicast("127.255.255.255", 4000, false);
-    check_unicast("127.0.0.1", 4000, true);
-    check_unicast("0.0.0.0", 4000, false);
-    check_unicast("224.0.0.1", 4000, false);
-    check_unicast("239.255.255.250", 4000, false);
-    check_unicast("192.168.1.2", 0, false); // source port 0
-    const auto check_code = [&](const std::string& in, bool valid, const char* want) {
-        const auto got = NormalizeCode(in);
-        if (got.has_value() != valid || (valid && *got != want)) {
-            std::printf("FAIL code %s -> %s\n", in.c_str(), got ? got->c_str() : "(invalid)");
-            ++failures;
-        }
-    };
-    check_code("ab-12 cd", true, "AB12CD");
-    check_code("", true, "");
-    check_code("abc_123", false, "");
-    check_code("<script>", false, "");
-    check_code("%41", false, "");
-    check_code(std::string(65, 'A'), false, "");
-    if (!ConstantTimeEqual("secret", "secret")) { std::printf("FAIL constant-time equal\n"); ++failures; }
-    if (ConstantTimeEqual("secret", "secreu")) { std::printf("FAIL constant-time different\n"); ++failures; }
-    // S11: a 256-byte-multiple length difference used to vanish when the size_t XOR was
-    // truncated to one byte, so trailing NULs compared equal.
-    if (ConstantTimeEqual(std::string("secret") + std::string(256, '\0'), "secret")) {
-        std::printf("FAIL constant-time 256-byte length difference\n");
-        ++failures;
-    }
-    if (ConstantTimeEqual(std::string("secret") + std::string(257, '\0'), "secret")) {
-        std::printf("FAIL constant-time 257-byte length difference\n");
-        ++failures;
-    }
-    if (!ConstantTimeEqual(std::string("secret") + std::string(256, '\0'),
-                           std::string("secret") + std::string(256, '\0'))) {
-        std::printf("FAIL constant-time equal padded values\n");
-        ++failures;
-    }
-    if (!ConstantTimeEqual("", "") || ConstantTimeEqual("", std::string(1, '\0'))) {
-        std::printf("FAIL constant-time empty/one-NUL values\n");
-        ++failures;
-    }
-    if (!ConstantTimeEqual("a", "a") || ConstantTimeEqual("a", "A")) {
-        std::printf("FAIL constant-time one-byte values\n");
-        ++failures;
-    }
-
-    // S3 source classification table. Interface subnets are injected: the host's own list is not
-    // used, so the test is deterministic on a container or a developer machine.
-    {
-        const std::vector<SourceNet> no_nets;
-        const std::vector<SourceNet> nets = {
-            MakeSourceNet("203.0.113.0", 24, false),
-            MakeSourceNet("198.51.100.0", 24, true),
-            MakeSourceNet("100.64.0.0", 10, true),
-            MakeSourceNet("fd7a:115c:a1e0::", 48, true),
-            MakeSourceNet("10.10.0.0", 16, true),
-        };
-        const auto check_class = [&](const char* text, const std::vector<SourceNet>& use,
-                                     SourceClass want) {
-            const SourceClass got = ClassifyAddress(text, use);
-            if (got != want) {
-                std::printf("FAIL classify %s -> %s (want %s)\n", text,
-                            got == SourceClass::Local ? "local" : "internet",
-                            want == SourceClass::Local ? "local" : "internet");
-                ++failures;
-            }
-        };
-        check_class("127.0.0.1", no_nets, SourceClass::Local);
-        check_class("127.255.255.254", no_nets, SourceClass::Local);
-        check_class("10.1.2.3", no_nets, SourceClass::Local);
-        check_class("172.16.0.1", no_nets, SourceClass::Local);
-        check_class("172.31.255.255", no_nets, SourceClass::Local);
-        check_class("172.32.0.1", no_nets, SourceClass::Internet);
-        check_class("192.168.1.20", no_nets, SourceClass::Local);
-        check_class("192.169.1.1", no_nets, SourceClass::Internet);
-        check_class("169.254.1.1", no_nets, SourceClass::Local);
-        check_class("169.253.1.1", no_nets, SourceClass::Internet);
-        check_class("::1", no_nets, SourceClass::Local);
-        check_class("fe80::1", no_nets, SourceClass::Local);
-        check_class("fc00::1", no_nets, SourceClass::Local);
-        check_class("fd12:3456::1", no_nets, SourceClass::Local);
-        check_class("::ffff:10.1.2.3", no_nets, SourceClass::Local);
-        check_class("::ffff:127.0.0.1", no_nets, SourceClass::Local);
-        check_class("8.8.8.8", no_nets, SourceClass::Internet);
-        check_class("1.1.1.1", no_nets, SourceClass::Internet);
-        check_class("203.0.113.7", no_nets, SourceClass::Internet);
-        check_class("::ffff:8.8.8.8", no_nets, SourceClass::Internet);
-        check_class("2001:db8::1", no_nets, SourceClass::Internet);
-        // Tailscale CGNAT and its IPv6 range are internet by range alone...
-        check_class("100.64.0.1", no_nets, SourceClass::Internet);
-        check_class("100.127.255.255", no_nets, SourceClass::Internet);
-        check_class("100.128.0.1", no_nets, SourceClass::Internet);
-        check_class("fd7a:115c:a1e0::1", no_nets, SourceClass::Internet);
-        // ...and local only when an injected interface subnet covers them.
-        check_class("100.64.0.1", nets, SourceClass::Local);
-        check_class("100.64.255.254", nets, SourceClass::Local);
-        check_class("100.128.0.1", nets, SourceClass::Internet);
-        check_class("fd7a:115c:a1e0::1", nets, SourceClass::Local);
-        check_class("fd7a:115c:a1e0:ffff::1", nets, SourceClass::Local);
-        check_class("fd7a:115c:a1e1::1", no_nets, SourceClass::Local); // ordinary ULA
-        // A public on-link subnet is not an implicit LAN; the same subnet on a trusted/VPN
-        // interface is local.
-        check_class("203.0.113.9", nets, SourceClass::Internet);
-        check_class("198.51.100.9", nets, SourceClass::Local);
-        check_class("203.0.113.9", {MakeSourceNet("203.0.113.0", 24, true)},
-                    SourceClass::Local);
-        check_class("10.10.4.4", nets, SourceClass::Local);
-        check_class("10.11.4.4", nets, SourceClass::Local); // RFC1918 by range
-        // SourceClassifier refreshes on a miss but keeps the injected answer when no interface
-        // change is available; it must not turn a range-only CGNAT address local.
-        SourceClassifier classifier;
-        classifier.SetNetsForTest({MakeSourceNet("100.64.0.0", 10, true)}, 1'000'000);
-        if (classifier.Classify("100.64.0.2", 1'001'000) != SourceClass::Local ||
-            classifier.Classify("100.128.0.2", 1'002'000) != SourceClass::Internet) {
-            std::printf("FAIL source classifier refresh/miss\n");
-            ++failures;
-        }
-    }
-
-    // Route rule: a Tailscale/ZeroTier/WireGuard host route is local, a default route is not,
-    // even when it egresses a VPN (Tailscale exit node). A route lookup failure is internet.
-    {
-        const std::vector<SourceNet> no_nets;
-        const auto route = [](bool found, unsigned prefix, bool on_link, bool vpn,
-                              bool local_if = false) {
-            platform::RouteInfo r;
-            r.found = found;
-            r.prefix_len = prefix;
-            r.on_link = on_link;
-            r.vpn_interface = vpn;
-            r.local_interface = local_if;
-            return r;
-        };
-        const auto check_route = [&](const char* ip, platform::RouteInfo r, SourceClass want) {
-            const SourceClass got = ApplyRoute(ClassifyAddress(ip, no_nets), r);
-            if (got != want) {
-                std::printf("FAIL route %s prefix=%u on_link=%d vpn=%d -> %s\n", ip, r.prefix_len,
-                            r.on_link, r.vpn_interface,
-                            got == SourceClass::Local ? "local" : "internet");
-                ++failures;
-            }
-        };
-        check_route("100.78.242.66", route(true, 32, false, true, true), SourceClass::Local);
-        check_route("100.78.242.66", route(true, 32, true, false, true), SourceClass::Local);
-        check_route("1.1.1.1", route(true, 0, false, false), SourceClass::Internet);
-        check_route("1.1.1.1", route(true, 0, false, true, true), SourceClass::Internet);
-        // Public on-link is INTERNET unless the interface is private/VPN-class.
-        check_route("1.1.1.1", route(true, 24, true, false, false), SourceClass::Internet);
-        check_route("1.1.1.1", route(true, 24, true, false, true), SourceClass::Local);
-        check_route("1.1.1.1", route(true, 24, true, true, false), SourceClass::Local);
-        check_route("1.1.1.1", route(false, 0, false, false), SourceClass::Internet);
-        check_route("1.1.1.1", route(true, 1, false, true), SourceClass::Internet);
-        // 100.64/10 by range alone is still never local; only the route/interface rule makes it
-        // local. (The route cases above prove the positive side.)
-        if (ApplyRoute(ClassifyAddress("100.78.242.66", no_nets), route(true, 0, false, true)) !=
-            SourceClass::Internet) {
-            std::printf("FAIL CGNAT default-route guard\n");
-            ++failures;
-        }
-
-        // Cached route lookups: one query per source inside the TTL, cleared by SetRouteForTest.
-        SourceClassifier classifier;
-        classifier.SetNetsForTest({}, 1'000'000);
-        int lookups = 0;
-        classifier.SetRouteForTest([&](const std::string&) {
-            ++lookups;
-            return route(true, 32, false, true);
-        });
-        if (classifier.Classify("100.78.242.66", 1'000'000) != SourceClass::Local ||
-            classifier.Classify("100.78.242.66", 1'001'000) != SourceClass::Local || lookups != 1) {
-            std::printf("FAIL route cache did not reuse a positive answer\n");
-            ++failures;
-        }
-        classifier.SetRouteForTest([&](const std::string&) {
-            ++lookups;
-            return route(false, 0, false, false);
-        });
-        if (classifier.Classify("1.1.1.1", 1'002'000) != SourceClass::Internet ||
-            classifier.Classify("1.1.1.1", 1'003'000) != SourceClass::Internet || lookups != 2) {
-            std::printf("FAIL route cache did not reuse a negative answer\n");
-            ++failures;
-        }
-    }
-
-    // Mixed-address interface: trust the matched route's subnet, not any address on the NIC.
-    {
-        const auto v4 = [](const char* text) {
-            platform::InterfaceAddress a;
-            a.family = AF_INET;
-            inet_pton(AF_INET, text, a.addr.data());
-            return a;
-        };
-        // Reviewer repro: same interface has public 203.0.113.1/24 and private 192.168.50.1/24.
-        const std::vector<platform::InterfaceAddress> mixed{v4("203.0.113.1"),
-                                                            v4("192.168.50.1")};
-        if (platform::AddressesTrustPrefix(mixed, AF_INET, "203.0.113.9", 24, false) ||
-            !platform::AddressesTrustPrefix(mixed, AF_INET, "192.168.50.9", 24, false)) {
-            std::printf("FAIL mixed-address on-link trust\n");
-            ++failures;
-        }
-        // A private alias outside the matched public prefix must not re-trust it.
-        if (platform::AddressesTrustPrefix({v4("192.168.50.1")}, AF_INET, "203.0.113.9", 24,
-                                           false)) {
-            std::printf("FAIL wrong-subnet private alias trusted\n");
-            ++failures;
-        }
-        // VPN-class interfaces trust their matched subnets, including CGNAT.
-        if (!platform::AddressesTrustPrefix({v4("100.64.0.1")}, AF_INET, "100.64.0.9", 24, true) ||
-            platform::AddressesTrustPrefix({v4("100.64.0.1")}, AF_INET, "100.64.0.9", 24, false)) {
-            std::printf("FAIL VPN/CGNAT prefix trust\n");
-            ++failures;
-        }
-        // A public host route (/32) is not trusted by an unrelated private address.
-        if (platform::AddressesTrustPrefix(mixed, AF_INET, "1.1.1.1", 32, false)) {
-            std::printf("FAIL public host route trusted\n");
-            ++failures;
-        }
-    }
-
-    // Container detection markers (the probe structure is filled by InContainer() in production).
-    {
-        if (platform::ContainerProbeHits(platform::ContainerProbe{})) {
-            std::printf("FAIL empty container probe detected\n");
-            ++failures;
-        }
-        const auto check_marker = [&](const char* name,
-                                      bool platform::ContainerProbe::*field) {
-            platform::ContainerProbe probe;
-            probe.*field = true;
-            if (!platform::ContainerProbeHits(probe)) {
-                std::printf("FAIL container marker %s\n", name);
-                ++failures;
-            }
-        };
-        check_marker("containerenv", &platform::ContainerProbe::containerenv);
-        check_marker("dockerenv", &platform::ContainerProbe::dockerenv);
-        check_marker("systemd-container", &platform::ContainerProbe::systemd_container);
-        check_marker("proc1-container-env", &platform::ContainerProbe::proc1_container_env);
-        check_marker("kubernetes-env", &platform::ContainerProbe::kubernetes_env);
-        check_marker("kubernetes-secret", &platform::ContainerProbe::kubernetes_secret);
-        check_marker("lxc-dev", &platform::ContainerProbe::lxc_dev);
-        check_marker("wsl-osrelease", &platform::ContainerProbe::wsl_osrelease);
-        check_marker("wsl-run", &platform::ContainerProbe::wsl_run);
-        const auto check_cgroup = [&](const char* cgroup, bool want) {
-            platform::ContainerProbe probe;
-            probe.cgroup = cgroup;
-            if (platform::ContainerProbeHits(probe) != want) {
-                std::printf("FAIL cgroup probe %s\n", cgroup);
-                ++failures;
-            }
-        };
-        check_cgroup("0::/kubepods.slice/cri-containerd-abc.scope", true);
-        check_cgroup("0::/system.slice/containerd.service", true);
-        check_cgroup("0::/machine.slice/machine-nspawn.scope", true);
-        check_cgroup("0::/lxc.payload.test", true);
-        check_cgroup("12:pids:/docker/abcdef", true);
-        check_cgroup("0::/", false);
-        check_cgroup("0::/user.slice/user-1000.slice/session-2.scope", false);
-    }
-
-    // Per-source aggregation: IPv4 stays exact, IPv6 collapses to /64, mapped IPv6 becomes IPv4.
-    {
-        const std::string a = SourceKey("192.0.2.10");
-        const std::string b = SourceKey("2001:db8:1:2::1");
-        const std::string c = SourceKey("2001:db8:1:2::ffff");
-        const std::string d = SourceKey("2001:db8:1:3::1");
-        const std::string mapped = SourceKey("::ffff:192.0.2.10");
-        if (a != "192.0.2.10" || b != c || b == d || mapped != a || b.find("/64") == std::string::npos) {
-            std::printf("FAIL source-key (/64) aggregation\n");
-            ++failures;
-        }
-        g_code_failures.clear();
-        CodeFailed(b, 5'000'000);
-        if (!CodeBackoffActive(b, 5'100'000) || !CodeBackoffActive(c, 5'100'000) ||
-            CodeBackoffActive(d, 5'100'000)) {
-            std::printf("FAIL per-/64 code back-off\n");
-            ++failures;
-        }
-        CodeSucceeded(c);
-        g_code_failures.clear();
-    }
-
-    // Room-code generation and validation: 57-bit 12-char and legacy 80-bit 16-char formats.
-    {
-        const std::string generated = GenerateRoomCode();
-        const auto canonical = NormalizeCode(generated);
-        if (!canonical || canonical->size() != kShortStrongCodeChars ||
-            !IsStrongCode(*canonical)) {
-            std::printf("FAIL generated room code is not strong\n");
-            ++failures;
-        }
-        if (generated.size() != 14 || generated[4] != '-' || generated[9] != '-') {
-            std::printf("FAIL generated room code grouping\n");
-            ++failures;
-        }
-        if (IsStrongCode("ABCDEFGH") || IsStrongCode("ABCDEFGHJKLMN") ||
-            IsStrongCode("ABCDEFGHJKLMNPQ") || !IsStrongCode("0BCDEFGHJKMN") ||
-            !IsStrongCode("012345678901") || IsStrongCode("ABCDEFGHIJKL") ||
-            IsStrongCode("ABCDEFGHJKLM") || IsStrongCode("ABCDEFGHJKLO") ||
-            IsStrongCode("ABCDEFGHJKLU") || !IsStrongCode("ABCDEFGHJKLMNPQR") ||
-            IsStrongCode("ABCDEFGHJKLMNPQ0") || IsStrongCode("ABCDEFGHJKLMNPQ1") ||
-            IsStrongCode("000000000000") || IsStrongCode("111111111111") ||
-            IsStrongCode("AAAAAAAAAAAA") || IsStrongCode("AAAAAAAAAAAAAAAA") ||
-            IsStrongCode(std::string("0BCDEFGHJKL\0", 12)) ||
-            IsStrongCode(std::string("ABCDEFGHJKLMNPQ\0", 16))) {
-            std::printf("FAIL strong code predicate\n");
-            ++failures;
-        }
-    }
-
-    // Every generated /join deep link names the server; a host with no public address gets no
-    // Open link rather than a code-only link that would fall back to the visitor's web_server.
-    {
-        const std::string link = JoinDeepLink("ABCD-EFGH", "203.0.113.10");
-        const std::string expected =
-            "exmbo://join/ABCD-EFGH?server=203.0.113.10:" + std::to_string(g_port);
-        if (link != expected) {
-            std::printf("FAIL /join link without server= or wrong address\n");
-            ++failures;
-        }
-        if (JoinPage("ABCD-EFGH", link, true).find("?server&#x3D;") == std::string::npos) {
-            std::printf("FAIL /join page did not show the server\n");
-            ++failures;
-        }
-        if (!JoinDeepLink("ABCD-EFGH", "").empty()) {
-            std::printf("FAIL /join generated a code-only link\n");
-            ++failures;
-        }
-        if (JoinPage("ABCD-EFGH", "", false).find("id=\"open\"") != std::string::npos) {
-            std::printf("FAIL /join page offered a link without a server\n");
-            ++failures;
-        }
-    }
-
-    // UPnP-only host: /status detail public_ip must publish the IGD result, the aggregate
-    // snapshot must stay free of it, and --public-ip stays authoritative.
-    {
-        g_public_ip.clear();
-        UpnpMap::SetExternalIpForTest("203.0.113.77");
-        if (SnapshotJson(true).find("\"public_ip\":\"203.0.113.77\"") == std::string::npos) {
-            std::printf("FAIL /status public_ip from UPnP\n");
-            ++failures;
-        }
-        if (SnapshotJson(false).find("\"public_ip\"") != std::string::npos) {
-            std::printf("FAIL aggregate /status leaked public_ip\n");
-            ++failures;
-        }
-        g_public_ip = "203.0.113.10";
-        if (SnapshotJson(true).find("\"public_ip\":\"203.0.113.10\"") == std::string::npos) {
-            std::printf("FAIL --public-ip did not win over UPnP\n");
-            ++failures;
-        }
-        g_public_ip.clear();
-        // A bogus/private IGD result is never published, even if it was stored before the
-        // mapper's own clearing (belt and braces around ExternalAddressUsable).
-        UpnpMap::SetExternalIpForTest("224.0.0.1");
-        if (SnapshotJson(true).find("\"public_ip\":\"\"") == std::string::npos ||
-            SnapshotJson(true).find("\"public_ip_source\":\"\"") == std::string::npos) {
-            std::printf("FAIL multicast IGD address was published\n");
-            ++failures;
-        }
-        UpnpMap::SetExternalIpForTest("10.1.2.3");
-        if (SnapshotJson(true).find("\"public_ip\":\"\"") == std::string::npos) {
-            std::printf("FAIL private IGD address was published\n");
-            ++failures;
-        }
-        UpnpMap::SetExternalIpForTest({});
-    }
-
-    // S3 internet room-code gate: a local host registers a strong code; internet clients need
-    // exactly that code. No lobby state or user id is allocated on failure.
-    {
-        g_codes.clear();
-        g_code_failures.clear();
-        g_user_ids.clear();
-        g_user_info.clear();
-        g_rooms.clear();
-        g_udp.clear();
-        g_clients.clear();
-        const std::string strong = "ABCDEFGHJKLMNPQR";
-        const auto login = [&](Client& c, const std::string& token) {
-            shadnet::LoginRequest req;
-            req.set_npid(c.npid);
-            req.set_title_id("CUSA18758");
-            req.set_token(token);
-            std::string out;
-            const Error err = CmdLogin(c, Blob(req), out);
-            return std::make_pair(err, out);
-        };
-
-        Client local;
-        local.fd = 100;
-        local.peer_ip = "192.168.1.5";
-        local.source = SourceClass::Local;
-        local.npid = "lan-host";
-        auto [err, out] = login(local, "ABCD-EFGH-JKLM-NPQR");
-        if (err != NoError || !local.authed || local.lobby == strong ||
-            local.lobby.rfind("code:", 0) != 0 || g_codes.size() != 1) {
-            std::printf("FAIL local strong-code registration\n");
-            ++failures;
-        }
-        const std::string lobby_key = local.lobby;
-
-        Client internet;
-        internet.fd = 101;
-        internet.peer_ip = "203.0.113.9";
-        internet.source = SourceClass::Internet;
-        internet.npid = "net-player";
-        std::tie(err, out) = login(internet, strong);
-        if (err != NoError || !internet.authed || internet.lobby != lobby_key) {
-            std::printf("FAIL internet good-code login\n");
-            ++failures;
-        }
-
-        // New short 57-bit code: a LAN host registers 12 characters, an internet peer joins.
-        Client short_local;
-        short_local.fd = 106;
-        short_local.peer_ip = "192.168.1.6";
-        short_local.source = SourceClass::Local;
-        short_local.npid = "lan-short-host";
-        std::tie(err, out) = login(short_local, "0BCD-EFGH-JKMN");
-        const std::string short_key = short_local.lobby;
-        Client short_internet;
-        short_internet.fd = 107;
-        short_internet.peer_ip = "203.0.113.11";
-        short_internet.source = SourceClass::Internet;
-        short_internet.npid = "net-short-player";
-        std::tie(err, out) = login(short_internet, "0BCDEFGHJKMN");
-        if (err != NoError || !short_local.authed || !short_internet.authed ||
-            short_key.rfind("code:", 0) != 0 || short_internet.lobby != short_key ||
-            g_codes.size() != 2) {
-            std::printf("FAIL internet short-code login\n");
-            ++failures;
-        }
-
-        const size_t ids = g_user_ids.size(), rooms = g_rooms.size(), infos = g_user_info.size(),
-                     udp = g_udp.size();
-        for (const std::string token : {std::string(), std::string("LAN"),
-                                        std::string("ZZZZ-ZZZZ-ZZZZ-ZZZZ")}) {
-            Client rejected;
-            rejected.fd = 102;
-            rejected.peer_ip = "198.51.100.7";
-            rejected.source = SourceClass::Internet;
-            rejected.npid = "net-guess";
-            std::string reply;
-            const Error got = CmdLogin(rejected, Blob([&] {
-                                           shadnet::LoginRequest r;
-                                           r.set_npid("net-guess");
-                                           r.set_title_id("CUSA18758");
-                                           r.set_token(token);
-                                           return r;
-                                       }()),
-                                       reply);
-            if (got != InvalidInput || rejected.authed || !rejected.close_after_reply ||
-                !reply.empty() || g_user_ids.size() != ids || g_rooms.size() != rooms ||
-                g_user_info.size() != infos || g_udp.size() != udp) {
-                std::printf("FAIL internet code rejection leaked state or changed the error\n");
-                ++failures;
-            }
-        }
-        // Back-off: bounded exponential, active for the current source, cleared on success.
-        CodeSucceeded("198.51.100.7");
-        const uint64_t t0 = 10'000'000;
-        CodeFailed("198.51.100.7", t0);
-        if (!CodeBackoffActive("198.51.100.7", t0 + 500'000) ||
-            CodeBackoffActive("198.51.100.7", t0 + 2'000'000)) {
-            std::printf("FAIL code back-off first delay\n");
-            ++failures;
-        }
-        CodeFailed("198.51.100.7", t0 + 2'000'000);
-        if (!CodeBackoffActive("198.51.100.7", t0 + 3'000'000) ||
-            CodeBackoffActive("198.51.100.7", t0 + 6'000'000)) {
-            std::printf("FAIL code back-off exponential delay\n");
-            ++failures;
-        }
-        CodeSucceeded("198.51.100.7");
-        if (CodeBackoffActive("198.51.100.7", t0)) {
-            std::printf("FAIL code back-off success did not clear\n");
-            ++failures;
-        }
-
-        // LAN regression: no token = public lobby, short token = that lobby, and neither is
-        // registered for internet entry.
-        g_codes.clear();
-        Client lan_public;
-        lan_public.fd = 103;
-        lan_public.peer_ip = "10.0.0.5";
-        lan_public.source = SourceClass::Local;
-        lan_public.npid = "lan-public";
-        std::tie(err, out) = login(lan_public, "");
-        Client lan_short;
-        lan_short.fd = 104;
-        lan_short.peer_ip = "10.0.0.6";
-        lan_short.source = SourceClass::Local;
-        lan_short.npid = "lan-short";
-        std::tie(err, out) = login(lan_short, "LAN1");
-        Client net_short;
-        net_short.fd = 105;
-        net_short.peer_ip = "203.0.113.10";
-        net_short.source = SourceClass::Internet;
-        net_short.npid = "net-short";
-        std::string reply;
-        const Error short_err = CmdLogin(net_short, Blob([&] {
-                                            shadnet::LoginRequest r;
-                                            r.set_npid("net-short");
-                                            r.set_title_id("CUSA18758");
-                                            r.set_token("LAN1");
-                                            return r;
-                                        }()),
-                                        reply);
-        if (!lan_public.authed || !lan_public.lobby.empty() || !lan_short.authed ||
-            lan_short.lobby != "LAN1" || short_err != InvalidInput || net_short.authed ||
-            !g_codes.empty()) {
-            std::printf("FAIL LAN legacy code regression\n");
-            ++failures;
-        }
-    }
-
-    // S3 rate limiter: burst, then refill at the configured rate. A clock jump backwards must
-    // not add tokens.
-    {
-        TokenBucket b;
-        if (!b.Take(1'000'000, 1.0, 2.0) || !b.Take(1'100'000, 1.0, 2.0) ||
-            b.Take(1'200'000, 1.0, 2.0)) {
-            std::printf("FAIL token bucket burst\n");
-            ++failures;
-        }
-        if (!b.Take(2'200'000, 1.0, 2.0) || b.Take(2'300'000, 1.0, 2.0)) {
-            std::printf("FAIL token bucket refill\n");
-            ++failures;
-        }
-        TokenBucket c;
-        (void)c.Take(2'000'000, 1.0, 2.0);
-        if (!c.Take(1'000'000, 1.0, 2.0) || c.Take(900'000, 1.0, 2.0)) {
-            std::printf("FAIL token bucket backwards clock\n");
-            ++failures;
-        }
-    }
-
-    // N1: inner length-prefix arithmetic must use size_t. These payloads used to wrap
-    // `4 + len` in uint32_t and call ParseFromArray with int(-1), aborting the process.
-    {
-        const auto payload = [](uint32_t len, size_t body, char fill) {
-            std::string p;
-            PutLE(p, len, 4);
-            p.append(body, fill);
-            return p;
-        };
-        shadnet::LoginRequest msg;
-        if (Decode(msg, std::string())) { std::printf("FAIL short decode accepted\n"); ++failures; }
-        if (Decode(msg, payload(0xFFFFFFFFu, 4, 0x08))) {
-            std::printf("FAIL 0xFFFFFFFF length accepted\n");
-            ++failures;
-        }
-        if (Decode(msg, payload(0x7FFFFFFFu, 4, 0x08))) {
-            std::printf("FAIL 0x7FFFFFFF length accepted\n");
-            ++failures;
-        }
-        // size-4 is the largest body that can fit an 8-byte payload; size-3 is one too many.
-        (void)Decode(msg, payload(4, 4, 0x08));
-        if (Decode(msg, payload(5, 4, 0x08))) {
-            std::printf("FAIL size-3 decode accepted\n");
-            ++failures;
-        }
-        for (uint32_t len : {0u, 1u, 2u, 3u}) {
-            (void)Decode(msg, payload(len, len, 0x08));
-        }
-        // The real Handle path must answer Malformed, not abort, for the exact hostile frame.
-        Client c;
-        Handle(c, Login, 1, payload(0xFFFFFFFFu, 4, 0x08));
-        if (c.dead) {
-            std::printf("FAIL hostile Login frame killed the client\n");
-            ++failures;
-        }
-        // Bounded random-frame loop: no crash and no length ever escapes the input.
-        std::mt19937 rng(0x5eed1234);
-        for (int i = 0; i < 5000; ++i) {
-            const size_t length = rng() % 65;
-            std::string random_payload(length, '\0');
-            for (char& ch : random_payload) ch = static_cast<char>(rng() & 0xFF);
-            (void)Decode(msg, random_payload);
-        }
-    }
-
-    // N5: one lobby cannot grow either table past its share, and another lobby still works.
-    // Entries are keyed by the canonical GameKey, so compare against that (a raw "T" would be
-    // "title:T" and make these counts vacuously zero).
-    const std::string test_game = GameKey("T");
-    for (size_t i = 0; i < kMaxUserIdsPerLobby + 8; ++i) {
-        Client c;
-        c.title = "T";
-        c.lobby = "A";
-        c.npid = "uid" + std::to_string(i);
-        shadnet::LoginRequest req;
-        req.set_npid(c.npid);
-        req.set_password("local");
-        req.set_token("A");
-        req.set_title_id("T");
-        std::string out;
-        if (CmdLogin(c, Blob(req), out) != NoError) { std::printf("FAIL test login %zu\n", i); ++failures; break; }
-    }
-    size_t lobby_ids = 0;
-    for (const auto& [npid, e] : g_user_ids)
-        if (e.title == test_game && e.lobby == "A") ++lobby_ids;
-    if (lobby_ids == 0 || lobby_ids > kMaxUserIdsPerLobby) {
-        std::printf("FAIL user-id per-lobby cap %zu (want 1..%zu)\n", lobby_ids,
-                    kMaxUserIdsPerLobby);
-        ++failures;
-    }
-    {
-        Client c;
-        c.title = "T";
-        c.lobby = "B";
-        c.npid = "uidB";
-        shadnet::LoginRequest req;
-        req.set_npid(c.npid);
-        req.set_password("local");
-        req.set_token("B");
-        req.set_title_id("T");
-        std::string out;
-        CmdLogin(c, Blob(req), out);
-        if (g_user_ids.find("uidB") == g_user_ids.end()) {
-            std::printf("FAIL other lobby user id starved\n");
-            ++failures;
-        }
-    }
-    {
-        Client ca;
-        ca.title = "T";
-        ca.lobby = "A";
-        for (size_t i = 0; i < kMaxUserInfoPerLobby + 8; ++i) {
-            ca.npid = "ui" + std::to_string(i);
-            shadnet::SetUserInfoRequest req;
-            auto* a = req.add_user_bin_attrs();
-            a->set_attr_id(0x50);
-            a->set_data("x");
-            std::string out;
-            CmdSetUserInfo(ca, Blob(req), out);
-        }
-        size_t lobby_info = 0;
-        for (const auto& [key, e] : g_user_info)
-            if (std::get<0>(key) == test_game && std::get<1>(key) == "A") ++lobby_info;
-        if (lobby_info == 0 || lobby_info > kMaxUserInfoPerLobby) {
-            std::printf("FAIL user-info per-lobby cap %zu (want 1..%zu)\n", lobby_info,
-                        kMaxUserInfoPerLobby);
-            ++failures;
-        }
-        Client cb;
-        cb.title = "T";
-        cb.lobby = "B";
-        cb.npid = "uiB";
-        shadnet::SetUserInfoRequest set;
-        auto* a = set.add_user_bin_attrs();
-        a->set_attr_id(0x50);
-        a->set_data("other");
-        std::string out;
-        CmdSetUserInfo(cb, Blob(set), out);
-        shadnet::GetUserInfoListRequest get;
-        get.add_npids("uiB");
-        CmdGetUserInfoList(cb, Blob(get), out);
-        shadnet::GetUserInfoListReply reply;
-        if (!Decode(reply, out) || reply.users_size() != 1) {
-            std::printf("FAIL other lobby user info starved\n");
-            ++failures;
-        }
-    }
-    // MBON regional SKUs (JP CUSA15000, EU CUSA18683, US CUSA18758) share the matching state.
-    // This is a server-side grouping only: the reported title stays in the status/detail output,
-    // and CUSA15001 (premium JP) is not assumed to match.
-    {
-        const auto check_game = [&](const char* title, const char* want) {
-            const std::string got = GameKey(title);
-            if (got != want) {
-                std::printf("FAIL game key %s -> %s (want %s)\n", title, got.c_str(), want);
-                ++failures;
-            }
-        };
-        const auto check_label = [&](const char* title, const char* want) {
-            const std::string got = GameLabel(title);
-            if (got != want) {
-                std::printf("FAIL game label %s -> %s (want %s)\n", title, got.c_str(), want);
-                ++failures;
-            }
-        };
-        check_game("CUSA15000", "group:mbon");
-        check_game("CUSA18683", "group:mbon");
-        check_game("CUSA18758", "group:mbon");
-        check_game("CUSA15001", "title:CUSA15001");
-        check_game("CUSA99999", "title:CUSA99999");
-        check_game("MBON", "title:MBON");
-        check_game("group:mbon", "title:group:mbon");
-        check_game("title:CUSA18758", "title:title:CUSA18758");
-        check_label("CUSA15000", "MBON");
-        check_label("CUSA18758", "MBON");
-        check_label("MBON", "MBON");
-        check_label("CUSA99999", "CUSA99999");
-        // The namespace prefixes make every raw-title fallback disjoint from the real group.
-        if (GameKey("MBON") == GameKey("CUSA18758") ||
-            GameKey("group:mbon") == GameKey("CUSA18758") ||
-            GameKey("title:CUSA18758") == GameKey("CUSA18758") ||
-            GameKey("MBON") == GameKey("CUSA99999")) {
-            std::printf("FAIL game key namespace collision\n");
-            ++failures;
-        }
-
-        Client eu, us, jp, premium, raw;
-        eu.title = "CUSA18683"; eu.lobby = "X";
-        us.title = "CUSA18758"; us.lobby = "X";
-        jp.title = "CUSA15000"; jp.lobby = "X";
-        premium.title = "CUSA15001"; premium.lobby = "X";
-        raw.title = "MBON"; raw.lobby = "X";
-        if (!SameLobby(eu, us) || !SameLobby(eu, jp) || !SameLobby(us, jp) ||
-            SameLobby(eu, premium) || SameLobby(eu, raw)) {
-            std::printf("FAIL MBON regional SameLobby grouping\n");
-            ++failures;
-        }
-        // N2: only the bound source or the authenticated TCP peer may move a UDP binding.
-        if (!UdpBindingMayMove("10.0.0.5", "10.0.0.5", "198.51.100.9") ||
-            !UdpBindingMayMove("10.0.0.5", "198.51.100.9", "198.51.100.9") ||
-            UdpBindingMayMove("10.0.0.5", "203.0.113.7", "198.51.100.9")) {
-            std::printf("FAIL STUN binding move predicate\n");
-            ++failures;
-        }
-        // Known same-NAT limitation: clients sharing one public IP cannot be told apart by the
-        // UDP source address alone, so the predicate intentionally allows a same-IP move. Keep
-        // this explicit: widening it further would let any address move a binding.
-        if (!UdpBindingMayMove("203.0.113.7", "203.0.113.7", "198.51.100.9")) {
-            std::printf("FAIL same-NAT STUN predicate no longer shares a source IP\n");
-            ++failures;
-        }
-
-        g_rooms.clear();
-        g_udp.clear();
-        g_user_info.clear();
-        g_clients.clear();
-        const auto login = [&](Client& c, const std::string& title, const std::string& lobby,
-                               const std::string& npid) {
-            c = Client{};
-            shadnet::LoginRequest req;
-            req.set_npid(npid);
-            req.set_password("local");
-            req.set_token(lobby);
-            req.set_title_id(title);
-            std::string out;
-            return CmdLogin(c, Blob(req), out) == NoError;
-        };
-        const auto create = [&](Client& c, uint64_t& room_id) {
-            shadnet::CreateRoomRequest req;
-            req.set_max_slots(8);
-            req.set_world_id(1);
-            std::string out;
-            if (CmdCreateRoom(c, Blob(req), out) != NoError) return false;
-            room_id = c.room_id;
-            return true;
-        };
-        const auto sees = [&](Client& c, uint64_t room_id, bool& found) {
-            shadnet::SearchRoomRequest req;
-            req.set_world_id(1);
-            std::string out;
-            if (CmdSearchRoom(c, Blob(req), out) != NoError) return false;
-            shadnet::SearchRoomReply rep;
-            if (!Decode(rep, out)) return false;
-            found = false;
-            for (const auto& r : rep.rooms())
-                if (r.room_id() == room_id) found = true;
-            return true;
-        };
-        const auto join = [&](Client& c, uint64_t room_id) {
-            shadnet::JoinRoomRequest req;
-            req.set_room_id(room_id);
-            std::string out;
-            return CmdJoinRoom(c, Blob(req), out) == NoError;
-        };
-        const auto leave = [&](Client& c, uint64_t room_id) {
-            shadnet::LeaveRoomRequest req;
-            req.set_room_id(room_id);
-            std::string out;
-            return CmdLeaveRoom(c, Blob(req), out) == NoError;
-        };
-
-        // Every regional SKU can create a room the other two find and join in the same code.
-        const char* regions[] = {"CUSA15000", "CUSA18683", "CUSA18758"};
-        for (const char* owner_title : regions) {
-            Client owner;
-            if (!login(owner, owner_title, "REG", std::string("own-") + owner_title)) {
-                std::printf("FAIL regional owner login %s\n", owner_title);
-                ++failures;
-                continue;
-            }
-            uint64_t room_id = 0;
-            if (!create(owner, room_id)) {
-                std::printf("FAIL regional create %s\n", owner_title);
-                ++failures;
-                continue;
-            }
-            for (const char* peer_title : regions) {
-                if (std::string(peer_title) == owner_title) continue;
-                Client peer;
-                if (!login(peer, peer_title, "REG", std::string("peer-") + peer_title)) {
-                    std::printf("FAIL regional peer login %s/%s\n", owner_title, peer_title);
-                    ++failures;
-                    continue;
-                }
-                bool found = false;
-                if (!sees(peer, room_id, found) || !found) {
-                    std::printf("FAIL regional search %s cannot see %s room\n", peer_title,
-                                owner_title);
-                    ++failures;
-                }
-                if (!join(peer, room_id)) {
-                    std::printf("FAIL regional join %s -> %s\n", peer_title, owner_title);
-                    ++failures;
-                } else if (!leave(peer, room_id)) {
-                    std::printf("FAIL regional leave %s\n", peer_title);
-                    ++failures;
-                }
-            }
-            // World counts use the canonical key too.
-            Client probe;
-            login(probe, std::string(owner_title) == regions[0] ? regions[1] : regions[0], "REG",
-                  "world-probe");
-            shadnet::GetWorldInfoListRequest worlds;
-            std::string out;
-            CmdWorldInfoList(probe, Blob(worlds), out);
-            shadnet::GetWorldInfoListReply world_rep;
-            bool counted = false;
-            if (Decode(world_rep, out))
-                for (const auto& w : world_rep.worlds())
-                    if (w.world_id() == 1 && w.rooms_num() >= 1) counted = true;
-            if (!counted) {
-                std::printf("FAIL regional world count for %s\n", owner_title);
-                ++failures;
-            }
-            leave(owner, room_id);
-        }
-
-        // Different room codes and unrelated titles stay isolated.
-        {
-            Client owner;
-            login(owner, "CUSA18758", "PRIVATE", "priv-owner");
-            uint64_t room_id = 0;
-            create(owner, room_id);
-            Client other_code;
-            login(other_code, "CUSA15000", "PUBLIC", "pub-peer");
-            bool found = true;
-            sees(other_code, room_id, found);
-            if (found) { std::printf("FAIL private-code room visible across lobbies\n"); ++failures; }
-            if (join(other_code, room_id)) {
-                std::printf("FAIL private-code room join across lobbies\n");
-                ++failures;
-            }
-            Client premium;
-            login(premium, "CUSA15001", "PRIVATE", "premium-peer");
-            found = true;
-            sees(premium, room_id, found);
-            if (found) { std::printf("FAIL CUSA15001 grouped with MBON\n"); ++failures; }
-            if (join(premium, room_id)) {
-                std::printf("FAIL CUSA15001 joined MBON room\n");
-                ++failures;
-            }
-            Client unrelated;
-            login(unrelated, "CUSA99999", "PRIVATE", "other-game");
-            found = true;
-            sees(unrelated, room_id, found);
-            if (found) { std::printf("FAIL unrelated title grouped with MBON\n"); ++failures; }
-
-            // Raw titles that look like the internal key must stay in the raw-title namespace.
-            for (const char* spoof : {"MBON", "group:mbon", "title:CUSA18758"}) {
-                Client fake;
-                if (!login(fake, spoof, "PRIVATE", std::string("spoof-") + spoof)) {
-                    std::printf("FAIL spoof login %s\n", spoof);
-                    ++failures;
-                    continue;
-                }
-                found = true;
-                if (!sees(fake, room_id, found) || found) {
-                    std::printf("FAIL raw title %s saw MBON room\n", spoof);
-                    ++failures;
-                }
-                if (join(fake, room_id)) {
-                    std::printf("FAIL raw title %s joined MBON room\n", spoof);
-                    ++failures;
-                }
-            }
-            g_clients[6100] = owner;
-            if (ClientByNpid("MBON", "PRIVATE", "priv-owner") != nullptr ||
-                ClientByNpid("group:mbon", "PRIVATE", "priv-owner") != nullptr ||
-                ClientByNpid("title:CUSA18758", "PRIVATE", "priv-owner") != nullptr) {
-                std::printf("FAIL raw title took over MBON name\n");
-                ++failures;
-            }
-            if (ClientByNpid("CUSA18758", "PRIVATE", "priv-owner") == nullptr) {
-                std::printf("FAIL MBON group could not find its own name\n");
-                ++failures;
-            }
-            g_clients.erase(6100);
-            leave(owner, room_id);
-        }
-
-        // Same NPID across regions: the same name is the same player in a canonical game, and
-        // the same account id is stable. Other games still cannot address the name.
-        {
-            Client first, second;
-            login(first, "CUSA15000", "NAMEA", "SharedName");
-            login(second, "CUSA18758", "NAMEB", "SharedName");
-            if (first.user_id != second.user_id) {
-                std::printf("FAIL same NPID account id differs across regions\n");
-                ++failures;
-            }
-            g_clients[6000] = first;
-            if (ClientByNpid("CUSA18758", "NAMEA", "SharedName") == nullptr) {
-                std::printf("FAIL cross-region npid lookup\n");
-                ++failures;
-            }
-            if (ClientByNpid("CUSA99999", "NAMEA", "SharedName") != nullptr) {
-                std::printf("FAIL unrelated title addressed cross-game npid\n");
-                ++failures;
-            }
-            g_clients.erase(6000);
-        }
-
-        // User info, friends and signalling take the same canonical key, while an unrelated
-        // title still cannot read or reach the names.
-        {
-            Client eu_info, us_info, other_info;
-            login(eu_info, "CUSA15000", "INFO", "info-eu");
-            shadnet::SetUserInfoRequest set;
-            auto* attr = set.add_user_bin_attrs();
-            attr->set_attr_id(0x50);
-            attr->set_data("regional");
-            std::string out;
-            CmdSetUserInfo(eu_info, Blob(set), out);
-
-            login(us_info, "CUSA18758", "INFO", "info-us");
-            shadnet::GetUserInfoListRequest get;
-            get.add_npids("info-eu");
-            CmdGetUserInfoList(us_info, Blob(get), out);
-            shadnet::GetUserInfoListReply reply;
-            bool seen_attr = false;
-            if (Decode(reply, out))
-                for (const auto& u : reply.users())
-                    for (const auto& a : u.user_bin_attrs())
-                        if (a.attr_id() == 0x50 && a.data() == "regional") seen_attr = true;
-            if (!seen_attr) {
-                std::printf("FAIL cross-region user info\n");
-                ++failures;
-            }
-            login(other_info, "CUSA99999", "INFO", "info-other");
-            CmdGetUserInfoList(other_info, Blob(get), out);
-            reply.Clear();
-            if (!Decode(reply, out) || reply.users_size() != 0) {
-                std::printf("FAIL unrelated title read user info\n");
-                ++failures;
-            }
-
-            Client eu_friend;
-            login(eu_friend, "CUSA18683", "FRIEND", "friend-eu");
-            eu_friend.fd = 6001;
-            g_clients[6001] = eu_friend;
-            Client us_friend;
-            us_friend = Client{};
-            us_friend.fd = 6003;
-            shadnet::LoginRequest login_req;
-            login_req.set_npid("friend-us");
-            login_req.set_password("local");
-            login_req.set_token("FRIEND");
-            login_req.set_title_id("CUSA18758");
-            CmdLogin(us_friend, Blob(login_req), out);
-            shadnet::LoginReply login_reply;
-            bool friend_seen = false;
-            if (Decode(login_reply, out))
-                for (const auto& f : login_reply.friends())
-                    if (f.npid() == "friend-eu") friend_seen = true;
-            if (!friend_seen) {
-                std::printf("FAIL cross-region friend list\n");
-                ++failures;
-            }
-            g_clients.erase(6001);
-
-            Client sig_eu, sig_us;
-            login(sig_eu, "CUSA18683", "SIG", "sig-eu");
-            uint64_t sig_room = 0;
-            create(sig_eu, sig_room);
-            g_udp[{GameKey(sig_eu.title), "SIG", "sig-eu"}] =
-                UdpEntry{"10.1.2.3", 4123, "10.1.2.3", NowUsec(), 0};
-            g_clients[6002] = sig_eu;
-            login(sig_us, "CUSA18758", "SIG", "sig-us");
-            if (!join(sig_us, sig_room)) {
-                std::printf("FAIL signalling join\n");
-                ++failures;
-            }
-            shadnet::RequestSignalingInfosRequest sig;
-            sig.set_target_npid("sig-eu");
-            CmdSignalingInfos(sig_us, Blob(sig), out);
-            shadnet::RequestSignalingInfosReply sig_reply;
-            if (!Decode(sig_reply, out) || sig_reply.target_ip() != "10.1.2.3" ||
-                sig_reply.target_port() != 4123) {
-                std::printf("FAIL cross-region signalling endpoint\n");
-                ++failures;
-            }
-            // The same endpoint for an internet requester must be the host's public IPv4,
-            // with the port preserved.
-            g_public_ip = "203.0.113.10";
-            sig_eu.source = SourceClass::Local;
-            sig_us.source = SourceClass::Internet;
-            CmdSignalingInfos(sig_us, Blob(sig), out);
-            if (!Decode(sig_reply, out) || sig_reply.target_ip() != "203.0.113.10" ||
-                sig_reply.target_port() != 4123) {
-                std::printf("FAIL signalling endpoint not public for internet peer\n");
-                ++failures;
-            }
-            g_public_ip.clear();
-            sig_us.source = SourceClass::Local;
-            g_clients.erase(6002);
-            leave(sig_us, sig_room);
-            leave(sig_eu, sig_room);
-        }
-
-        // Duplicate sign-in must close the earlier same-NPID connection in the same
-        // canonical game/lobby exactly once, including across regional SKUs, and
-        // must not be spoofable with a raw title or a different code/title.
-        {
-            const char* regions[] = {"CUSA15000", "CUSA18683", "CUSA18758"};
-            for (const char* old_title : regions) {
-                for (const char* new_title : regions) {
-                    if (std::strcmp(old_title, new_title) == 0) continue;
-                    const auto old_fd = platform::CreateUdp();
-                    const auto new_fd = platform::CreateUdp();
-                    if (!platform::IsValid(old_fd) || !platform::IsValid(new_fd)) {
-                        std::printf("FAIL duplicate-login test sockets\n");
-                        ++failures;
-                        if (platform::IsValid(old_fd)) platform::Close(old_fd);
-                        if (platform::IsValid(new_fd)) platform::Close(new_fd);
-                        continue;
-                    }
-                    Client old;
-                    const std::string name = std::string("dup-") + old_title + "-" + new_title;
-                    if (!login(old, old_title, "DUP", name)) {
-                        std::printf("FAIL duplicate-login old %s/%s\n", old_title, new_title);
-                        ++failures;
-                        platform::Close(old_fd);
-                        platform::Close(new_fd);
-                        continue;
-                    }
-                    uint64_t room_id = 0;
-                    if (!create(old, room_id)) {
-                        std::printf("FAIL duplicate-login create %s/%s\n", old_title, new_title);
-                        ++failures;
-                        EndSession(old);
-                        platform::Close(old_fd);
-                        platform::Close(new_fd);
-                        continue;
-                    }
-                    old.fd = old_fd;
-                    g_clients[old_fd] = old;
-                    Client fresh;
-                    fresh.fd = new_fd;
-                    shadnet::LoginRequest req;
-                    req.set_npid(name);
-                    req.set_password("local");
-                    req.set_token("DUP");
-                    req.set_title_id(new_title);
-                    std::string out;
-                    const bool logged_in = CmdLogin(fresh, Blob(req), out) == NoError;
-                    auto it = g_clients.find(old_fd);
-                    const bool old_closed = it != g_clients.end() && !it->second.authed &&
-                                            it->second.dead && it->second.room_id == 0;
-                    const bool room_gone =
-                        g_rooms.find({GameKey(old_title), room_id}) == g_rooms.end();
-                    if (!logged_in || !old_closed || !room_gone || !fresh.authed) {
-                        std::printf(
-                            "FAIL duplicate-login takeover %s -> %s (login=%d old=%d room=%d "
-                            "fresh=%d)\n",
-                            old_title, new_title, logged_in, old_closed, room_gone, fresh.authed);
-                        ++failures;
-                    }
-                    // A later disconnect must not leave the room or clean it twice.
-                    if (it != g_clients.end()) Disconnect(old_fd);
-                    else platform::Close(old_fd);
-                    EndSession(fresh);
-                    platform::Close(new_fd);
-                    if (g_rooms.find({GameKey(old_title), room_id}) != g_rooms.end()) {
-                        std::printf("FAIL duplicate-login room resurrected %s -> %s\n", old_title,
-                                    new_title);
-                        ++failures;
-                    }
-                }
-            }
-
-            const auto expect_survives = [&](const char* old_title, const char* login_title,
-                                             const std::string& old_code,
-                                             const std::string& login_code,
-                                             const std::string& name) {
-                const auto old_fd = platform::CreateUdp();
-                const auto new_fd = platform::CreateUdp();
-                if (!platform::IsValid(old_fd) || !platform::IsValid(new_fd)) {
-                    std::printf("FAIL duplicate-survive test sockets\n");
-                    ++failures;
-                    if (platform::IsValid(old_fd)) platform::Close(old_fd);
-                    if (platform::IsValid(new_fd)) platform::Close(new_fd);
-                    return;
-                }
-                Client old;
-                if (!login(old, old_title, old_code, name)) {
-                    std::printf("FAIL duplicate-survive old login %s\n", old_title);
-                    ++failures;
-                    platform::Close(old_fd);
-                    platform::Close(new_fd);
-                    return;
-                }
-                old.fd = old_fd;
-                g_clients[old_fd] = old;
-                Client fresh;
-                fresh.fd = new_fd;
-                shadnet::LoginRequest req;
-                req.set_npid(name);
-                req.set_password("local");
-                req.set_token(login_code);
-                req.set_title_id(login_title);
-                std::string out;
-                const bool logged_in = CmdLogin(fresh, Blob(req), out) == NoError;
-                const auto it = g_clients.find(old_fd);
-                if (!logged_in || it == g_clients.end() || !it->second.authed ||
-                    it->second.dead) {
-                    std::printf("FAIL duplicate-survive took over (%s, %s/%s)\n", login_title,
-                                old_code.c_str(), login_code.c_str());
-                    ++failures;
-                }
-                if (it != g_clients.end()) Disconnect(old_fd);
-                else platform::Close(old_fd);
-                EndSession(fresh);
-                platform::Close(new_fd);
-            };
-
-            expect_survives("CUSA18758", "MBON", "DUP", "DUP", "dup-spoof");
-            expect_survives("CUSA18758", "CUSA18758", "CODEA", "CODEB", "dup-code");
-            expect_survives("CUSA18758", "CUSA15001", "DUP", "DUP", "dup-title");
-        }
-        g_rooms.clear();
-        g_udp.clear();
-        g_user_info.clear();
-        g_clients.clear();
-        g_user_ids.clear();
-    }
-    // S6: per-entry and per-lobby/global byte budgets, plus reply preflight. These call the
-    // command handlers directly so a test request may exceed one network frame and exercise the
-    // storage bounds themselves.
-    {
-        g_rooms.clear();
-        g_user_info.clear();
-        g_clients.clear();
-        g_user_ids.clear();
-
-        const std::string game = GameKey("S6");
-        const std::string lobby = "ATTR";
-        constexpr size_t kLarge = 64 * 1024;
-
-        // One name cannot retain 32 x 64 KiB (2 MiB); the first attributes still work.
-        {
-            Client c;
-            c.title = "S6";
-            c.lobby = lobby;
-            c.npid = "entry";
-            shadnet::SetUserInfoRequest set;
-            for (int i = 0; i < 32; ++i) {
-                auto* a = set.add_user_bin_attrs();
-                a->set_attr_id(static_cast<uint32_t>(0x60 + i));
-                a->set_data(std::string(kLarge, 'e'));
-            }
-            std::string out;
-            if (CmdSetUserInfo(c, Blob(set), out) != NoError) {
-                std::printf("FAIL S6 large user-info set\n");
-                ++failures;
-            }
-            const auto it = g_user_info.find({game, lobby, c.npid});
-            if (it == g_user_info.end() ||
-                UserInfoEntryBytes(it->second) > kMaxUserInfoEntryBytes) {
-                std::printf("FAIL S6 user-info entry byte cap\n");
-                ++failures;
-            } else if (it->second.attrs.empty()) {
-                std::printf("FAIL S6 user-info first attribute rejected\n");
-                ++failures;
-            }
-        }
-
-        // The lobby byte budget evicts oldest entries instead of retaining more than its cap.
-        {
-            for (size_t i = 0; i < 40; ++i) {
-                Client c;
-                c.title = "S6";
-                c.lobby = lobby;
-                c.npid = "bytes" + std::to_string(i);
-                shadnet::SetUserInfoRequest set;
-                for (size_t a = 0; a < 4; ++a) {
-                    auto* attr = set.add_user_bin_attrs();
-                    attr->set_attr_id(static_cast<uint32_t>(0x70 + a));
-                    attr->set_data(std::string(kLarge, 'b'));
-                }
-                std::string out;
-                if (CmdSetUserInfo(c, Blob(set), out) != NoError) {
-                    std::printf("FAIL S6 user-info byte fill %zu\n", i);
-                    ++failures;
-                    break;
-                }
-            }
-            size_t lobby_bytes = 0, lobby_entries = 0;
-            for (const auto& [key, entry] : g_user_info) {
-                if (std::get<0>(key) == game && std::get<1>(key) == lobby) {
-                    lobby_bytes += UserInfoEntryBytes(entry);
-                    ++lobby_entries;
-                }
-            }
-            if (lobby_bytes > kMaxUserInfoBytesPerLobby) {
-                std::printf("FAIL S6 user-info lobby byte cap %zu\n", lobby_bytes);
-                ++failures;
-            }
-            if (lobby_entries == 0 || lobby_entries > kMaxUserInfoPerLobby) {
-                std::printf("FAIL S6 user-info lobby entry cap %zu\n", lobby_entries);
-                ++failures;
-            }
-        }
-
-        // A large list still produces a bounded reply: early entries are served, later ones are
-        // left out instead of serializing a multi-megabyte message.
-        {
-            Client c;
-            c.title = "S6";
-            c.lobby = lobby;
-            c.npid = "reader";
-            shadnet::GetUserInfoListRequest get;
-            for (size_t i = 0; i < 40; ++i) get.add_npids("bytes" + std::to_string(i));
-            std::string out;
-            if (CmdGetUserInfoList(c, Blob(get), out) != NoError) {
-                std::printf("FAIL S6 large user-info list\n");
-                ++failures;
-            } else if (out.size() + kHeaderSize + 1 > kMaxPacket) {
-                std::printf("FAIL S6 user-info reply over frame (%zu)\n", out.size());
-                ++failures;
-            } else {
-                shadnet::GetUserInfoListReply rep;
-                size_t data = 0;
-                if (!Decode(rep, out) || rep.users_size() == 0) {
-                    std::printf("FAIL S6 user-info reply did not decode/keep an entry\n");
-                    ++failures;
-                } else {
-                    for (const auto& u : rep.users())
-                        for (const auto& a : u.user_bin_attrs()) data += a.data().size();
-                    if (data == 0) {
-                        std::printf("FAIL S6 user-info reply dropped all attributes\n");
-                        ++failures;
-                    }
-                }
-            }
-        }
-
-        // An over-long name list is also bounded by the existing list-item cap.
-        {
-            Client c;
-            c.title = "S6";
-            c.lobby = lobby;
-            c.npid = "reader-long";
-            shadnet::GetUserInfoListRequest get;
-            for (int i = 0; i < 300; ++i) get.add_npids("none" + std::to_string(i));
-            std::string out;
-            if (CmdGetUserInfoList(c, Blob(get), out) != NoError) {
-                std::printf("FAIL S6 over-long user list\n");
-                ++failures;
-            } else {
-                shadnet::GetUserInfoListReply rep;
-                if (!Decode(rep, out) || rep.users_size() > kMaxListItems) {
-                    std::printf("FAIL S6 over-long user list count %d\n",
-                                static_cast<int>(rep.users_size()));
-                    ++failures;
-                }
-            }
-        }
-
-        // A small legitimate request is unchanged: one small attribute round-trips.
-        {
-            Client c;
-            c.title = "S6";
-            c.lobby = lobby;
-            c.npid = "small";
-            shadnet::SetUserInfoRequest set;
-            auto* a = set.add_user_bin_attrs();
-            a->set_attr_id(0x55);
-            a->set_data("small-value");
-            std::string out;
-            if (CmdSetUserInfo(c, Blob(set), out) != NoError) {
-                std::printf("FAIL S6 small user-info set\n");
-                ++failures;
-            }
-            Client reader;
-            reader.title = "S6";
-            reader.lobby = lobby;
-            reader.npid = "reader-small";
-            shadnet::GetUserInfoListRequest get;
-            get.add_npids("small");
-            if (CmdGetUserInfoList(reader, Blob(get), out) != NoError) {
-                std::printf("FAIL S6 small user-info list\n");
-                ++failures;
-            } else {
-                shadnet::GetUserInfoListReply rep;
-                bool seen = false;
-                if (Decode(rep, out))
-                    for (const auto& u : rep.users())
-                        for (const auto& at : u.user_bin_attrs())
-                            if (at.attr_id() == 0x55 && at.data() == "small-value") seen = true;
-                if (!seen) {
-                    std::printf("FAIL S6 small user-info value missing\n");
-                    ++failures;
-                }
-            }
-        }
-
-        // Room attributes share a per-room budget; 4 x 64 KiB must be truncated to <= 128 KiB
-        // while the first attributes remain usable.
-        {
-            g_rooms.clear();
-            g_clients.clear();
-            Client owner;
-            owner.title = "S6";
-            owner.lobby = "ROOM";
-            owner.npid = "owner";
-            owner.user_id = 1;
-            shadnet::CreateRoomRequest req;
-            req.set_max_slots(8);
-            req.set_world_id(1);
-            auto* mb = req.add_member_bin_attrs();
-            mb->set_attr_id(0x50);
-            mb->set_data(std::string(kLarge, 'm'));
-            auto* ib = req.add_internal_bin_attrs();
-            ib->set_attr_id(kIntBinAttr1);
-            ib->set_data(std::string(kLarge, 'i'));
-            auto* eb = req.add_external_bin_attrs();
-            eb->set_attr_id(kExtBinAttr1);
-            eb->set_data(std::string(kLarge, 'x'));
-            auto* sb = req.add_external_search_bin_attrs();
-            sb->set_attr_id(kSearchBinAttr);
-            sb->set_data(std::string(kLarge, 's'));
-            std::string out;
-            if (CmdCreateRoom(owner, Blob(req), out) != NoError) {
-                std::printf("FAIL S6 room attribute create\n");
-                ++failures;
-            } else {
-                const auto it = g_rooms.find({game, owner.room_id});
-                if (it == g_rooms.end() || it->second.attr_bytes > kMaxRoomAttrBytes) {
-                    std::printf("FAIL S6 room attribute byte cap\n");
-                    ++failures;
-                } else if (it->second.attr_bytes == 0) {
-                    std::printf("FAIL S6 room first attribute rejected\n");
-                    ++failures;
-                }
-                if (out.size() + kHeaderSize + 1 > kMaxPacket) {
-                    std::printf("FAIL S6 room create reply over frame (%zu)\n", out.size());
-                    ++failures;
-                }
-            }
-        }
-
-        // Repeated replace/join/kick cycles keep the room byte accounting exact and the
-        // kicked-name list bounded.
-        {
-            g_rooms.clear();
-            g_clients.clear();
-            Client owner;
-            owner.title = "S6";
-            owner.lobby = "CYCLE";
-            owner.npid = "owner";
-            owner.user_id = 1;
-            shadnet::CreateRoomRequest create;
-            create.set_max_slots(8);
-            create.set_world_id(1);
-            std::string out;
-            if (CmdCreateRoom(owner, Blob(create), out) != NoError) {
-                std::printf("FAIL S6 cycle create\n");
-                ++failures;
-            } else {
-                const uint64_t room_id = owner.room_id;
-                for (int i = 0; i < 100; ++i) {
-                    Client c = owner;
-                    shadnet::SetRoomDataInternalRequest req;
-                    req.set_room_id(room_id);
-                    auto* a = req.add_bin_attrs();
-                    a->set_attr_id(kIntBinAttr1);
-                    a->set_data(std::string(1024, 'x'));
-                    if (CmdSetRoomDataInternal(c, Blob(req), out) != NoError) {
-                        std::printf("FAIL S6 cycle replace %d\n", i);
-                        ++failures;
-                        break;
-                    }
-                }
-                auto it = g_rooms.find({game, room_id});
-                if (it == g_rooms.end() || it->second.attr_bytes != 1024) {
-                    std::printf("FAIL S6 cycle replace bytes %zu\n",
-                                it == g_rooms.end() ? 0 : it->second.attr_bytes);
-                    ++failures;
-                }
-                Client peer;
-                peer.title = "S6";
-                peer.lobby = "CYCLE";
-                peer.npid = "peer";
-                shadnet::JoinRoomRequest join;
-                join.set_room_id(room_id);
-                auto* mb = join.add_member_bin_attrs();
-                mb->set_attr_id(0x50);
-                mb->set_data(std::string(2048, 'p'));
-                if (CmdJoinRoom(peer, Blob(join), out) != NoError) {
-                    std::printf("FAIL S6 cycle join\n");
-                    ++failures;
-                } else if ((it = g_rooms.find({game, room_id})) == g_rooms.end() ||
-                           it->second.attr_bytes != 3072) {
-                    std::printf("FAIL S6 cycle join bytes %zu\n",
-                                it == g_rooms.end() ? 0 : it->second.attr_bytes);
-                    ++failures;
-                }
-                if (it != g_rooms.end()) {
-                    const Member* joined = it->second.ByNpid("peer");
-                    if (!joined) {
-                        std::printf("FAIL S6 cycle peer missing\n");
-                        ++failures;
-                    } else {
-                        shadnet::KickoutRoomMemberRequest kick;
-                        kick.set_room_id(room_id);
-                        kick.set_target_member_id(joined->member_id);
-                        kick.set_block_kick_flag(true);
-                        if (CmdKickout(owner, Blob(kick), out) != NoError) {
-                            std::printf("FAIL S6 cycle kick\n");
-                            ++failures;
-                        }
-                    }
-                    if ((it = g_rooms.find({game, room_id})) == g_rooms.end() ||
-                        it->second.attr_bytes != 1024 ||
-                        it->second.blocked.size() != 1) {
-                        std::printf("FAIL S6 cycle kick accounting\n");
-                        ++failures;
-                    }
-                }
-                // Fill the blocked list to its cap, then kick another distinct name.
-                if ((it = g_rooms.find({game, room_id})) != g_rooms.end()) {
-                    while (it->second.blocked.size() < kMaxListItems)
-                        it->second.blocked.push_back("filler" + std::to_string(it->second.blocked.size()));
-                    Client peer2;
-                    peer2.title = "S6";
-                    peer2.lobby = "CYCLE";
-                    peer2.npid = "peer2";
-                    shadnet::JoinRoomRequest join2;
-                    join2.set_room_id(room_id);
-                    auto* mb2 = join2.add_member_bin_attrs();
-                    mb2->set_attr_id(0x51);
-                    mb2->set_data(std::string(512, 'q'));
-                    if (CmdJoinRoom(peer2, Blob(join2), out) != NoError) {
-                        std::printf("FAIL S6 cycle join2\n");
-                        ++failures;
-                    } else {
-                        const Member* joined2 = it->second.ByNpid("peer2");
-                        if (joined2) {
-                            shadnet::KickoutRoomMemberRequest kick2;
-                            kick2.set_room_id(room_id);
-                            kick2.set_target_member_id(joined2->member_id);
-                            kick2.set_block_kick_flag(true);
-                            if (CmdKickout(owner, Blob(kick2), out) != NoError) {
-                                std::printf("FAIL S6 cycle kick2\n");
-                                ++failures;
-                            }
-                        }
-                    }
-                    if ((it = g_rooms.find({game, room_id})) == g_rooms.end() ||
-                        it->second.blocked.size() > kMaxListItems ||
-                        it->second.attr_bytes != 1024) {
-                        std::printf("FAIL S6 cycle cap/accounting\n");
-                        ++failures;
-                    }
-                }
-                shadnet::LeaveRoomRequest leave;
-                leave.set_room_id(room_id);
-                if (CmdLeaveRoom(owner, Blob(leave), out) != NoError ||
-                    g_rooms.find({game, room_id}) != g_rooms.end()) {
-                    std::printf("FAIL S6 cycle leave\n");
-                    ++failures;
-                }
-            }
-        }
-
-        // Searching many large rooms stops at one bounded frame. A normal room still creates,
-        // searches, joins and leaves in the same lobby.
-        {
-            g_rooms.clear();
-            g_clients.clear();
-            for (int i = 0; i < 20; ++i) {
-                Client owner;
-                owner.title = "S6";
-                owner.lobby = "SEARCH";
-                owner.npid = "room" + std::to_string(i);
-                shadnet::CreateRoomRequest req;
-                req.set_max_slots(8);
-                req.set_world_id(1);
-                auto* sb = req.add_external_search_bin_attrs();
-                sb->set_attr_id(kSearchBinAttr);
-                sb->set_data(std::string(kLarge, 's'));
-                auto* eb = req.add_external_bin_attrs();
-                eb->set_attr_id(kExtBinAttr1);
-                eb->set_data(std::string(kLarge, 'x'));
-                std::string out;
-                if (CmdCreateRoom(owner, Blob(req), out) != NoError) {
-                    std::printf("FAIL S6 search room create %d\n", i);
-                    ++failures;
-                    break;
-                }
-            }
-            Client searcher;
-            searcher.title = "S6";
-            searcher.lobby = "SEARCH";
-            searcher.npid = "searcher";
-            shadnet::SearchRoomRequest search;
-            search.set_world_id(1);
-            std::string out;
-            if (CmdSearchRoom(searcher, Blob(search), out) != NoError) {
-                std::printf("FAIL S6 large room search\n");
-                ++failures;
-            } else if (out.size() + kHeaderSize + 1 > kMaxPacket) {
-                std::printf("FAIL S6 room search reply over frame (%zu)\n", out.size());
-                ++failures;
-            } else {
-                shadnet::SearchRoomReply rep;
-                if (!Decode(rep, out) || rep.rooms_size() == 0) {
-                    std::printf("FAIL S6 room search reply did not keep a room\n");
-                    ++failures;
-                }
-            }
-
-            Client owner;
-            owner.title = "S6";
-            owner.lobby = "LEGIT";
-            owner.npid = "legit-owner";
-            shadnet::CreateRoomRequest create;
-            create.set_max_slots(8);
-            create.set_world_id(1);
-            auto* sb = create.add_external_search_bin_attrs();
-            sb->set_attr_id(kSearchBinAttr);
-            sb->set_data("visible");
-            if (CmdCreateRoom(owner, Blob(create), out) != NoError) {
-                std::printf("FAIL S6 legitimate room create\n");
-                ++failures;
-            } else {
-                const uint64_t room_id = owner.room_id;
-                Client peer;
-                peer.title = "S6";
-                peer.lobby = "LEGIT";
-                peer.npid = "legit-peer";
-                shadnet::SearchRoomRequest find;
-                find.set_world_id(1);
-                bool found = false;
-                if (CmdSearchRoom(peer, Blob(find), out) == NoError) {
-                    shadnet::SearchRoomReply rep;
-                    if (Decode(rep, out))
-                        for (const auto& r : rep.rooms())
-                            if (r.room_id() == room_id) found = true;
-                }
-                if (!found) {
-                    std::printf("FAIL S6 legitimate room search\n");
-                    ++failures;
-                }
-                shadnet::JoinRoomRequest join;
-                join.set_room_id(room_id);
-                if (CmdJoinRoom(peer, Blob(join), out) != NoError) {
-                    std::printf("FAIL S6 legitimate room join\n");
-                    ++failures;
-                }
-                shadnet::LeaveRoomRequest leave;
-                leave.set_room_id(room_id);
-                if (CmdLeaveRoom(peer, Blob(leave), out) != NoError) {
-                    std::printf("FAIL S6 legitimate room leave\n");
-                    ++failures;
-                }
-                shadnet::LeaveRoomRequest owner_leave;
-                owner_leave.set_room_id(room_id);
-                if (CmdLeaveRoom(owner, Blob(owner_leave), out) != NoError) {
-                    std::printf("FAIL S6 legitimate owner leave\n");
-                    ++failures;
-                }
-            }
-        }
-        // N-1/N-2: RPCN parity. Membership is required for internal/external writes; any
-        // member may set internal bin attrs, while flags/password and external/search data are
-        // owner-only. The member list is readable by any same-lobby caller.
-        {
-            g_rooms.clear();
-            g_user_info.clear();
-            g_clients.clear();
-            Client owner;
-            owner.title = "AUTH";
-            owner.lobby = "AUTH";
-            owner.npid = "owner";
-            owner.user_id = 1;
-            shadnet::CreateRoomRequest create;
-            create.set_max_slots(8);
-            create.set_world_id(1);
-            std::string out;
-            if (CmdCreateRoom(owner, Blob(create), out) != NoError) {
-                std::printf("FAIL N-1 auth create\n");
-                ++failures;
-            } else {
-                const uint64_t room_id = owner.room_id;
-                Client member;
-                member.title = "AUTH";
-                member.lobby = "AUTH";
-                member.npid = "member";
-                member.user_id = 2;
-                shadnet::JoinRoomRequest join;
-                join.set_room_id(room_id);
-                if (CmdJoinRoom(member, Blob(join), out) != NoError) {
-                    std::printf("FAIL N-1 auth join\n");
-                    ++failures;
-                }
-                Client intruder;
-                intruder.title = "AUTH";
-                intruder.lobby = "AUTH";
-                intruder.npid = "intruder";
-                intruder.user_id = 3;
-                Client outsider;
-                outsider.title = "AUTH";
-                outsider.lobby = "OTHER";
-                outsider.npid = "outsider";
-                outsider.user_id = 4;
-
-                auto room_it = g_rooms.find({GameKey("AUTH"), room_id});
-                const uint32_t flags_before = room_it == g_rooms.end() ? 0 : room_it->second.flags;
-                const uint64_t mask_before =
-                    room_it == g_rooms.end() ? 0 : room_it->second.passwd_mask;
-                const uint16_t member_id =
-                    room_it == g_rooms.end() ? 0 : room_it->second.ByNpid("member")->member_id;
-
-                // A non-owner member may set internal bin attrs; flags/password are ignored.
-                shadnet::SetRoomDataInternalRequest internal;
-                internal.set_room_id(room_id);
-                internal.set_flag_filter(0x1);
-                internal.set_flag_attr(0x1);
-                internal.set_has_passwd_mask(true);
-                internal.set_passwd_slot_mask(1);
-                auto* b1 = internal.add_bin_attrs();
-                b1->set_attr_id(kIntBinAttr1);
-                b1->set_data("guest-bin");
-                if (CmdSetRoomDataInternal(member, Blob(internal), out) != NoError) {
-                    std::printf("FAIL N-1 member bin write\n");
-                    ++failures;
-                }
-                room_it = g_rooms.find({GameKey("AUTH"), room_id});
-                if (room_it == g_rooms.end() ||
-                    room_it->second.int_bin[0].data != "guest-bin" ||
-                    room_it->second.int_bin[0].update_member != member_id ||
-                    room_it->second.flags != flags_before ||
-                    room_it->second.passwd_mask != mask_before) {
-                    std::printf("FAIL N-1 member bin/flags split\n");
-                    ++failures;
-                }
-
-                // A non-member in the same lobby is refused; the whole request is ignored.
-                if (CmdSetRoomDataInternal(intruder, Blob(internal), out) != NotFound) {
-                    std::printf("FAIL N-1 non-member internal write\n");
-                    ++failures;
-                }
-                room_it = g_rooms.find({GameKey("AUTH"), room_id});
-                if (room_it == g_rooms.end() || room_it->second.int_bin[0].data != "guest-bin") {
-                    std::printf("FAIL N-1 non-member write leaked\n");
-                    ++failures;
-                }
-
-                // The owner may change flags/password and bin attrs.
-                shadnet::SetRoomDataInternalRequest owner_req;
-                owner_req.set_room_id(room_id);
-                owner_req.set_flag_filter(0x1);
-                owner_req.set_flag_attr(0x1);
-                owner_req.set_has_passwd_mask(true);
-                owner_req.set_passwd_slot_mask(2);
-                auto* b2 = owner_req.add_bin_attrs();
-                b2->set_attr_id(kIntBinAttr2);
-                b2->set_data("owner-bin");
-                if (CmdSetRoomDataInternal(owner, Blob(owner_req), out) != NoError) {
-                    std::printf("FAIL N-1 owner internal write\n");
-                    ++failures;
-                }
-                room_it = g_rooms.find({GameKey("AUTH"), room_id});
-                if (room_it == g_rooms.end() ||
-                    room_it->second.flags == flags_before ||
-                    room_it->second.passwd_mask != 2 ||
-                    room_it->second.int_bin[1].data != "owner-bin") {
-                    std::printf("FAIL N-1 owner internal apply\n");
-                    ++failures;
-                }
-
-                // External/search data is owner-only; non-member and non-owner are refused.
-                shadnet::SetRoomDataExternalRequest external;
-                external.set_room_id(room_id);
-                auto* ia = external.add_search_int_attrs();
-                ia->set_attr_id(kIntAttr1);
-                ia->set_attr_value(7);
-                if (CmdSetRoomDataExternal(intruder, Blob(external), out) != NotFound) {
-                    std::printf("FAIL N-1 non-member external write\n");
-                    ++failures;
-                }
-                if (CmdSetRoomDataExternal(member, Blob(external), out) != Unauthorized) {
-                    std::printf("FAIL N-1 non-owner external write\n");
-                    ++failures;
-                }
-                if (CmdSetRoomDataExternal(owner, Blob(external), out) != NoError) {
-                    std::printf("FAIL N-1 owner external write\n");
-                    ++failures;
-                }
-
-                shadnet::GetRoomMemberDataExternalListRequest list;
-                list.set_room_id(room_id);
-                if (CmdMemberExternalList(intruder, Blob(list), out) != NoError) {
-                    std::printf("FAIL N-2 same-lobby member list\n");
-                    ++failures;
-                } else {
-                    shadnet::GetRoomMemberDataExternalListReply rep;
-                    if (!Decode(rep, out) || rep.members_size() < 2) {
-                        std::printf("FAIL N-2 same-lobby member list payload\n");
-                        ++failures;
-                    }
-                }
-                if (CmdMemberExternalList(outsider, Blob(list), out) != RoomMissing) {
-                    std::printf("FAIL N-2 other-lobby member list\n");
-                    ++failures;
-                }
-            }
-        }
-
-        // Owner leave still passes ownership to the remaining member (RPCN succession path).
-        {
-            g_rooms.clear();
-            g_user_info.clear();
-            g_clients.clear();
-            Client owner;
-            owner.title = "SUCC";
-            owner.lobby = "SUCC";
-            owner.npid = "owner";
-            owner.user_id = 1;
-            shadnet::CreateRoomRequest create;
-            create.set_max_slots(8);
-            create.set_world_id(1);
-            std::string out;
-            if (CmdCreateRoom(owner, Blob(create), out) != NoError) {
-                std::printf("FAIL succession create\n");
-                ++failures;
-            } else {
-                const uint64_t room_id = owner.room_id;
-                Client peer;
-                peer.title = "SUCC";
-                peer.lobby = "SUCC";
-                peer.npid = "peer";
-                peer.user_id = 2;
-                shadnet::JoinRoomRequest join;
-                join.set_room_id(room_id);
-                if (CmdJoinRoom(peer, Blob(join), out) != NoError) {
-                    std::printf("FAIL succession join\n");
-                    ++failures;
-                }
-                shadnet::LeaveRoomRequest leave;
-                leave.set_room_id(room_id);
-                if (CmdLeaveRoom(owner, Blob(leave), out) != NoError) {
-                    std::printf("FAIL succession owner leave\n");
-                    ++failures;
-                }
-                auto it = g_rooms.find({GameKey("SUCC"), room_id});
-                if (it == g_rooms.end() || it->second.ByNpid("peer") == nullptr ||
-                    it->second.owner != it->second.ByNpid("peer")->member_id) {
-                    std::printf("FAIL succession new owner\n");
-                    ++failures;
-                }
-                if (CmdLeaveRoom(peer, Blob(leave), out) != NoError ||
-                    g_rooms.find({GameKey("SUCC"), room_id}) != g_rooms.end()) {
-                    std::printf("FAIL succession final leave\n");
-                    ++failures;
-                }
-            }
-        }
-
-        // N-3: JoinRoom commits only after every allocation/serialization succeeds. An injected
-        // failure after the map insertion leaves no ghost member and restores the byte/counter
-        // accounting. Handle drops buffered frames when its boundary catches.
-        {
-            g_rooms.clear();
-            g_user_info.clear();
-            g_clients.clear();
-            Client owner;
-            owner.title = "TXN";
-            owner.lobby = "TXN";
-            owner.npid = "owner";
-            owner.user_id = 1;
-            shadnet::CreateRoomRequest create;
-            create.set_max_slots(8);
-            create.set_world_id(1);
-            std::string out;
-            if (CmdCreateRoom(owner, Blob(create), out) != NoError) {
-                std::printf("FAIL N-3 txn create\n");
-                ++failures;
-            } else {
-                const uint64_t room_id = owner.room_id;
-                auto before = g_rooms.find({GameKey("TXN"), room_id});
-                const size_t attr_before = before == g_rooms.end() ? 0 : before->second.attr_bytes;
-                const uint32_t flags_before = before == g_rooms.end() ? 0 : before->second.flags;
-                const uint16_t counter_before = before == g_rooms.end() ? 0 : before->second.counter;
-                const size_t members_before = before == g_rooms.end() ? 0 : before->second.members.size();
-
-                Client peer;
-                peer.title = "TXN";
-                peer.lobby = "TXN";
-                peer.npid = "peer";
-                peer.user_id = 2;
-                shadnet::JoinRoomRequest join;
-                join.set_room_id(room_id);
-                auto* mb = join.add_member_bin_attrs();
-                mb->set_attr_id(0x50);
-                mb->set_data(std::string(1024, 'x'));
-                g_test_fail_after_join_insert = true;
-                bool threw = false;
-                try {
-                    CmdJoinRoom(peer, Blob(join), out);
-                } catch (const std::exception&) {
-                    threw = true;
-                }
-                g_test_fail_after_join_insert = false;
-                auto after = g_rooms.find({GameKey("TXN"), room_id});
-                if (!threw) {
-                    std::printf("FAIL N-3 join failure did not propagate\n");
-                    ++failures;
-                }
-                if (after == g_rooms.end() || after->second.ByNpid("peer") != nullptr ||
-                    after->second.attr_bytes != attr_before ||
-                    after->second.flags != flags_before ||
-                    after->second.counter != counter_before ||
-                    after->second.members.size() != members_before ||
-                    peer.room_id != 0) {
-                    std::printf("FAIL N-3 join rollback state\n");
-                    ++failures;
-                }
-                if (CmdJoinRoom(peer, Blob(join), out) != NoError) {
-                    std::printf("FAIL N-3 join retry\n");
-                    ++failures;
-                }
-                after = g_rooms.find({GameKey("TXN"), room_id});
-                if (after == g_rooms.end() || after->second.ByNpid("peer") == nullptr ||
-                    after->second.attr_bytes != attr_before + 1024) {
-                    std::printf("FAIL N-3 join commit accounting\n");
-                    ++failures;
-                }
-
-                // ApplyBin replaces an existing slot without double-counting, and a rejected
-                // oversize update leaves both the stored bytes and attr_bytes untouched.
-                Client writer = owner;
-                writer.room_id = room_id;
-                shadnet::SetRoomDataInternalRequest set1;
-                set1.set_room_id(room_id);
-                auto* a1 = set1.add_bin_attrs();
-                a1->set_attr_id(kIntBinAttr1);
-                a1->set_data(std::string(1000, 'a'));
-                if (CmdSetRoomDataInternal(writer, Blob(set1), out) != NoError) {
-                    std::printf("FAIL N-3 applybin first write\n");
-                    ++failures;
-                }
-                after = g_rooms.find({GameKey("TXN"), room_id});
-                const size_t with_1000 = after == g_rooms.end() ? 0 : after->second.attr_bytes;
-                shadnet::SetRoomDataInternalRequest set2;
-                set2.set_room_id(room_id);
-                auto* a2 = set2.add_bin_attrs();
-                a2->set_attr_id(kIntBinAttr1);
-                a2->set_data(std::string(500, 'b'));
-                if (CmdSetRoomDataInternal(writer, Blob(set2), out) != NoError) {
-                    std::printf("FAIL N-3 applybin replace\n");
-                    ++failures;
-                }
-                after = g_rooms.find({GameKey("TXN"), room_id});
-                if (after == g_rooms.end() ||
-                    after->second.attr_bytes != with_1000 - 500) {
-                    std::printf("FAIL N-3 applybin replace accounting\n");
-                    ++failures;
-                }
-                const size_t stable = after == g_rooms.end() ? 0 : after->second.attr_bytes;
-                shadnet::SetRoomDataInternalRequest oversize;
-                oversize.set_room_id(room_id);
-                auto* a3 = oversize.add_bin_attrs();
-                a3->set_attr_id(kIntBinAttr1);
-                a3->set_data(std::string(kMaxAttrData + 1, 'c'));
-                CmdSetRoomDataInternal(writer, Blob(oversize), out);
-                after = g_rooms.find({GameKey("TXN"), room_id});
-                if (after == g_rooms.end() || after->second.attr_bytes != stable ||
-                    after->second.int_bin[0].data.size() != 500) {
-                    std::printf("FAIL N-3 applybin rejected update consistency\n");
-                    ++failures;
-                }
-            }
-
-            Client buffered;
-            buffered.npid = "buffered";
-            buffered.in.assign("two more frames", 15);
-            g_test_fail_next_handle = true;
-            Handle(buffered, Login, 1, "");
-            if (!buffered.dead || !buffered.in.empty()) {
-                std::printf("FAIL N-3 buffered frames after catch\n");
-                ++failures;
-            }
-        }
-
-        g_rooms.clear();
-        g_user_info.clear();
-        g_clients.clear();
-    }
-    // Join-time endpoint freshness. A room member must never inherit a UDP mapping that was not
-    // confirmed by a signed-in STUN ping recently: on a rejoin (2026-12-07) the room carried a
-    // 50-minute-old endpoint that no peer could reach. No fresh binding => (peer_ip, 0), so the
-    // first ping publishes the real one and pushes a member update.
-    {
-        Client late;
-        late.npid = "late-binding";
-        late.title = "CUSA18758";
-        late.lobby = "";
-        late.peer_ip = "198.51.100.41";
-        const auto key = std::make_tuple(GameKey(late.title), late.lobby, late.npid);
-        g_udp.erase(key);
-
-        std::string addr;
-        uint16_t port = 65535;
-        SelfAddr(late, addr, port);
-        if (addr != late.peer_ip || port != 0) {
-            std::printf("FAIL join without a UDP binding must publish (peer_ip, 0)\n");
-            ++failures;
-        }
-
-        UdpEntry stale;
-        stale.ip = "203.0.113.61";
-        stale.port = 42111;
-        stale.seen = NowUsec() > kBindingFreshUsec ? NowUsec() - kBindingFreshUsec - 1 : 1;
-        g_udp[key] = stale;
-        SelfAddr(late, addr, port);
-        if (addr != late.peer_ip || port != 0) {
-            std::printf("FAIL a stale UDP binding must not be reused on join\n");
-            ++failures;
-        }
-
-        UdpEntry fresh;
-        fresh.ip = "203.0.113.62";
-        fresh.port = 42112;
-        fresh.seen = NowUsec();
-        g_udp[key] = fresh;
-        SelfAddr(late, addr, port);
-        if (addr != "203.0.113.62" || port != 42112) {
-            std::printf("FAIL a fresh UDP binding must be adopted on join\n");
-            ++failures;
-        }
-
-        UdpEntry zero_port;
-        zero_port.ip = "203.0.113.63";
-        zero_port.port = 0;
-        zero_port.seen = NowUsec();
-        g_udp[key] = zero_port;
-        SelfAddr(late, addr, port);
-        if (addr != late.peer_ip || port != 0) {
-            std::printf("FAIL a binding without a port must not be published\n");
-            ++failures;
-        }
-        g_udp.erase(key);
-
-        // The push event is the matching2 member-data update the client applies to its peer
-        // cache; the number is part of the API, not an internal choice.
-        if (kEventMemberDataInternal != 0x1107) {
-            std::printf("FAIL member-endpoint update must use event 0x1107\n");
-            ++failures;
-        }
-    }
-
-    // v3 finding 1/2: a token-capable session is never created, refreshed or moved by a
-    // token-less ping; only a session marked legacy at login may use the legacy path. Invalid
-    // pings are validated before the per-NPID bucket and charged to their source instead.
-    {
-        const uint64_t t0 = 20'000'000;
-        UdpEntry bound{};
-        bound.ip = "198.51.100.41";
-        bound.port = 40000;
-        bound.seen = t0;
-        bound.bound_token = 0x1122334455667788ull;
-        bound.last_move = 0;
-        const uint64_t later = t0 + kMinRebindIntervalUsec;
-
-        // Capable session: no token authority => no create, refresh or move.
-        if (DecideUdpBinding(false, bound, /*token_present=*/false, /*token_valid=*/false,
-                             /*token_capable=*/true, "198.51.100.41", 40000, t0) !=
-            UdpBindAction::kIgnore) {
-            std::printf("FAIL a capable session must not create with a token-less ping\n");
-            ++failures;
-        }
-        if (DecideUdpBinding(true, bound, false, false, true, "198.51.100.41", 40000, later) !=
-            UdpBindAction::kIgnore) {
-            std::printf("FAIL a capable session must not refresh with a token-less ping\n");
-            ++failures;
-        }
-        if (DecideUdpBinding(true, bound, false, false, true, "198.51.100.41", 40001, later) !=
-            UdpBindAction::kIgnore) {
-            std::printf("FAIL a capable session must not move with a token-less ping\n");
-            ++failures;
-        }
-        if (DecideUdpBinding(true, bound, true, false, true, "198.51.100.41", 40001, later) !=
-            UdpBindAction::kIgnore) {
-            std::printf("FAIL a wrong token must not move a capable binding\n");
-            ++failures;
-        }
-        if (DecideUdpBinding(true, bound, true, true, true, "198.51.100.41", 40001, later) !=
-            UdpBindAction::kMove) {
-            std::printf("FAIL a valid token may move the binding\n");
-            ++failures;
-        }
-        bound.last_move = later;
-        if (DecideUdpBinding(true, bound, true, true, true, "198.51.100.41", 40002,
-                             later + kMinRebindIntervalUsec - 1) != UdpBindAction::kIgnore) {
-            std::printf("FAIL rebind moves must be rate-limited per NPID\n");
-            ++failures;
-        }
-        if (DecideUdpBinding(true, bound, true, true, true, "198.51.100.41", 40002,
-                             later + kMinRebindIntervalUsec) != UdpBindAction::kMove) {
-            std::printf("FAIL a move must be accepted after the rebind interval\n");
-            ++failures;
-        }
-
-        // A valid token preempts an unbound (legacy-created) entry immediately, so a legitimate
-        // re-login can reclaim a binding without waiting for the 2 s interval.
-        UdpEntry unbound{};
-        unbound.ip = "198.51.100.41";
-        unbound.port = 40000;
-        unbound.seen = t0;
-        unbound.last_move = t0;
-        if (DecideUdpBinding(true, unbound, true, true, true, "198.51.100.41", 40001,
-                             t0 + 1) != UdpBindAction::kMove) {
-            std::printf("FAIL a valid token must preempt an unbound entry\n");
-            ++failures;
-        }
-
-        // A legacy session (declared at login) keeps the compatibility path: create, refresh the
-        // same endpoint, and move only a stale unbound binding.
-        UdpEntry legacy{};
-        legacy.ip = "198.51.100.41";
-        legacy.port = 40000;
-        legacy.seen = t0;
-        legacy.last_move = 0;
-        if (DecideUdpBinding(true, legacy, false, false, false, "198.51.100.41", 40001,
-                             t0 + kMinRebindIntervalUsec) != UdpBindAction::kIgnore) {
-            std::printf("FAIL a legacy ping must not move a fresh binding\n");
-            ++failures;
-        }
-        if (DecideUdpBinding(true, legacy, false, false, false, "198.51.100.41", 40000,
-                             t0) != UdpBindAction::kRefresh) {
-            std::printf("FAIL a legacy ping may refresh the same endpoint\n");
-            ++failures;
-        }
-        legacy.seen = t0 > kBindingFreshUsec ? t0 - kBindingFreshUsec - 1 : 1;
-        if (DecideUdpBinding(true, legacy, false, false, false, "198.51.100.41", 40001,
-                             t0 + kMinRebindIntervalUsec) != UdpBindAction::kMove) {
-            std::printf("FAIL a legacy ping may move a stale binding\n");
-            ++failures;
-        }
-        UdpEntry legacy_bound = legacy;
-        legacy_bound.bound_token = 0x99;
-        legacy_bound.seen = t0;
-        if (DecideUdpBinding(true, legacy_bound, false, false, false, "198.51.100.41", 40001,
-                             t0 + kMinRebindIntervalUsec) != UdpBindAction::kIgnore) {
-            std::printf("FAIL a legacy ping must not move a token-bound binding\n");
-            ++failures;
-        }
-
-        UdpEntry none_entry{};
-        if (DecideUdpBinding(false, none_entry, false, false, false, "198.51.100.41", 40000,
-                             t0) != UdpBindAction::kBind) {
-            std::printf("FAIL a legacy ping may create the first binding\n");
-            ++failures;
-        }
-        if (DecideUdpBinding(false, none_entry, true, false, true, "198.51.100.41", 40000,
-                             t0) != UdpBindAction::kIgnore) {
-            std::printf("FAIL an invalid token must not create a capable binding\n");
-            ++failures;
-        }
-        if (DecideUdpBinding(false, none_entry, true, true, true, "198.51.100.41", 40000,
-                             t0) != UdpBindAction::kBind) {
-            std::printf("FAIL a valid token may create a binding\n");
-            ++failures;
-        }
-
-        if (!ConstantTimeEqualU64(0x1122334455667788ull, 0x1122334455667788ull) ||
-            ConstantTimeEqualU64(0x1122334455667788ull, 0x1122334455667789ull) ||
-            ConstantTimeEqualU64(0, 1)) {
-            std::printf("FAIL the session-token comparison\n");
-            ++failures;
-        }
-
-        // v4-1: the downgrade is a login-time fallback. A capable session inside its login
-        // window with no token-bound binding is accepted and can then bind legacy.
-        const std::string legacy_npid = "legacy-downgrade-test";
-        Client downgraded;
-        downgraded.npid = legacy_npid;
-        downgraded.title = "CUSA18758";
-        downgraded.login_usec = NowUsec();
-        downgraded.udp_token = 0x1234;
-        downgraded.udp_token_capable = true;
-        ApplyUdpLegacyDowngrade(downgraded);
-        if (downgraded.udp_token_capable || downgraded.udp_token != 0) {
-            std::printf("FAIL an in-window explicit legacy downgrade must clear the token\n");
-            ++failures;
-        }
-        if (DecideUdpBinding(false, none_entry, false, false, downgraded.udp_token_capable,
-                             "198.51.100.41", 40000, t0) != UdpBindAction::kBind) {
-            std::printf("FAIL a downgraded session must be allowed to create a binding\n");
-            ++failures;
-        }
-        // Mid-session: ignored, the session keeps its token.
-        Client late = downgraded;
-        late.login_usec = NowUsec() > kUdpLegacyWindowUsec + 1
-                              ? NowUsec() - kUdpLegacyWindowUsec - 1
-                              : 1;
-        late.udp_token = 0x1234;
-        late.udp_token_capable = true;
-        ApplyUdpLegacyDowngrade(late);
-        if (!late.udp_token_capable || late.udp_token != 0x1234) {
-            std::printf("FAIL a mid-session legacy downgrade must be ignored\n");
-            ++failures;
-        }
-        // Token-bound: ignored even inside the window.
-        Client token_bound_client = downgraded;
-        token_bound_client.login_usec = NowUsec();
-        token_bound_client.udp_token = 0x1234;
-        token_bound_client.udp_token_capable = true;
-        UdpEntry token_bound_entry{};
-        token_bound_entry.ip = "198.51.100.41";
-        token_bound_entry.port = 40000;
-        token_bound_entry.seen = NowUsec();
-        token_bound_entry.bound_token = 0x1234;
-        g_udp[{GameKey(token_bound_client.title), token_bound_client.lobby,
-               token_bound_client.npid}] = token_bound_entry;
-        ApplyUdpLegacyDowngrade(token_bound_client);
-        if (!token_bound_client.udp_token_capable || token_bound_client.udp_token != 0x1234) {
-            std::printf("FAIL a token-bound session must not be downgraded\n");
-            ++failures;
-        }
-        g_udp.erase(std::make_tuple(GameKey(token_bound_client.title),
-                                    token_bound_client.lobby, token_bound_client.npid));
-        // Already legacy: ignored, no change.
-        Client legacy_client = downgraded;
-        legacy_client.login_usec = NowUsec();
-        legacy_client.udp_token_capable = false;
-        legacy_client.udp_token = 0;
-        ApplyUdpLegacyDowngrade(legacy_client);
-        if (legacy_client.udp_token_capable || legacy_client.udp_token != 0) {
-            std::printf("FAIL a non-capable session's downgrade must be a no-op\n");
-            ++failures;
-        }
-        // n5-3: a connection repeating the refused command logs once per 10 s, not once per
-        // packet.
-        Client repeated_refusal;
-        repeated_refusal.npid = "legacy-log-flood";
-        repeated_refusal.udp_token_capable = false;
-        const uint64_t flood_now = NowUsec();
-        int refusal_logs = 0;
-        for (int i = 0; i < 1000; ++i) {
-            if (ShouldLogLegacyRefusal(repeated_refusal, flood_now + static_cast<uint64_t>(i))) {
-                ++refusal_logs;
-            }
-        }
-        if (refusal_logs != 1 ||
-            !ShouldLogLegacyRefusal(repeated_refusal,
-                                    flood_now + kLegacyRefusalLogIntervalUsec)) {
-            std::printf("FAIL the refused legacy-downgrade log must be rate-limited\n");
-            ++failures;
-        }
-    }
-
-    // v3-4: the per-source ignored-ping bucket enforces its burst and never touches the
-    // victim's per-NPID bucket or binding.
-    {
-        const std::string source = "203.0.113.250";
-        const uint64_t now = NowUsec();
-        g_invalid_ping_sources.clear();
-        g_invalid_ping_calls = 0;
-        int accepted = 0;
-        for (int i = 0; i < 100; ++i) {
-            if (ChargeInvalidPingSource(source, now + static_cast<uint64_t>(i))) ++accepted;
-        }
-        if (accepted < 30 || accepted > static_cast<int>(kInvalidPingBurst) ||
-            ChargeInvalidPingSource(source, now + 1000)) {
-            std::printf("FAIL the per-source invalid-ping limit is not enforced\n");
-            ++failures;
-        }
-        // v4-3: the budget is diagnostic — the over-budget source is reported over budget, a
-        // fresh source is still admitted and the victim's binding survives. The invalid
-        // datagram is dropped by the caller either way (n5-2).
-        if (AdmitInvalidPingSource(source, now + 2000) ||
-            !AdmitInvalidPingSource("203.0.113.251", now + 2000)) {
-            std::printf("FAIL the per-source budget must refuse only the over-limit diagnostic\n");
-            ++failures;
-        }
-        UdpEntry victim{};
-        victim.ip = "198.51.100.41";
-        victim.port = 40000;
-        victim.seen = now;
-        victim.bound_token = 0x1122334455667788ull;
-        victim.last_move = 0;
-        UdpBindAction action = UdpBindAction::kIgnore;
-        if (ClassifyUdpPing(victim, true, true, true, true, "198.51.100.41", 40001,
-                            now + kMinRebindIntervalUsec, &action) !=
-                UdpPingVerdict::kAdmitted ||
-            action != UdpBindAction::kMove) {
-            std::printf("FAIL the victim binding must survive a source-bucket flood\n");
-            ++failures;
-        }
-        g_invalid_ping_sources.clear();
-        g_invalid_ping_calls = 0;
-    }
-
-    // v3 finding 2: an invalid-ping flood never consumes the victim's per-NPID bucket.
-    {
-        const uint64_t t0 = 30'000'000;
-        UdpEntry victim{};
-        victim.ip = "198.51.100.41";
-        victim.port = 40000;
-        victim.seen = t0;
-        victim.bound_token = 0x1122334455667788ull;
-        victim.last_move = 0;
-        bool invalid_ok = true;
-        for (int i = 0; i < 1000; ++i) {
-            UdpBindAction action = UdpBindAction::kIgnore;
-            if (ClassifyUdpPing(victim, /*have_entry=*/true, /*token_present=*/false,
-                                /*token_valid=*/false, /*token_capable=*/true,
-                                "198.51.100.47", static_cast<uint16_t>(41000 + (i % 1000)),
-                                t0 + static_cast<uint64_t>(i), &action) !=
-                UdpPingVerdict::kIgnored) {
-                invalid_ok = false;
-                break;
-            }
-        }
-        if (!invalid_ok) {
-            std::printf("FAIL an invalid ping flood was not classified as ignored\n");
-            ++failures;
-        }
-        UdpBindAction action = UdpBindAction::kIgnore;
-        const UdpPingVerdict admitted =
-            ClassifyUdpPing(victim, true, /*token_present=*/true, /*token_valid=*/true,
-                            /*token_capable=*/true, "198.51.100.41", 40001, t0 + 1001,
-                            &action);
-        if (admitted != UdpPingVerdict::kAdmitted || action != UdpBindAction::kMove) {
-            std::printf("FAIL the victim's valid ping must survive an invalid-ping flood\n");
-            ++failures;
-        }
-    }
-
-    // Review finding 2: the member update fan-out is coalesced (at most one per member per
-    // kPushIntervalUsec), and a binding is publishable only while it is fresh.
-    {
-        if (PushDue(0, 1000) != true || PushDue(1000, 1000 + kPushIntervalUsec - 1) != false ||
-            PushDue(1000, 1000 + kPushIntervalUsec) != true) {
-            std::printf("FAIL the push coalescing window\n");
-            ++failures;
-        }
-        if (!ShouldPushMemberUpdate(true, false, 1000, 1000 + kPushIntervalUsec) ||
-            ShouldPushMemberUpdate(true, false, 1000, 1000 + kPushIntervalUsec - 1) ||
-            !ShouldPushMemberUpdate(false, true, 1000, 1000 + kPushIntervalUsec) ||
-            ShouldPushMemberUpdate(false, false, 0, 1000)) {
-            std::printf("FAIL the coalesced member-update decision\n");
-            ++failures;
-        }
-        const uint64_t now = NowUsec();
-        UdpEntry entry{};
-        entry.ip = "198.51.100.41";
-        entry.port = 40000;
-        if (FreshBinding(entry, now)) {
-            std::printf("FAIL an unseen binding is not fresh\n");
-            ++failures;
-        }
-        entry.seen = now;
-        if (!FreshBinding(entry, now)) {
-            std::printf("FAIL a current binding is fresh\n");
-            ++failures;
-        }
-        entry.seen = now > kBindingFreshUsec ? now - kBindingFreshUsec - 1 : 1;
-        if (FreshBinding(entry, now)) {
-            std::printf("FAIL a stale binding is not fresh\n");
-            ++failures;
-        }
-        entry.seen = now;
-        entry.port = 0;
-        if (FreshBinding(entry, now)) {
-            std::printf("FAIL a binding with port 0 is not publishable\n");
-            ++failures;
-        }
-    }
-
-    if (failures) { platform::Cleanup(); std::printf("%d predicate check(s) failed\n", failures); return 1; }
-    platform::Cleanup();
-    std::printf("OK: discovery source, room code, MBON regional grouping and constant-time "
-                "predicates\n");
-    return 0;
-}
+// -DGVNET_TEST: the predicate suite lives in tests/gvnet_server_test.cpp. It is included here
+// rather than linked because it drives the file-local helpers and constants above.
+#include "../../../tests/gvnet_server_test.cpp"
 #endif

@@ -344,6 +344,12 @@ if (WIN32)
         "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/LibAtrac9/C/src")
     set_target_properties(exmbo PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
     target_compile_options(exmbo PRIVATE $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra -Werror>)
+    # Log-only desync check default: pass -DEXMBO_DESYNC_DEFAULT_ON=1 for a tester/private
+    # build; a build that sets nothing is public and keeps it off (EXMBO_DESYNC_CHECK overrides).
+    if(DEFINED ENV{EXMBO_DESYNC_DEFAULT_ON})
+        target_compile_definitions(exmbo PRIVATE
+            EXMBO_DESYNC_DEFAULT_ON=$ENV{EXMBO_DESYNC_DEFAULT_ON})
+    endif()
     target_include_directories(exmbo PRIVATE .. ../src third_party/xbyak)
     if (TARGET exmbonet)
         target_include_directories(exmbo PRIVATE "${EXMBO_NET_HASH_DIR}")

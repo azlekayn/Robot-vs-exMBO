@@ -11,10 +11,25 @@ use std::path::{Path, PathBuf};
 
 use crate::env;
 
+/// The base game named by `EXMBO_APP0_LOWER` (`SANCTUARY_APP0_LOWER` is the legacy spelling),
+/// or `None`. An empty value counts as unset; this is the only place the variable is read.
+fn configured_lower() -> Option<PathBuf> {
+    env::get(env::APP0_LOWER).map(PathBuf::from)
+}
+
+/// Whether two paths name the same folder: resolved when both exist, compared as written when
+/// they do not. Matches `scripts/game_files.py`'s `same()`.
+pub fn same_folder(first: &Path, second: &Path) -> bool {
+    match (fs::canonicalize(first), fs::canonicalize(second)) {
+        (Ok(first), Ok(second)) => first == second,
+        _ => first == second,
+    }
+}
+
 /// The resolved layers for `game`: itself (the update), then the base when the environment names
 /// a different one.
 pub fn layers(game: &Path) -> Vec<PathBuf> {
-    let lower = env::get(env::APP0_LOWER).map(PathBuf::from);
+    let lower = configured_lower();
     layers_with(game, lower.as_deref())
 }
 
@@ -22,7 +37,8 @@ pub fn layers(game: &Path) -> Vec<PathBuf> {
 pub fn layers_with(game: &Path, lower: Option<&Path>) -> Vec<PathBuf> {
     let game = game.to_path_buf();
     match lower {
-        Some(lower) if lower != game.as_path() => vec![game, lower.to_path_buf()],
+        // `./game` and `game` are one folder: read it once, or every file would be listed twice.
+        Some(lower) if !same_folder(lower, &game) => vec![game, lower.to_path_buf()],
         _ => vec![game],
     }
 }
@@ -41,7 +57,7 @@ pub fn find_with(
 
 /// [`find_with`] with the base from the environment.
 pub fn find(game: &Path, relative: impl AsRef<Path>) -> Option<PathBuf> {
-    let lower = env::get(env::APP0_LOWER).map(PathBuf::from);
+    let lower = configured_lower();
     find_with(game, lower.as_deref(), relative)
 }
 
@@ -63,7 +79,7 @@ pub fn file_with(
 
 /// [`file_with`] with the base from the environment.
 pub fn file(game: &Path, relative: impl AsRef<Path>) -> PathBuf {
-    let lower = env::get(env::APP0_LOWER).map(PathBuf::from);
+    let lower = configured_lower();
     file_with(game, lower.as_deref(), relative)
 }
 
@@ -98,7 +114,7 @@ pub fn read_dir_with(game: &Path, lower: Option<&Path>, relative: impl AsRef<Pat
 
 /// [`read_dir_with`] with the base from the environment.
 pub fn read_dir(game: &Path, relative: impl AsRef<Path>) -> Vec<PathBuf> {
-    let lower = env::get(env::APP0_LOWER).map(PathBuf::from);
+    let lower = configured_lower();
     read_dir_with(game, lower.as_deref(), relative)
 }
 
@@ -152,7 +168,7 @@ fn collect_tree(directory: &Path, root: &Path, out: &mut Vec<(PathBuf, PathBuf)>
 
 /// [`walk_with`] with the base from the environment.
 pub fn walk(game: &Path, relative: impl AsRef<Path>) -> Vec<(PathBuf, PathBuf)> {
-    let lower = env::get(env::APP0_LOWER).map(PathBuf::from);
+    let lower = configured_lower();
     walk_with(game, lower.as_deref(), relative)
 }
 
@@ -189,6 +205,24 @@ mod tests {
             update.join("sce_sys/param.sfo")
         );
         assert!(find_with(&update, Some(&base), "missing.bin").is_none());
+    }
+
+    #[test]
+    fn the_base_reads_once_when_it_names_the_same_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        let base = root.path().join("base");
+
+        // The same folder under another spelling is one layer: two would list every file twice.
+        assert_eq!(
+            layers_with(&game, Some(&game.join("."))),
+            vec![game.clone()]
+        );
+        assert_eq!(layers_with(&game, Some(&game)), vec![game.clone()]);
+        assert_eq!(layers_with(&game, None), vec![game.clone()]);
+        // A different folder is a second layer, existing or not.
+        assert_eq!(layers_with(&game, Some(&base)), vec![game, base]);
     }
 
     #[test]

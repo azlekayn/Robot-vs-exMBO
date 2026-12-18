@@ -348,6 +348,9 @@ fn play_runs_the_fake_game_and_shows_its_lines_then_the_exit() {
     assert!(shows(&state, HINT));
     assert!(!shows(&state, "RUNNING"));
     assert!(!shows(&state, "STOP"));
+    // The exit is explained by its advice, so it asks no crash question (rc11 did not either;
+    // 76d4db2 classified hinted exits as Crashed and opened the modal over PLAY).
+    assert!(state.modal.is_none(), "{:?}", state.modal);
     assert!(click(&state, "PLAY")
         .iter()
         .any(|message| matches!(message, Message::Play)));
@@ -490,12 +493,15 @@ fn an_exit_hint_opens_the_log_and_unhides_the_launcher() {
             code: 21,
             hint: Some(ExitHint::GuestMemory),
             status: None,
+            shutdown_complete: false,
         })),
     );
     assert_eq!(state.page, Page::Log);
     let text = state.log.text();
     assert!(
-        text.contains("The game exited (code 21).\nWindows could not reserve"),
+        text.contains(
+            "The game exited (code 21 (runtime import/TLS error)).\nWindows could not reserve"
+        ),
         "{text}"
     );
     assert!(state.visible);
@@ -515,6 +521,7 @@ fn an_exit_hint_opens_the_log_and_unhides_the_launcher() {
             code: 21,
             hint: Some(ExitHint::GuestMemory),
             status: None,
+            shutdown_complete: false,
         })),
     );
     assert!(state.visible);
@@ -531,6 +538,7 @@ fn an_exit_hint_opens_the_log_and_unhides_the_launcher() {
             code: 0,
             hint: None,
             status: None,
+            shutdown_complete: false,
         })),
     );
     assert!(!state.visible);
@@ -1245,6 +1253,7 @@ fn a_windows_crash_code_is_shown_in_hex() {
                 code: 0xC0000005,
                 name: Some("access violation".to_string()),
             }),
+            shutdown_complete: false,
         })),
     );
     pump(&mut state, BOUND, idle);
@@ -1268,6 +1277,25 @@ fn a_lost_device_is_explained_and_still_keeps_the_log() {
     // What vk_device_lost.cpp prints, and the exit code it stops with.
     let line = "GPU: device lost in vkQueueSubmit: the driver returned VK_ERROR_DEVICE_LOST\n";
     send(&mut state, Message::Play);
+    // The game's output is written on the reader thread; wait until its line is in the run log,
+    // because the exit below copies that file (without this, the copy raced the writer on a busy
+    // box: last_crash.log held only the header).
+    let run_log = state
+        .paths
+        .user_dir(&state.store.text("user_dir"))
+        .join("last_run.log");
+    let deadline = Instant::now() + BOUND;
+    while Instant::now() < deadline {
+        if fs::read_to_string(&run_log).is_ok_and(|text| text.contains("line 1")) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        fs::read_to_string(&run_log)
+            .is_ok_and(|text| text.contains("line 1")),
+        "the fake game's line never reached the run log; the log copy below would race it"
+    );
     send(
         &mut state,
         Message::Game(GameMessage::Output(vec![line.to_string()])),
@@ -1278,6 +1306,7 @@ fn a_lost_device_is_explained_and_still_keeps_the_log() {
             code: 24,
             hint: Some(ExitHint::GpuDeviceLost),
             status: None,
+            shutdown_complete: false,
         })),
     );
     // Explained, so no crash question, and the log page carries the advice…
@@ -1295,6 +1324,48 @@ fn a_lost_device_is_explained_and_still_keeps_the_log() {
         fs::read_to_string(&kept).unwrap(),
         fs::read_to_string(user.join("last_run.log")).unwrap()
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shutdown_signal_forced_after_the_grace_period_stops_the_server() {
+    use exmbo_launcher::core::shutdown;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = ready(dir.path(), &["--lines", "0", "--exit", "0"]);
+    state.window = Some(iced::window::Id::unique());
+    state.setup = None; // not mid-setup: the close path only has the settings save to weigh
+    // A server this run starts, as Host does; its pid file is the proof it stopped.
+    let binary = dir.path().join("out/gpu/gvnet-server");
+    fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    fs::write(&binary, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    state.server.process.start(&state.store, &state.paths).unwrap();
+    assert!(state.server.process.is_running());
+    let pid_file = dir.path().join("out/gvnet-server.pid");
+    assert!(pid_file.is_file(), "the started server wrote no pid file");
+    // The close path refuses when the settings cannot be written; then a signal must still end it.
+    // A changed setting makes the save run for real.
+    send(&mut state, Message::Set("player_name".to_string(), json!("Tester")));
+    let ini = state.paths.ini_path();
+    let _ = fs::remove_file(&ini);
+    fs::create_dir(&ini).unwrap(); // writing exmbo.ini now fails (is a directory)
+    shutdown::clear();
+    shutdown::set_request_age(1);
+    send(&mut state, Message::ShutdownRequested);
+    assert!(
+        state.server.process.is_running(),
+        "the first request must go through the close path, which refused to save"
+    );
+    shutdown::set_request_age(3);
+    send(&mut state, Message::ShutdownRequested);
+    assert!(
+        !state.server.process.is_running(),
+        "the forced exit left this run's server running"
+    );
+    assert!(!pid_file.exists(), "the forced exit left the pid file");
+    shutdown::clear();
+    fs::remove_dir(&ini).unwrap();
 }
 
 #[test]

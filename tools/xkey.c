@@ -15,9 +15,9 @@ int main(int argc, char** argv) {
         fprintf(stderr, "usage: %s <keysym> [more keysyms]\n", argv[0]);
         return 2;
     }
-    Display* display = XOpenDisplay(nullptr);
+    Display* display = XOpenDisplay(NULL);
     if (!display) {
-        fprintf(stderr, "xkey: cannot open %s\n", XDisplayName(nullptr));
+        fprintf(stderr, "xkey: cannot open %s\n", XDisplayName(NULL));
         return 1;
     }
     if (argc >= 4 && !strcmp(argv[1], "click")) {

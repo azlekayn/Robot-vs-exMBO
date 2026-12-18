@@ -82,6 +82,7 @@ inline void SecureAcceptedSocket(net_socket) {}
 #include <mutex>
 #include <vector>
 #include "net.h"
+#include "p2p_input_delivery.h"
 #include "p2p_relay_policy.h"
 #include "p2p_queue.h"
 
@@ -206,10 +207,17 @@ struct P2PSocket : public Socket {
     }
 
     // Called by the shared UDP transport after it demultiplexes a virtual port.
-    void EnqueuePacket(P2PDatagram packet);
+    bool EnqueuePacket(P2PDatagram packet);
     // F4: cheap preflight so the transport does not copy a payload that the bounded queue and
     // process-wide budget would drop. EnqueuePacket still performs the authoritative reserve.
     bool CanEnqueue(std::size_t bytes) const;
+    // Ordered input: the transaction shared with the tests (P2PInputDelivery::PushQueueBatch).
+    // The sink must stay under receive_mutex for the whole plan/reserve/push/commit operation.
+    P2PInputDelivery::Limits InputLimits() const;
+    P2PInputDelivery::State InputState() const;
+    P2PInputDelivery::Result TryEnqueueInputBatch(std::vector<std::vector<u8>>&& payloads,
+                                                  u32 source_addr, u16 source_port,
+                                                  u16 source_vport, std::size_t* accepted);
 
 private:
     std::atomic<bool> valid{true};
@@ -225,6 +233,7 @@ private:
 
     std::condition_variable receive_cv;
     P2PBoundedQueue<P2PDatagram> receive_queue{kP2PSocketQueueLimits};
+    void SignalReadable(bool was_empty);
 
 #ifdef _WIN32
     // wepoll requires a Winsock handle. A private loopback pair carries readiness bytes only.
@@ -274,6 +283,10 @@ void SetP2PSelfEndpoint(u32 addr_nbo, u16 port_nbo);
 // A room member's endpoint from the matching2 member table. A send to one is always a peer,
 // even at 3658 or at our own mapped port, so a same-CGNAT member is never looped as self.
 void P2PAddKnownPeerEndpoint(u32 addr_nbo, u16 port_nbo);
+// A room participant named by the matching layer, for the pre-battle RTT probe. One identity
+// per member: an endpoint the server redirected to this one retires the old identity, while an
+// observed NAT mapping (P2PAddKnownPeerEndpoint) is only a send target.
+void P2PAddProbeMember(u32 addr_nbo, u16 port_nbo);
 // Learn a peer's observed UDP source endpoint from the first matching2 Offer/Accept for a member
 // in the room. Sends to the server-advertised endpoint are redirected to it (symmetric NAT).
 // The IP must equal the server-advertised member IP; the handshake is not authenticated, so a
@@ -296,6 +309,9 @@ int P2PControlSendTo(const void* data, u32 len, u32 dest_addr, u16 dest_port);
 int P2PControlRecvFrom(void* buf, u32 len, u32* from_addr, u16* from_port);
 int P2PMatching2SendTo(const void* data, u32 len, u32 dest_addr, u16 dest_port);
 int P2PMatching2RecvFrom(void* buf, u32 len, u32* from_addr, u16* from_port);
+// Log-only desync check: drain and compare the peer state-hash samples queued on their own
+// bounded channel. No-op unless the runtime enabled the check (runtime_desync_check.h).
+void P2PDrainStateHash();
 // Optional diagnostics: the matching2 handshake's ping_us for this UDP endpoint. Ignored
 // unless EXMBO_NET_DIAGNOSTICS=1. Never sent to the game.
 void P2PSetPeerRtt(u32 addr, u16 port, s32 rtt_us);
@@ -324,6 +340,10 @@ bool P2PRelayConfigure(u16 self_member, u64 room_id, u64 epoch,
                        const P2PRelayRule* rules, u32 rule_count,
                        const P2PRelayGrant* grants, u32 grant_count);
 void P2PRelayClear();
+// The room member ids in the order the matching server listed them at the last create/join
+// reply. Diagnostics only: the transport logs it once at battle start beside the local pad index,
+// so a reader can see which roster position this cab was in. Nothing keys on the position.
+void P2PSetRoomSeatOrder(const u16* ids, u32 count);
 // Transport-scoped epoch: monotonic, bumped by Clear/Start/Stop. A snapshot must carry the
 // current value; anything else is refused.
 u64 P2PRelayEpoch();

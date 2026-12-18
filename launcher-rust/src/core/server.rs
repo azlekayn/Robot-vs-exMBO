@@ -882,6 +882,12 @@ pub struct ServerProcess {
     /// The launcher ran the start command; stays true after a short systemctl/podman shell exits.
     pub started_by_us: bool,
     stop_on_drop: bool,
+    /// Windows: a job that ends this run's server when the launcher dies, however it dies.
+    #[cfg(windows)]
+    job: Option<crate::core::platform::Job>,
+    /// Windows: whether that job currently carries the kill-on-close rule.
+    #[cfg(windows)]
+    job_armed: bool,
     stop_pending: Arc<AtomicBool>,
     stop_started: bool,
     launch_token: String,
@@ -901,6 +907,10 @@ impl ServerProcess {
             pid_path: log_path.with_file_name("gvnet-server.pid"),
             started_by_us: false,
             stop_on_drop: false,
+            #[cfg(windows)]
+            job: None,
+            #[cfg(windows)]
+            job_armed: false,
             stop_pending: Arc::new(AtomicBool::new(false)),
             stop_started: false,
             launch_token: String::new(),
@@ -1044,6 +1054,19 @@ impl ServerProcess {
 
     pub fn set_stop_on_drop(&mut self, stop: bool) {
         self.stop_on_drop = stop;
+        #[cfg(windows)]
+        if let Some(job) = self.job.as_mut() {
+            // A live game keeps the server after the launcher closes: an orderly exit disarms the
+            // close rule, so only a crash/TerminateProcess ends the server then. Only a change is
+            // sent (this runs on UI ticks, and an arm-then-disarm pair could race the exit).
+            if self.job_armed != stop {
+                // Keep the old state when Windows refused: the next tick retries, and the cache
+                // never says "disarmed" for a job that is still armed.
+                if job.set_kill_on_close(stop) {
+                    self.job_armed = stop;
+                }
+            }
+        }
     }
 
     /// Starts the command from the settings (or the bundled server). Refuses when this launcher
@@ -1081,6 +1104,18 @@ impl ServerProcess {
         };
         let mut child = child;
         let child_pid = child.id();
+        // Windows: an abnormal end (TerminateProcess, Task Manager) must not leave this run's
+        // server behind. `server_keep_running` asks the opposite, so the child stays outside the
+        // job then; set_stop_on_drop disarms it when an orderly exit keeps the server.
+        #[cfg(windows)]
+        {
+            self.job = if keep_running {
+                None
+            } else {
+                crate::core::platform::Job::attach_kill_on_close(&child)
+            };
+            self.job_armed = self.job.is_some();
+        }
         let launch_token = match &spec.command {
             StartCommand::Bundled {
                 program,
@@ -2291,9 +2326,19 @@ impl ServerState {
     /// `sync` at the tick's clock: the startup sweep's windows are driven by the same time the
     /// UI uses, so tests and the window agree.
     pub fn sync_at(&mut self, store: &Store, now: Instant) {
+        self.sync_with_game(store, now, false);
+    }
+
+    /// `sync_at` with the launcher's live-game state folded into the one stop-on-drop
+    /// decision. The UI calls this every tick: asking for `true` and then `false` in the same
+    /// tick would arm and disarm the Windows job twice per tick during a live game (R2 pass 2,
+    /// Low 1). One call per tick also removes the brief armed window in which a launcher crash
+    /// could kill a server the live game should keep.
+    pub fn sync_with_game(&mut self, store: &Store, now: Instant, game_live: bool) {
         self.process.poll();
-        self.process
-            .set_stop_on_drop(self.process.started_by_us && !store.flag("server_keep_running"));
+        self.process.set_stop_on_drop(
+            self.process.started_by_us && !store.flag("server_keep_running") && !game_live,
+        );
         if self.probe.set_config(probe_config(
             store,
             self.process.launch_token(),
@@ -3372,6 +3417,40 @@ mod tests {
         assert!(!process.is_running());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_shutdown_request_stops_the_server_this_run_started() {
+        use std::os::unix::fs::PermissionsExt;
+        // The 2026-12-14 orphan: SIGTERM ended the launcher without its destructors, and the
+        // gvnet-server it started kept its ports and its UPnP mapping. The handler only records
+        // the request; the window's close path stops the server, which is what this repeats.
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("out/gpu/gvnet-server");
+        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        std::fs::write(&binary, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let paths = Paths::from_env(dir.path(), &|_| None);
+        let store = Store::load(&paths).0;
+        let log = dir.path().join("out/gvnet-server.log");
+        let mut process = ServerProcess::new(log.clone());
+        process.start(&store, &paths).unwrap();
+        let pid = process.child.as_ref().unwrap().id();
+        let guard = crate::core::shutdown::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::core::shutdown::clear();
+        crate::core::shutdown::install().unwrap();
+        nix::sys::signal::raise(nix::sys::signal::Signal::SIGTERM).unwrap();
+        assert!(crate::core::shutdown::requested());
+        // A request alone kills nothing: the child is still up until the window closes.
+        assert!(process_alive(pid));
+        process.stop_now(&store, &paths).unwrap();
+        assert!(!process_alive(pid), "the server outlived the shutdown");
+        assert!(!log.with_file_name("gvnet-server.pid").exists());
+        crate::core::shutdown::clear();
+        drop(guard);
+    }
+
     #[test]
     fn custom_commands_are_shell_commands_but_not_logged() {
         let dir = tempfile::tempdir().unwrap();
@@ -3526,6 +3605,24 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         panic!("discovery hosts: {:?}", server.discovery.hosts());
+    }
+
+    #[test]
+    fn a_live_game_decides_stop_on_drop_once_per_tick() {
+        // A live game keeps the server even if the launcher exits. The decision is folded into
+        // the one sync call (R2 pass 2, Low 1): asking for true and then false per tick would
+        // arm and disarm the Windows job twice every tick.
+        let dir = tempfile::tempdir().unwrap();
+        let (store, mut server) = configured(dir.path(), false, 0, 0);
+        server.process.started_by_us = true;
+        let now = Instant::now();
+        server.sync_with_game(&store, now, true);
+        assert!(!server.process.stop_on_drop, "a live game must keep the server");
+        server.sync_with_game(&store, now, false);
+        assert!(
+            server.process.stop_on_drop,
+            "with the game gone the same decision arms the stop-on-drop rule again"
+        );
     }
 
     #[test]

@@ -16,6 +16,7 @@
 #include "core/libraries/network/net_upnp.h"
 #include "core/libraries/np/np_error.h"
 #include "core/libraries/np/np_manager.h"
+#include "core/libraries/np/np_retry_policy.h"
 #include "core/libraries/np/np_matching2/np_matching2_mm.h"
 #include "core/libraries/np/np_score/np_score.h"
 #include "core/libraries/np/np_web_api/np_web_api.h"
@@ -408,9 +409,10 @@ bool NpHandler::ConnectUser(s32 user_id, const std::string& host, u16 port, cons
     // Seed the current Appear-Offline preference so the login packet carries it (the send
     // is suppressed pre-auth; it just caches on the client).
     client->SetAppearOffline(m_appear_offline.load());
+    const u64 resume_token = m_resume_tokens.Lookup(user_id);
     if (!ConnectingCurrent(user_id, generation))
         return false; // cancelled between registration and Start; no thread was created
-    client->Start(host, port, npid, password, token);
+    client->Start(host, port, npid, password, token, resume_token);
 
     const auto aborted = [&] {
         AbandonConnecting(user_id, generation);
@@ -597,6 +599,13 @@ void NpHandler::DisconnectUser(s32 user_id) {
     if (!client && !pending)
         return;
 
+    // Remember this session's UDP token so the next login from *this process* can prove it is the
+    // same client resuming (room-seat move). Do not gate on IsAuthenticated(): on a network drop
+    // the reader thread clears that flag before the worker gets here, which skipped every real
+    // reconnect (S3-1). A zero token already excludes a cancelled connect, and an explicit
+    // sign-out is cleared by OnUserLoggedOut right after this returns.
+    if (client) m_resume_tokens.Remember(user_id, client->UdpToken());
+
     {
         std::lock_guard lock(m_mutex_friend_state);
         m_friend_state.erase(user_id);
@@ -663,6 +672,9 @@ void NpHandler::OnUserLoggedOut(s32 user_id) {
         m_reconnect.erase(user_id); // do not auto-reconnect
     }
     DisconnectUser(user_id);
+    // An explicit sign-out is not a resume: the next login must not claim the old seat.
+    // DisconnectUser stores the session token on the way out, so clear it after it returns.
+    m_resume_tokens.Forget(user_id);
 }
 
 void NpHandler::WorkerThread() {
@@ -691,6 +703,10 @@ void NpHandler::WorkerThread() {
         }
 
         for (s32 uid : dropped) {
+            // Teardown disconnects every client itself, after the worker is joined. Reporting a
+            // "signed out" and scheduling a retry here would race that path for nothing.
+            if (m_shutdown_flag.load() || !m_worker_running.load())
+                break;
             // bbport: a server that refused this build's version refuses every sign-in after it
             // (LoginError for a while), and each try makes that wait longer: no reconnect.
             bool rejected = false;
@@ -716,8 +732,13 @@ void NpHandler::WorkerThread() {
 }
 
 void NpHandler::MarkForReconnect(s32 user_id) {
-    if (!EmulatorSettings.IsShadNetEnabled())
-        return; // offline mode: nothing to reconnect to
+    // Teardown has begun: a retry would open a socket the shutdown path is already past (it has
+    // stopped the worker and cancelled the in-flight connects), so it would either leak or be
+    // killed half-way. Nothing is left to play online for either.
+    if (!Libraries::Np::RetryPolicy::MayReconnect(EmulatorSettings.IsShadNetEnabled(),
+                                                  m_worker_running.load(),
+                                                  m_shutdown_flag.load()))
+        return; // offline mode, or teardown has begun: nothing to reconnect to
     constexpr auto kInitialBackoff = std::chrono::milliseconds(2000);
     std::lock_guard lock(m_mutex_clients);
     auto& st = m_reconnect[user_id];
@@ -729,19 +750,37 @@ void NpHandler::TryReconnect() {
     constexpr auto kMaxBackoff = std::chrono::milliseconds(30000);
     const auto now = std::chrono::steady_clock::now();
 
+    // No reconnect once shutdown has begun. The worker's loop condition is not enough: the flag
+    // and the worker flag are set in a different order, so a pass that started before the stop is
+    // still able to get here (the 2026-12-09 session logged a reconnect attempt during teardown
+    // followed by a burst of requests against a closed session).
+    if (!Libraries::Np::RetryPolicy::MayReconnect(EmulatorSettings.IsShadNetEnabled(),
+                                                  m_worker_running.load(),
+                                                  m_shutdown_flag.load()))
+        return;
+
     std::vector<s32> due;
+    std::vector<s32> stale;
     {
         std::lock_guard lock(m_mutex_clients);
         for (auto& [uid, st] : m_reconnect) {
             if (m_connecting.count(uid))
                 continue; // a connect for this user is already in flight
-            if (m_clients.count(uid) || now >= st.next_attempt)
-                due.push_back(uid);
+            // A user that is connected again (a racing connect finished first) only needs its
+            // stale retry entry dropped; it must not be reconnected a second time.
+            if (m_clients.count(uid)) {
+                stale.push_back(uid);
+                continue;
+            }
+            if (now < st.next_attempt)
+                continue;
+            due.push_back(uid);
         }
+        for (s32 uid : stale) m_reconnect.erase(uid);
     }
 
     for (s32 uid : due) {
-        if (!m_worker_running)
+        if (m_shutdown_flag.load() || !m_worker_running)
             return;
         if (!EmulatorSettings.IsShadNetEnabled()) {
             std::lock_guard lock(m_mutex_clients);
@@ -1079,22 +1118,32 @@ void NpHandler::OnFriendQuery(s32 user_id, const ShadNet::NotifyFriendQuery& n) 
 void NpHandler::OnFriendNew(s32 user_id, const ShadNet::NotifyFriendNew& n) {
     LOG_INFO(NpHandler, "user_id={} FriendNew '{}' ({})", user_id, n.npid,
              n.online ? "online" : "offline");
-    ImGui::ShadNetNotify::Push(ImGui::ShadNetNotify::Kind::FriendNew,
-                               n.npid + " is now your friend");
-    std::lock_guard lock(m_mutex_friend_state);
-    auto& st = m_friend_state[user_id];
-    auto it = std::find_if(st.friends.begin(), st.friends.end(),
-                           [&](const FriendInfo& f) { return f.npid == n.npid; });
-    if (it == st.friends.end()) {
-        st.friends.push_back({n.npid, n.online});
-    } else {
-        it->online = n.online;
+    bool announce = false;
+    {
+        std::lock_guard lock(m_mutex_friend_state);
+        auto& st = m_friend_state[user_id];
+        auto it = std::find_if(st.friends.begin(), st.friends.end(),
+                               [&](const FriendInfo& f) { return f.npid == n.npid; });
+        // The server tells every member of a lobby about every sign-in, and a client that
+        // reconnects (the 2026-12-09 session: 19 joins) therefore re-sent "X is now your friend"
+        // six times per peer. Announce only a friend this session did not know yet; a repeat only
+        // refreshes the online flag.
+        announce = it == st.friends.end();
+        if (announce) {
+            st.friends.push_back({n.npid, n.online});
+        } else {
+            it->online = n.online;
+        }
+        const auto drop = [&](std::vector<std::string>& v) {
+            v.erase(std::remove(v.begin(), v.end(), n.npid), v.end());
+        };
+        drop(st.requests_received);
+        drop(st.requests_sent);
     }
-    const auto drop = [&](std::vector<std::string>& v) {
-        v.erase(std::remove(v.begin(), v.end(), n.npid), v.end());
-    };
-    drop(st.requests_received);
-    drop(st.requests_sent);
+    if (announce) {
+        ImGui::ShadNetNotify::Push(ImGui::ShadNetNotify::Kind::FriendNew,
+                                   n.npid + " is now your friend");
+    }
 }
 
 void NpHandler::OnFriendLost(s32 user_id, const ShadNet::NotifyFriendLost& n) {

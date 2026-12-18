@@ -4,14 +4,20 @@
 mod common;
 
 use common::{messages, open, state};
-use exmbo_launcher::core::invite::{encode_address, normalize_code};
+use exmbo_launcher::core::invite::{encode_address, encode_invite_code, normalize_code};
 use exmbo_launcher::core::server::{DiscoveredHost, StartupDiscovery};
 use exmbo_launcher::ui::app::{self, Message};
 use exmbo_launcher::ui::pages::{server, Page};
 use exmbo_launcher::ui::theme;
 use exmbo_launcher::ui::widgets::modal::ModalKind;
+use iced::keyboard::{key::Named, Key};
 use iced::{Settings, Size};
 use iced_test::simulator::Simulator;
+
+use iced::futures::executor::block_on;
+use iced::futures::StreamExt;
+use iced_test::runtime::task::into_stream;
+use iced_test::runtime::Action;
 
 /// Whether `label` is in the current view.
 fn shows(state: &app::State, label: &str) -> bool {
@@ -85,6 +91,22 @@ fn set_mode(state: &mut app::State, mode: &str) {
     let _ = app::update(state, Message::Set("online_mode".into(), mode.into()));
 }
 
+/// How many widget operations the real `Message::Set` handler asks the runtime for. A focus is
+/// an `Action::Widget`; a setting change that reads nothing is an empty task.
+fn widget_ops(state: &mut app::State, key: &str, value: &str) -> usize {
+    let task = app::update(state, Message::Set(key.into(), value.into()));
+    let Some(mut stream) = into_stream(task) else {
+        return 0;
+    };
+    let mut count = 0;
+    while let Some(action) = block_on(stream.next()) {
+        if matches!(action, Action::Widget(_)) {
+            count += 1;
+        }
+    }
+    count
+}
+
 fn shows_at(state: &app::State, label: &str, size: Size) -> bool {
     Simulator::with_size(Settings::default(), size, app::view(state))
         .find(label)
@@ -130,6 +152,33 @@ fn id_bounds(state: &app::State, id: &str, size: Size) -> iced::Rectangle {
     )))
     .unwrap_or_else(|error| panic!("{id:?} at {size:?}: {error:?}"))
     .bounds()
+}
+
+/// Focuses the Home invite field, types `text` when given, presses Enter and returns the raw
+/// event statuses plus what the widget emitted. This is the actual capture path: the app's
+/// subscription (`keyboard::listen`) forwards only events whose status is `Ignored`, so a
+/// `Captured` Enter can never become `Message::Key` and then `Message::Play`.
+fn enter_in_home_invite_field(
+    state: &app::State,
+    text: Option<&str>,
+) -> (Vec<iced::event::Status>, Vec<Message>) {
+    let mut ui = Simulator::with_size(
+        Settings::default(),
+        Size::new(1280.0, 800.0),
+        app::view(state),
+    );
+    ui.click(iced_test::selector::id(iced::widget::Id::from(
+        server::HOME_INVITE_FIELD,
+    )))
+    .expect("the invite field");
+    if let Some(text) = text {
+        ui.typewrite(text);
+    }
+    let statuses = ui.simulate(iced_test::simulator::tap_key(
+        Key::Named(Named::Enter),
+        None,
+    ));
+    (statuses, ui.into_messages().collect())
 }
 
 /// How many scroll areas the whole Home view has. The Home connection card must add none.
@@ -594,6 +643,11 @@ fn a_private_compact_invite_warns_before_joining() {
             .text
             .contains("It only works on the host's own network."),
         "{}",
+        modal.text
+    );
+    assert!(
+        !modal.text.contains("0BCD-EFGH-JKMN") && !modal.text.contains("0BCDEFGHJKMN"),
+        "a LAN question must not show the room code: {}",
         modal.text
     );
     // Nothing is applied before Yes.
@@ -1588,6 +1642,480 @@ fn home_connection_panel_shares_the_network_actions_and_profile() {
     for label in ["Start server", "Stop", "Restart"] {
         assert!(shows(&state, label), "network missing {label:?}");
     }
+}
+
+#[test]
+fn home_invite_code_joins_without_starting_a_server_or_the_game() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    set_mode(&mut state, "join");
+    open(&mut state, Page::Home);
+    let invite = encode_invite_code("0BCDEFGHJKMN", "93.184.216.34").unwrap();
+    let _ = app::update(
+        &mut state,
+        Message::Server(server::ServerMessage::JoinEntered(invite)),
+    );
+    // Typing only stores the text: nothing is parsed or applied yet.
+    assert_eq!(state.store.text("online_mode"), "join");
+    assert!(state.store.text("room_code").is_empty());
+    assert!(state.store.text("online_server").is_empty());
+    assert!(!state.server.process.started_by_us, "typing must not host");
+
+    click(&mut state, "Use code");
+    assert!(state.modal.is_none(), "a public invite applies directly");
+    assert_eq!(state.store.text("online_mode"), "join");
+    assert_eq!(state.store.text("room_code"), "0BCDEFGHJKMN");
+    assert_eq!(state.store.text("online_server"), "93.184.216.34:31333");
+    assert!(!state.server.process.started_by_us, "the launcher did not host");
+    assert!(state.game.is_idle(), "Use code never starts the game");
+}
+
+#[test]
+fn home_invite_enter_is_captured_and_applies_without_playing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    set_mode(&mut state, "join");
+    open(&mut state, Page::Home);
+    // The 100 ms text-focus poll has not run: capture must not depend on that flag.
+    assert!(!state.nav.text_focused);
+    let invite = encode_invite_code("0BCDEFGHJKMN", "93.184.216.34").unwrap();
+    let (statuses, messages) = enter_in_home_invite_field(&state, Some(&invite));
+    assert_eq!(
+        statuses.first(),
+        Some(&iced::event::Status::Captured),
+        "the focused field consumes Enter; keyboard::listen forwards only Ignored events"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|message| matches!(message, Message::Server(server::ServerMessage::SubmitInvite))),
+        "{messages:?}"
+    );
+    assert!(
+        !messages.iter().any(|message| matches!(message, Message::Play)),
+        "Enter in the invite field must never also press PLAY: {messages:?}"
+    );
+    for message in messages {
+        let _ = app::update(&mut state, message);
+    }
+    assert_eq!(state.store.text("room_code"), "0BCDEFGHJKMN");
+    assert_eq!(state.store.text("online_server"), "93.184.216.34:31333");
+    assert_eq!(state.store.text("online_mode"), "join");
+    assert!(!state.server.process.started_by_us);
+    assert!(state.game.is_idle(), "Enter never starts the game");
+}
+
+#[test]
+fn home_invite_empty_enter_is_captured_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    set_mode(&mut state, "join");
+    open(&mut state, Page::Home);
+    let (statuses, messages) = enter_in_home_invite_field(&state, None);
+    assert_eq!(statuses.first(), Some(&iced::event::Status::Captured));
+    assert!(!messages.iter().any(|message| matches!(message, Message::Play)));
+    for message in messages {
+        let _ = app::update(&mut state, message);
+    }
+    let modal = state.modal.as_ref().expect("the missing-code error");
+    assert!(matches!(&modal.kind, ModalKind::Error), "{:?}", modal.kind);
+    assert_eq!(modal.text, "Enter an invite code first.");
+    assert!(state.store.text("online_server").is_empty());
+    assert!(state.store.text("room_code").is_empty());
+    assert!(!state.server.process.started_by_us);
+    assert!(state.game.is_idle());
+}
+
+#[test]
+fn home_invite_field_matches_the_join_prompt_placeholder() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    set_mode(&mut state, "join");
+    open(&mut state, Page::Home);
+    let placeholder = exmbo_launcher::core::invite::INVITE_PLACEHOLDER;
+    assert!(shows(&state, placeholder), "the Home field placeholder");
+    assert!(
+        shows(&state, "Invite code (20 characters)"),
+        "the prompt caption"
+    );
+    assert!(
+        shows(&state, "or an A- address code"),
+        "the address-code note"
+    );
+    assert!(
+        !shows(&state, "20-character invite code or A- address code"),
+        "the cut-off long hint is gone"
+    );
+    // The pop-up reads the same constant, so the two boxes cannot drift. Type into the Home
+    // field first so only the pop-up can match the mask.
+    state.server.join_input = "ABCD".into();
+    let _ = server::open_join_prompt(&mut state, false);
+    assert!(shows(&state, placeholder), "the prompt placeholder");
+}
+
+#[test]
+fn switching_to_join_focuses_the_home_invite_field_not_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    set_mode(&mut state, "off");
+    assert_eq!(widget_ops(&mut state, "online_mode", "join"), 1);
+    assert_eq!(state.store.text("online_mode"), "join");
+
+    let mut host = common::state(dir.path());
+    set_mode(&mut host, "off");
+    assert_eq!(widget_ops(&mut host, "online_mode", "host"), 0);
+    assert_eq!(host.store.text("online_mode"), "host");
+}
+
+#[test]
+fn home_enter_without_a_focused_field_keeps_the_play_shortcut() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    set_mode(&mut state, "join");
+    open(&mut state, Page::Home);
+    let mut ui = Simulator::with_size(
+        Settings::default(),
+        Size::new(1280.0, 800.0),
+        app::view(&state),
+    );
+    let statuses = ui.simulate(iced_test::simulator::tap_key(
+        Key::Named(Named::Enter),
+        None,
+    ));
+    assert_eq!(
+        statuses.first(),
+        Some(&iced::event::Status::Ignored),
+        "with no field focused the global shortcut still sees Enter"
+    );
+    assert!(matches!(
+        app::key_message(&state, &Key::Named(Named::Enter)),
+        Some(Message::Play)
+    ));
+}
+
+#[test]
+fn home_invite_field_is_the_network_join_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    set_mode(&mut state, "join");
+    open(&mut state, Page::Home);
+    let invite = encode_invite_code("0BCDEFGHJKMN", "93.184.216.34").unwrap();
+    let mut ui = Simulator::with_size(
+        Settings::default(),
+        Size::new(1280.0, 800.0),
+        app::view(&state),
+    );
+    ui.click(iced_test::selector::id(iced::widget::Id::from(
+        server::HOME_INVITE_FIELD,
+    )))
+    .expect("the invite field");
+    ui.typewrite(&invite);
+    for message in ui.into_messages() {
+        let _ = app::update(&mut state, message);
+    }
+    assert_eq!(state.server.join_input, invite, "typed into the Home field");
+    // The legacy Network "Join with code" field reads the same value; there is one input state.
+    set_mode(&mut state, "code");
+    open(&mut state, Page::Network);
+    assert!(
+        shows(&state, &invite),
+        "the Network Join with code field shows the Home value"
+    );
+}
+
+#[test]
+fn home_invite_replaces_a_previously_picked_discovered_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    seed_discovered_hosts(&mut state, 1);
+    set_mode(&mut state, "join");
+    open(&mut state, Page::Home);
+    // The precondition comes from the existing picker callback, not a direct state write.
+    let _ = app::update(
+        &mut state,
+        Message::Server(server::ServerMessage::SelectJoinHost(
+            "127.0.0.1:31333".into(),
+        )),
+    );
+    assert!(
+        state.server.join_choice.is_some(),
+        "the picker set the discovered host"
+    );
+    let invite = encode_invite_code("0BCDEFGHJKMN", "93.184.216.34").unwrap();
+    let _ = app::update(
+        &mut state,
+        Message::Server(server::ServerMessage::JoinEntered(invite)),
+    );
+    click(&mut state, "Use code");
+    assert!(
+        state.server.join_choice.is_none(),
+        "the entered invite is the target, not the old pick"
+    );
+    assert_eq!(state.store.text("online_server"), "93.184.216.34:31333");
+    assert_eq!(state.store.text("online_mode"), "join");
+    assert!(state.game.is_idle());
+}
+
+#[test]
+fn home_invite_address_code_asks_the_lan_question_then_joins() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    set_mode(&mut state, "join");
+    open(&mut state, Page::Home);
+    let code = encode_address("192.168.1.10", 31333).unwrap();
+    let _ = app::update(
+        &mut state,
+        Message::Server(server::ServerMessage::JoinEntered(code)),
+    );
+    click(&mut state, "Use code");
+    let modal = state.modal.as_ref().expect("the LAN warning");
+    assert!(
+        modal
+            .text
+            .contains("This invite points to a local network address (192.168.1.10)."),
+        "{}",
+        modal.text
+    );
+    // Nothing is written before Yes.
+    assert!(state.store.text("online_server").is_empty());
+    assert!(state.store.text("room_code").is_empty());
+    assert!(!state.server.process.started_by_us);
+    assert!(state.game.is_idle());
+    click(&mut state, "Yes");
+    assert_eq!(state.store.text("online_server"), "192.168.1.10:31333");
+    assert_eq!(state.store.text("online_mode"), "join");
+    assert!(
+        state.store.text("room_code").is_empty(),
+        "an address code has no token"
+    );
+    assert!(!state.server.process.started_by_us);
+    assert!(state.game.is_idle());
+}
+
+#[test]
+fn home_invite_a_code_enter_is_captured_and_warns_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    set_mode(&mut state, "join");
+    open(&mut state, Page::Home);
+    let code = encode_address("192.168.1.10", 31333).unwrap();
+    let (statuses, messages) = enter_in_home_invite_field(&state, Some(&code));
+    assert_eq!(statuses.first(), Some(&iced::event::Status::Captured));
+    assert!(!messages.iter().any(|message| matches!(message, Message::Play)));
+    for message in messages {
+        let _ = app::update(&mut state, message);
+    }
+    let modal = state.modal.as_ref().expect("the LAN warning");
+    assert!(
+        modal
+            .text
+            .contains("This invite points to a local network address (192.168.1.10)."),
+        "{}",
+        modal.text
+    );
+    // Nothing is applied and no game starts before Yes.
+    assert!(state.store.text("online_server").is_empty());
+    assert!(state.store.text("room_code").is_empty());
+    assert!(!state.server.process.started_by_us);
+    assert!(state.game.is_idle());
+}
+
+#[test]
+fn home_invite_accepts_a_spaced_20_character_invite() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    set_mode(&mut state, "join");
+    open(&mut state, Page::Home);
+    let invite = encode_invite_code("0BCDEFGHJKMN", "93.184.216.34").unwrap();
+    // The existing compact parser drops spaces and dashes and an RVX label; only the outer
+    // trim is added by the Home handler.
+    let pasted = format!("  rvx {}  ", invite.replace('-', " ").to_ascii_lowercase());
+    let _ = app::update(
+        &mut state,
+        Message::Server(server::ServerMessage::JoinEntered(pasted)),
+    );
+    click(&mut state, "Use code");
+    assert_eq!(state.store.text("room_code"), "0BCDEFGHJKMN");
+    assert_eq!(state.store.text("online_server"), "93.184.216.34:31333");
+    assert_eq!(state.store.text("online_mode"), "join");
+    assert!(!state.server.process.started_by_us);
+    assert!(state.game.is_idle());
+}
+
+#[test]
+fn home_invite_a_address_allows_outer_whitespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    set_mode(&mut state, "join");
+    open(&mut state, Page::Home);
+    let code = encode_address("93.184.216.34", 31333).unwrap();
+    let _ = app::update(
+        &mut state,
+        Message::Server(server::ServerMessage::JoinEntered(format!("  {code}  "))),
+    );
+    click(&mut state, "Use code");
+    assert!(state.modal.is_none(), "a public address applies directly");
+    assert_eq!(state.store.text("online_server"), "93.184.216.34:31333");
+    assert_eq!(state.store.text("online_mode"), "join");
+    assert!(state.store.text("room_code").is_empty());
+}
+
+#[test]
+fn home_invite_a_address_with_internal_whitespace_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    let _ = app::update(&mut state, Message::Set("online_server".into(), "".into()));
+    set_mode(&mut state, "join");
+    open(&mut state, Page::Home);
+    let code = encode_address("93.184.216.34", 31333).unwrap();
+    // The existing `decode_address` is strict inside (10 payload characters): no parser change
+    // is made for this feature, so the refusal is named and changes nothing.
+    let mut spaced = code;
+    spaced.insert(7, ' ');
+    let _ = app::update(
+        &mut state,
+        Message::Server(server::ServerMessage::JoinEntered(spaced)),
+    );
+    click(&mut state, "Use code");
+    let modal = state.modal.as_ref().expect("the address-code error");
+    assert!(matches!(&modal.kind, ModalKind::Error), "{:?}", modal.kind);
+    assert!(modal.text.contains("invalid address code"), "{}", modal.text);
+    assert!(state.store.text("online_server").is_empty());
+    assert!(state.store.text("room_code").is_empty());
+    assert_eq!(state.store.text("online_mode"), "join");
+    assert!(!state.server.process.started_by_us);
+    assert!(state.game.is_idle());
+}
+
+#[test]
+fn home_invite_coded_private_invite_warns_without_showing_the_room_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    set_mode(&mut state, "join");
+    open(&mut state, Page::Home);
+    let invite = "2V3B-KW4C-MX5E-0N00-GMF4"; // golden: room 0BCDEFGHJKMN, 192.168.1.10
+    let _ = app::update(
+        &mut state,
+        Message::Server(server::ServerMessage::JoinEntered(invite.into())),
+    );
+    click(&mut state, "Use code");
+    let modal = state.modal.as_ref().expect("the LAN warning");
+    assert!(
+        modal
+            .text
+            .contains("This invite points to a local network address (192.168.1.10)."),
+        "{}",
+        modal.text
+    );
+    // The same wording as a plain LAN host: never the lobby code on screen.
+    assert!(
+        !modal.text.contains("0BCD-EFGH-JKMN") && !modal.text.contains("0BCDEFGHJKMN"),
+        "the LAN question shows the room code: {}",
+        modal.text
+    );
+    assert!(state.store.text("room_code").is_empty());
+    assert_eq!(state.store.text("online_mode"), "join");
+    click(&mut state, "Yes");
+    assert_eq!(state.store.text("room_code"), "0BCDEFGHJKMN");
+    assert_eq!(state.store.text("online_server"), "192.168.1.10:31333");
+    assert_eq!(state.store.text("online_mode"), "join");
+}
+
+#[test]
+fn home_invite_keeps_an_owned_host_server_manageable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    set_mode(&mut state, "host");
+    // Models a server this launcher started; tests never start a process.
+    state.server.process.started_by_us = true;
+    open(&mut state, Page::Home);
+    // The existing mode handler and the existing strip are the policy: no silent stop, no
+    // second server; the player can still press Stop/Restart.
+    set_mode(&mut state, "join");
+    assert!(shows(&state, "Local server running (launcher-managed)."));
+    assert!(shows(&state, "Stop"));
+    assert!(shows(&state, "Restart"));
+    let invite = encode_invite_code("0BCDEFGHJKMN", "93.184.216.34").unwrap();
+    let _ = app::update(
+        &mut state,
+        Message::Server(server::ServerMessage::JoinEntered(invite)),
+    );
+    click(&mut state, "Use code");
+    assert_eq!(state.store.text("online_mode"), "join");
+    assert!(
+        state.server.process.started_by_us,
+        "the owned server is left for the player's manual Stop"
+    );
+    assert!(state.game.is_idle());
+}
+
+#[test]
+fn home_invite_missing_or_invalid_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    let _ = app::update(&mut state, Message::Set("online_server".into(), "".into()));
+    let _ = app::update(&mut state, Message::Set("web_server".into(), "".into()));
+    let _ = app::update(&mut state, Message::Set("room_code".into(), "".into()));
+    set_mode(&mut state, "join");
+    open(&mut state, Page::Home);
+
+    click(&mut state, "Use code");
+    let modal = state.modal.as_ref().expect("the missing-code error");
+    assert!(
+        matches!(&modal.kind, ModalKind::Error),
+        "{:?}",
+        modal.kind
+    );
+    assert_eq!(modal.text, "Enter an invite code first.");
+
+    for (text, expected) in [
+        ("not a code!", "invalid room code"),
+        // A valid 8-character room code for the existing parser; the refusal here is the missing
+        // server target, not an invalid code (unit test pins that distinction).
+        ("ABCD-EFGH", "No public server configured"),
+    ] {
+        state.modal = None;
+        let _ = app::update(
+            &mut state,
+            Message::Server(server::ServerMessage::JoinEntered(text.into())),
+        );
+        click(&mut state, "Use code");
+        let modal = state.modal.as_ref().expect("the named error");
+        assert!(
+            matches!(&modal.kind, ModalKind::Error),
+            "{text}: {:?}",
+            modal.kind
+        );
+        assert!(modal.text.contains(expected), "{text}: {}", modal.text);
+        // A refused code never writes a target and never hosts.
+        assert_eq!(state.store.text("online_mode"), "join");
+        assert!(state.store.text("online_server").is_empty());
+        assert!(state.store.text("room_code").is_empty());
+        assert!(!state.server.process.started_by_us);
+        assert!(state.game.is_idle());
+    }
+}
+
+#[test]
+fn home_invite_entry_fits_the_deck_card_below_player_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    set_mode(&mut state, "join");
+    open(&mut state, Page::Home);
+    let size = Size::new(1280.0, 800.0);
+    assert!(shows(&state, "Enter invite code"));
+    assert!(shows(&state, "Use code"));
+    assert_visible_inside(
+        &state,
+        size,
+        &["Player name", "Enter invite code", "Use code"],
+    );
+    let player = bounds_at(&state, "Player name", size);
+    let invite = bounds_at(&state, "Enter invite code", size);
+    assert!(
+        invite.y > player.y,
+        "the invite row must be below Player name: {player:?} vs {invite:?}"
+    );
 }
 
 #[test]

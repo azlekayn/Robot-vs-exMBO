@@ -103,6 +103,12 @@ add_executable(gvnet-p2p-handshake-test
 target_include_directories(gvnet-p2p-handshake-test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../gpu/bbnet/shadps4/core/libraries/network)
 
+# Per-peer input-stream view (redundant-window coverage, gaps, duplicates) for net-diag.
+add_executable(gvnet-p2p-input-window-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/p2p_input_window_test.cpp)
+target_include_directories(gvnet-p2p-input-window-test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../gpu/bbnet/shadps4/core/libraries/network)
+
 add_executable(gvnet-p2p-relay-test
     ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/p2p_relay_policy_test.cpp)
 target_include_directories(gvnet-p2p-relay-test PRIVATE

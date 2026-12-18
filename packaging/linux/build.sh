@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds dist/Robot-vs-exMBO-linux-x86_64.AppImage from the portable runtime produced by
+# Builds dist/Robot-vs-exMBO-x86_64.AppImage from the portable runtime produced by
 # build-portable.sh (default) or, for legacy host debugging, from a host build. Libraries are
 # bundled except the ones that must come from the host (glibc, Vulkan loader and drivers,
 # X11/Wayland, GL). The game starts from run.sh like a source checkout, with
@@ -7,7 +7,8 @@
 # AppImage does not bundle Python; AppRun prints a clear error when it is missing or too old).
 #
 # The release path is the portable 2.38 / GLIBCXX 3.4.32 set, the same bytes the Deck package
-# uses. Run `bash build-portable.sh --require-launcher` first. Set
+# uses. Run `bash build-portable.sh --release --require-launcher` first (`--release` keeps the
+# Ubuntu snapshot check online-only for a release). Set
 # EXMBO_APPIMAGE_PORTABLE=0 only for a non-release host build.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
@@ -22,6 +23,10 @@ source packaging/security/upstream-lock.sh
 source packaging/security/fetch-verified.sh
 # shellcheck source=../deck/portable-gate.sh
 source packaging/deck/portable-gate.sh
+# shellcheck source=../release/stage-plugins.sh
+source packaging/release/stage-plugins.sh
+# shellcheck source=runpath-check.sh
+source packaging/linux/runpath-check.sh
 
 portable=${EXMBO_APPIMAGE_PORTABLE:-1}
 max_glibc=2.38
@@ -38,7 +43,7 @@ if [[ $portable == 1 ]]; then
         fi
     fi
     [[ -n $portable_out && -f $portable_out/portable.sha256 ]] || {
-        echo 'Portable AppImage needs the staged runtime under .agent-work: run bash build-portable.sh --require-launcher first' >&2
+        echo 'Portable AppImage needs the staged runtime under .agent-work: run bash build-portable.sh --release --require-launcher first' >&2
         exit 1
     }
     verify_manifest "$portable_out" "$portable_out/portable.sha256" "portable runtime" || exit 1
@@ -99,6 +104,21 @@ install -m644 data/maxiboost_env.json data/NOTICE.txt "$share/data/"
 # "tools/gvnet-start.sh is missing; online play unavailable" and cannot host.
 install -d "$share/tools"
 install -m755 tools/gvnet-start.sh "$share/tools/"
+# Recomp plugins (SaveServ): plugins/ next to run.py is where the menu looks. The AppImage and
+# tar used to ship without it even when the checkout had one (rc12). stage_plugins also checks the
+# library against the plugin's published SHA256SUMS, so a stale build cannot ship.
+stage_plugins plugins "$share/plugins" linux || exit 1
+# K11: rc13 ships SaveServ. CI and a source checkout have no plugin (it is built in the sibling
+# saveserv-plugin checkout); the manual release build must stage one. Say so instead of shipping
+# a package whose SaveServ tab is silently missing (rc12's AppImage/tar had no plugins/ at all).
+# A release build (EXMBO_RELEASE=1, the manual path; the tag workflow is disabled) refuses.
+if ! compgen -G "$share/plugins/*.so" >/dev/null; then
+    if [[ ${EXMBO_RELEASE:-0} == 1 ]]; then
+        echo 'EXMBO_RELEASE=1 but plugins/ has no SaveServ library: stage the saveserv-plugin dist/ (library + SHA256SUMS) before packaging.' >&2
+        exit 1
+    fi
+    echo 'note: plugins/ has no SaveServ library; this package ships without the SaveServ tab.' >&2
+fi
 # launcher/robot-vs-exmbo-port.png marks the port folder for the launcher (paths::default_port_dir).
 for file in robot-vs-exmbo-port.png robot-vs-exmbo.png Cinzel-Black.ttf OFL-Cinzel.txt; do
     install -m644 "launcher/$file" "$share/launcher/$file"
@@ -147,12 +167,38 @@ for name in libxkbcommon.so.0 libxkbcommon-x11.so.0; do
 done
 find "$appdir/usr/lib" -name '*.so*' -exec strip --strip-unneeded {} + 2>/dev/null || true
 command -v patchelf >/dev/null 2>&1 || { echo 'patchelf is required for the portable RUNPATH policy' >&2; exit 1; }
-patchelf --set-rpath '$ORIGIN/gpu:$ORIGIN:$ORIGIN/../usr/lib' "$share/bin/exmbo"
-patchelf --set-rpath '$ORIGIN' "$share/bin/exmbo-gpu-capabilities"
-for f in "$share/bin/gpu/"*.so* "$share/bin/gvnet-server"; do
-    [[ -f $f ]] && patchelf --set-rpath '$ORIGIN' "$f"
+# The AppDir layout puts the runtime in usr/share/exmbo and the bundled libraries in usr/lib, so
+# every one of our binaries points at it with an $ORIGIN-relative RUNPATH. AppRun must not export
+# LD_LIBRARY_PATH: the host's tools would load these libraries too (bundled libselinux against an
+# older glibc; AppImage catalog PR #13567).
+patchelf --set-rpath '$ORIGIN/gpu:$ORIGIN/../../../lib' "$share/bin/exmbo"
+patchelf --set-rpath '$ORIGIN/../../../lib' "$share/bin/exmbo-gpu-capabilities"
+patchelf --set-rpath '$ORIGIN/../../lib' "$share/exmbo-launcher"
+for f in "$share/bin/gpu/"*.so*; do
+    [[ -f $f ]] && patchelf --set-rpath '$ORIGIN/../../../../lib:$ORIGIN' "$f"
 done
+[[ -f $share/bin/gvnet-server ]] && patchelf --set-rpath '$ORIGIN/../../../lib' "$share/bin/gvnet-server"
 find "$appdir/usr/lib" -type f -name '*.so*' -exec patchelf --set-rpath '$ORIGIN' {} +
+# The RUNPATH just pinned must actually resolve: no host variable may stand in for it, no library
+# may be missing, and anything found inside the AppDir must come from usr/lib (or the GPU dir).
+# A wrong "../" count otherwise passes the string-only gate and only fails for players (R3).
+for elf in "$share/bin/exmbo" "$share/bin/exmbo-gpu-capabilities" "$share/exmbo-launcher" \
+           "$share/bin/gvnet-server" "$share/bin/gpu/"*.so*; do
+    [[ -f $elf ]] || continue
+    ldd_out=$(env -u LD_LIBRARY_PATH ldd "$elf") || {
+        echo "RUNPATH check: ldd failed for $elf" >&2
+        exit 1
+    }
+    if grep -q 'not found' <<<"$ldd_out"; then
+        echo "RUNPATH check: $elf misses a library:" >&2
+        grep 'not found' <<<"$ldd_out" >&2
+        exit 1
+    fi
+    if ! runpath_check "$appdir" "$appdir/usr/lib" "$share/bin/gpu" <<<"$ldd_out"; then
+        echo "RUNPATH check: $elf has a bundled library outside the allowed AppDir roots" >&2
+        exit 1
+    fi
+done
 portable_check_caps "$appdir" "$max_glibc" "${EXMBO_MAX_GLIBCXX:-3.4.32}" "AppImage" || exit 1
 portable_check_runpaths "$appdir" "AppImage" || exit 1
 portable_check_closure "$appdir" "$appdir/usr/lib" "$appdir/usr/share/exmbo/bin/gpu" "AppImage" || exit 1
@@ -226,9 +272,11 @@ fi
     "$runtime" "type2 runtime $TYPE2_RUNTIME_VERSION"
 chmod 0755 -- "$runtime"
 # Written aside and moved over: replacing a running AppImage in place fails ("Text file busy").
-ARCH=x86_64 "$tool" --appimage-extract-and-run --runtime-file "$runtime" "$appdir" dist/Robot-vs-exMBO-linux-x86_64.AppImage.new
-mv -f dist/Robot-vs-exMBO-linux-x86_64.AppImage.new dist/Robot-vs-exMBO-linux-x86_64.AppImage
-ls -lh dist/Robot-vs-exMBO-linux-x86_64.AppImage
+# The asset name carries no "-linux-": every AppImage is Linux (AppImage catalog PR #13567). The
+# updater matches the ".appimage" suffix, so the old name keeps updating (docs/updater-signing.md).
+ARCH=x86_64 "$tool" --appimage-extract-and-run --runtime-file "$runtime" "$appdir" dist/Robot-vs-exMBO-x86_64.AppImage.new
+mv -f dist/Robot-vs-exMBO-x86_64.AppImage.new dist/Robot-vs-exMBO-x86_64.AppImage
+ls -lh dist/Robot-vs-exMBO-x86_64.AppImage
 # The same folder as a tarball (RecompLauncher and Flatpak sandboxes install it without extracting
 # an AppImage). It is portable: AppRun keeps the data in exmbo-data beside itself.
 # The Robot-vs-exMBO -> AppRun entry point was created and gated above, before the AppImage.

@@ -9,6 +9,8 @@
  * the bbnet_* C interface became EXMBO_ONLINE/EXMBO_NET_MODULE and exmbonet_*. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_net_class.h"
+#include "runtime_smart_delay.h"
 #include "gpu/bbnet/bbnet.h"
 #include <limits.h>
 #include <stdio.h>
@@ -192,6 +194,7 @@ static int executable_dir(char *out, size_t size) {
  * libexmbogpu.so is). */
 static SanctuaryNetResolveFn module_resolve_value;
 static SanctuaryNetUserAuthenticatedFn module_user_authenticated;
+static SanctuaryNetConnectionClassFn module_connection_class;
 
 /* Called once, by pthread_once/InitOnceExecuteOnce: loads the module and resolves the two
  * non-NID entry points (the NID resolver and the authenticated-user query). */
@@ -250,6 +253,11 @@ static void module_load_once(void) {
         module,"exmbonet_user_authenticated");
     if (!module_user_authenticated)
         printf("Online: module has no authenticated-user query; sign-in will report not signed in\n");
+    /* Optional: an older module simply has no connection class; the smart-delay controller then
+     * stays inert. Only the versioned entry point is resolved: a module that only implements an
+     * older layout is never called with the new struct. */
+    module_connection_class=(SanctuaryNetConnectionClassFn)module_symbol(
+        module,"exmbonet_connection_class_v3");
     printf("Online: module %s\n",path);
     module_resolve_value=found;
 }
@@ -288,6 +296,17 @@ int runtime_net_online_user_authenticated(int32_t user_id) {
     if (!runtime_net_online_enabled() || module_resolve()==NULL) return 0;
     const SanctuaryNetUserAuthenticatedFn query=module_user_authenticated;
     return query && query(user_id)==1;
+}
+
+/* Advisory lookahead for the smart-delay controller, from the transport's own repeated
+ * pre-battle probes (RTT p95, lateness p95, 5 s loss). 0 when the module is off/missing/old,
+ * a negative -(SANCTUARYNET_CLASS_REASON_*) when the transport says the class is unusable (no
+ * peers, too few or stale samples, relayed traffic), otherwise 4..20 frames. Read-only and
+ * thread-safe in the module; the caller uses it once per battle. */
+int runtime_net_online_suggested_frames(void) {
+    if (!runtime_net_online_enabled() || module_resolve()==NULL) return 0;
+    SanctuaryNetConnectionClass cls;
+    return runtime_net_class_query(module_connection_class,&cls,(uint32_t)sizeof(cls));
 }
 
 uintptr_t runtime_net_online_resolve(const char *name) {

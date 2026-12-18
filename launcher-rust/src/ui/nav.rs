@@ -508,6 +508,7 @@ fn home_targets(state: &State) -> Vec<Target> {
     ));
     // The connection card's rows (the right-to-left mirror does not change them).
     targets.extend(connection_targets(state, lang, true));
+    add_links(&mut targets);
     targets
 }
 
@@ -1332,6 +1333,22 @@ pub fn targets(state: &State) -> Vec<Target> {
     };
     add_save(state, &mut targets);
     targets
+}
+
+/// The two fixed community links in the bar. They are pad/keyboard targets on Home only: Home's
+/// card is not scrolled, so the bar sits below its rows. On a scrolled page the fixed bar is not
+/// in the content's reading order (its y would sort between content rows), so it would break the
+/// page traversal; the existing bar tabs/version are likewise not ring targets. Mouse/touch use
+/// the bar everywhere; a keyboard/pad player reaches the links from Home.
+fn add_links(targets: &mut Vec<Target>) {
+    targets.push(Target::new(
+        action_id("discord"),
+        Message::OpenLink(crate::ui::app::DISCORD_URL),
+    ));
+    targets.push(Target::new(
+        action_id("releases"),
+        Message::OpenLink(crate::ui::app::RELEASES_URL),
+    ));
 }
 
 /// The drawer's Save button comes first when there is something to save.

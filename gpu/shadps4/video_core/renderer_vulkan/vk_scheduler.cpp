@@ -521,6 +521,13 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     if (before_end) {
         before_end(vk::CommandBuffer{current_cmdbuf});
     }
+    // sanctuary (EXMBO_PERF_DIAG=1): vkCmdSetCheckpointNV is a command and must be recorded
+    // while the command buffer is still recording. The marker is the timeline tick this
+    // submission will signal; the report reads it back with vkGetQueueCheckpointDataNV.
+    if (instance.HasDiagnosticCheckpoints()) {
+        current_cmdbuf.setCheckpointNV(
+            reinterpret_cast<const void*>(static_cast<uintptr_t>(signal_value)));
+    }
     Check(current_cmdbuf.end());
 
     const vk::Semaphore timeline = work_semaphore.Handle();
@@ -550,6 +557,12 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     };
 
     ImGui::Core::TextureManager::Submit();
+    // sanctuary: the report (vk_device_lost.h) names this submission (plain memory: the command
+    // buffer is already ended; the checkpoint marker went in while it was recording).
+    NoteSubmit(signal_value,
+               static_cast<u64>(reinterpret_cast<uintptr_t>(
+                   static_cast<VkCommandBuffer>(current_cmdbuf))),
+               info.num_wait_semas, info.num_signal_semas);
     auto submit_result = instance.GetGraphicsQueue().submit(submit_info, info.fence);
     // sanctuary: a lost device is the driver resetting the card, not a library bug: name the GPU
     // and the work that was submitted, then stop with a code of its own (vk_device_lost.h). Other

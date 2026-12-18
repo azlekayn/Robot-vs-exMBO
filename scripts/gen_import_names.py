@@ -4,7 +4,18 @@ runtime_lookup() binds the runtime's name tables through this list, so a functio
 implements is only reachable when its NID is listed here. Names come from shadPS4's aerolib
 (src/core/aerolib/aerolib.inl, generated from public PS4 symbol lists).
 
-Usage: python scripts/gen_import_names.py <game dir> <aerolib.inl> [module.prx ...]
+aerolib.inl is not committed here (9 MB, generated upstream). Fetch the copy from the same
+shadPS4 commit the video core is vendored from (gpu/VENDOR.txt):
+
+    commit=b4e7ae776071ceb1dd35004577a8719481e1d258
+    curl -fL -o /tmp/aerolib.inl \\
+        https://raw.githubusercontent.com/shadps4-emu/shadPS4/$commit/src/core/aerolib/aerolib.inl
+
+or, from a local shadPS4 checkout:
+
+    git -C ~/src/shadPS4 show $commit:src/core/aerolib/aerolib.inl > /tmp/aerolib.inl
+
+Usage: python scripts/gen_import_names.py <game dir> /tmp/aerolib.inl [module.prx ...]
 """
 import re
 import sys

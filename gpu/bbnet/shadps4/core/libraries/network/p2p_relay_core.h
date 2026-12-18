@@ -20,6 +20,9 @@ struct SendPlan {
     std::uint16_t relay_member = 0;
     std::uint32_t addr_nbo = 0;
     std::uint16_t port_nbo = 0;
+    // Why no relay plan was produced. kNoRule/kDirectActive mean "correctly sent direct", the
+    // others mean a pair that needs the relay could not use it and the datagram is lost.
+    P2PRelayPolicy::DropReason refusal = P2PRelayPolicy::DropReason::kNone;
 };
 
 struct Result {
@@ -28,6 +31,9 @@ struct Result {
     P2PRelayPolicy::Delivery delivery{};
     std::uint32_t addr_nbo = 0; // forward target
     std::uint16_t port_nbo = 0;
+    // Why a frame was dropped (kNone on deliver/forward), so the transport can count it per peer.
+    P2PRelayPolicy::DropReason reason = P2PRelayPolicy::DropReason::kNone;
+    std::uint16_t peer = 0; // the other member of the pair, for per-peer accounting
 };
 
 class Core {
@@ -98,7 +104,9 @@ public:
     bool PrepareSend(std::uint32_t dest_addr_nbo, std::uint16_t dest_port_nbo,
                      std::int64_t now_ms, SendPlan* out) {
         out->ok = false;
+        out->refusal = P2PRelayPolicy::DropReason::kNone;
         if (self_member_ == 0 || dest_addr_nbo == 0) {
+            out->refusal = P2PRelayPolicy::DropReason::kUnknownSource;
             return false;
         }
         const auto snapshot = Snapshot();
@@ -109,22 +117,37 @@ public:
         std::uint16_t dst_id = 0;
         if (!P2PRelayPolicy::MatchRuleDestination(snapshot, dest_addr_nbo, dest_port_nbo,
                                                   &dst_id)) {
+            out->refusal = P2PRelayPolicy::DropReason::kUnknownSource;
             return false;
         }
         const auto* dst = P2PRelayPolicy::FindMemberById(snapshot, dst_id);
-        if (dst == nullptr || dst->id == self_member_ || dst->active) {
+        if (dst == nullptr || dst->id == self_member_) {
+            out->refusal = P2PRelayPolicy::DropReason::kDstInactive;
+            return false;
+        }
+        if (dst->active) {
+            // The pair is direct: the relay is not needed and the caller sends direct.
+            out->refusal = P2PRelayPolicy::DropReason::kDirectActive;
             return false;
         }
         const std::uint16_t via = P2PRelayPolicy::OutboundRelay(snapshot, dst->id);
         if (via == 0) {
+            out->refusal = P2PRelayPolicy::DropReason::kNoRule;
             return false;
         }
+        out->dst_member = dst->id;
+        out->relay_member = via;
         const auto* relay = P2PRelayPolicy::FindMemberById(snapshot, via);
-        if (relay == nullptr || !relay->active || relay->addr_nbo == 0 ||
-            relay->port_nbo == 0) {
+        if (relay == nullptr || !relay->active) {
+            out->refusal = P2PRelayPolicy::DropReason::kRelayInactive;
+            return false;
+        }
+        if (relay->addr_nbo == 0 || relay->port_nbo == 0) {
+            out->refusal = P2PRelayPolicy::DropReason::kDstNoEndpoint;
             return false;
         }
         if (!send_rates_.Take(dst->id, now_ms, P2PRelayPolicy::kPairRatePerSecond)) {
+            out->refusal = P2PRelayPolicy::DropReason::kBudget;
             return false;
         }
         out->ok = true;
@@ -143,23 +166,32 @@ public:
         // Validate source, grant and destination before taking any rate slot.
         const auto route = P2PRelayPolicy::DecideRoute(
             snapshot, header, dest_vport, header.src_vport, from_addr_nbo, from_port_nbo,
-            /*rate_ok=*/true);
+            /*rate_ok=*/true, &result.reason);
         if (route == P2PRelayPolicy::Route::kDeliver) {
             if (P2PRelayPolicy::PlanDelivery(snapshot, header, dest_vport, frame, frame_size,
                                              &result.delivery)) {
                 result.kind = Result::Kind::kDeliver;
                 delivered_from_ = header.src_member;
                 delivered_via_ = header.relay_member;
+            } else {
+                result.reason = P2PRelayPolicy::DropReason::kDeliveryPlan;
+                result.peer = header.src_member;
             }
             return result;
         }
         if (route != P2PRelayPolicy::Route::kForward) {
+            // Attribute the drop to the other member of the pair when the header names one, so
+            // the transport can report "member X: N dropped for reason Y".
+            result.peer = header.dst_member == snapshot.self_member ? header.src_member
+                                                                    : header.dst_member;
             return result;
         }
         const auto* from =
             P2PRelayPolicy::FindMemberByEndpoint(snapshot, from_addr_nbo, from_port_nbo);
         const auto* dst = P2PRelayPolicy::FindMemberById(snapshot, header.dst_member);
         if (from == nullptr || dst == nullptr || dst->addr_nbo == 0 || dst->port_nbo == 0) {
+            result.reason = P2PRelayPolicy::DropReason::kDstNoEndpoint;
+            result.peer = header.dst_member;
             return result;
         }
         // Only a frame that will actually be forwarded consumes the budget, keyed on the
@@ -168,6 +200,10 @@ public:
         if (!P2PRelayPolicy::AllowRate(global_rate_, now_ms,
                                        P2PRelayPolicy::kGlobalRatePerSecond) ||
             !forward_rates_.Take(key, now_ms, P2PRelayPolicy::kPairRatePerSecond)) {
+            // The relay's own budget refused a frame the source had already sent: a real,
+            // otherwise silent, loss that only the relayed path has.
+            result.reason = P2PRelayPolicy::DropReason::kBudget;
+            result.peer = header.dst_member;
             return result;
         }
         result.kind = Result::Kind::kForward;

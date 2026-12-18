@@ -26,12 +26,30 @@ pub const CRASH_LOG: &str = "last_crash.log";
 const TAIL_LINES: usize = 40;
 const LINE_CHARS: usize = 220;
 
-/// Copies `last_run.log` to `last_crash.log` in the same folder, redacting home paths on the way:
-/// the kept log may be attached to a public bug report.
+/// Copies `last_run.log` to `last_crash.log` in the same folder, through the same full redactor
+/// the ZIP bundle uses (`log_bundle::redact_text`): home paths, other user paths, names,
+/// hostnames, IPs, MACs, room codes and secrets. This file is offered for direct attachment to a
+/// bug report, so the home-only pass is not enough (a crash line can carry a guest or driver
+/// thread name, a module path or a driver description).
 pub fn keep_crash_log(run_log: &Path, home: Option<&str>) -> std::io::Result<()> {
+    let known = crate::core::log_bundle::KnownValues::from_values(home);
+    keep_crash_log_with(run_log, &known, home)
+}
+
+/// `keep_crash_log` with the launcher's runtime `KnownValues` (user name, NPID, host, install
+/// paths), the same set `collect_logs` passes to the bundle. Without it a bare player name or
+/// host in a crash line would survive the direct copy even though the bundle redacts it.
+pub fn keep_crash_log_with(
+    run_log: &Path,
+    known: &crate::core::log_bundle::KnownValues,
+    home: Option<&str>,
+) -> std::io::Result<()> {
     let target = run_log.with_file_name(CRASH_LOG);
     let text = std::fs::read_to_string(run_log)?;
-    std::fs::write(target, redact(&text, home))
+    std::fs::write(
+        target,
+        crate::core::log_bundle::redact_text_with(&text, known, home),
+    )
 }
 
 /// `text` with the user's home folder and any `/home/<name>`, `/Users/<name>` or
@@ -273,6 +291,41 @@ mod tests {
     }
 
     #[test]
+    fn a_hostile_thread_name_is_redacted_in_the_kept_crash_log() {
+        // A guest thread name is attacker-controlled and the crash line carries it verbatim in
+        // old builds; the kept log must go through the full bundle redactor, not home prefixes
+        // only. This line has a Windows user path, a bare IPv4 and a room code.
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("last_run.log");
+        std::fs::write(
+            &run,
+            "Crash: abort (thread 7 [C:\\Users\\Alice\\secret])\n\
+             peer 203.0.113.7:31333\n\
+             room code ABCD-EFGH\n",
+        )
+        .unwrap();
+        keep_crash_log(&run, Some("/home/deck")).unwrap();
+        let kept = std::fs::read_to_string(dir.path().join(CRASH_LOG)).unwrap();
+        assert!(!kept.contains("Alice"), "{kept}");
+        assert!(!kept.contains("203.0.113.7"), "{kept}");
+        assert!(!kept.contains("ABCD-EFGH"), "{kept}");
+        assert!(kept.contains("internet:31333"), "{kept}");
+    }
+
+    #[test]
+    fn a_known_identity_is_redacted_in_the_kept_crash_log() {
+        // Parity with the bundle: the launcher passes the runtime KnownValues (player name,
+        // NPID, host), so a bare name that is not inside a path is removed here too.
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("last_run.log");
+        std::fs::write(&run, "Crash: abort (thread 7 [Alice])\n").unwrap();
+        let known = crate::core::log_bundle::KnownValues::from_values(["Alice"]);
+        keep_crash_log_with(&run, &known, None).unwrap();
+        let kept = std::fs::read_to_string(dir.path().join(CRASH_LOG)).unwrap();
+        assert!(!kept.contains("Alice"), "{kept}");
+    }
+
+    #[test]
     fn the_kept_crash_log_has_home_paths_redacted() {
         let dir = tempfile::tempdir().unwrap();
         let run = dir.path().join("last_run.log");
@@ -284,9 +337,12 @@ mod tests {
         .unwrap();
         keep_crash_log(&run, Some("/home/deck")).unwrap();
         let kept = std::fs::read_to_string(dir.path().join(CRASH_LOG)).unwrap();
-        assert!(kept.contains("open ~/Games/x.ini"), "{kept}");
-        assert!(kept.contains("Settings: ~\\port.ini"), "{kept}");
+        // The full redactor replaces the home value and the user-path name; the file tail stays
+        // readable. Do not pin the old `~` marker shape.
         assert!(!kept.contains("/home/deck"), "{kept}");
+        assert!(!kept.contains("deck"), "{kept}");
         assert!(!kept.contains("Ana"), "{kept}");
+        assert!(kept.contains("Games/x.ini"), "path tail lost: {kept}");
+        assert!(kept.contains("port.ini"), "path tail lost: {kept}");
     }
 }

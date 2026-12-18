@@ -11,7 +11,7 @@
 #include <thread>
 #include "common/types.h"
 
-extern "C" void runtime_thread_attach_host(const char* name);
+#include "runtime_host_api.h" // runtime_thread_attach_host (src/runtime_thread.c)
 
 namespace Libraries::Kernel {
 class Thread {

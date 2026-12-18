@@ -1,6 +1,6 @@
 # Robot vs exMBO on Windows
 
-Mobile Suit Gundam Extreme VS. Maxi Boost ON (CUSA18683 / CUSA18758, update 1.15).
+Mobile Suit Gundam Extreme VS. Maxi Boost ON (CUSA18683 / CUSA18758 / CUSA15006, update 1.15).
 
 The port builds and runs natively on 64-bit Windows 10 (1903+) / 11 with the same sources as
 on Linux. Players: see `README-Windows.txt` (it ships in the package).
@@ -124,7 +124,6 @@ pacman -S --needed git patch \
   mingw-w64-clang-x86_64-{vulkan-headers,vulkan-loader,vulkan-memory-allocator,glslang} \
   mingw-w64-clang-x86_64-{sdl3,fmt,boost,robin-map,xxhash,ffmpeg,zydis} \
   mingw-w64-clang-x86_64-{spirv-tools,spirv-headers,spirv-cross}
-git submodule update --init --recursive
 bash build.sh                      # out/exmbo.exe, out/exmbo-gpu-capabilities.exe
 bash packaging/windows/package.sh  # dist/Robot-vs-exMBO-windows/ and .zip
 ```

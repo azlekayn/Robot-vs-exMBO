@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>A native Linux x86-64 port of MOBILE SUIT GUNDAM EXTREME VS. MAXIBOOST ON (PS4)</b><br>
-  CUSA18683 (EU) · CUSA18758 (US) · base 1.00 + update 1.15
+  CUSA18683 (EU) · CUSA18758 (US) · CUSA15006 (Asia) · base 1.00 + update 1.15
 </p>
 
 ---
@@ -53,9 +53,10 @@ You need Windows 10 (1903 or newer) or Windows 11, 64-bit, and a graphics driver
 
 ### Linux
 
-1. Download `Robot-vs-exMBO-linux-x86_64.AppImage` from
+1. Download `Robot-vs-exMBO-x86_64.AppImage` from
    [Releases](https://github.com/azlekayn/Robot-vs-exMBO/releases), make it executable
-   (`chmod +x Robot-vs-exMBO-linux-x86_64.AppImage`) and run it.
+   (`chmod +x Robot-vs-exMBO-x86_64.AppImage`) and run it. (Older releases call the same file
+   `Robot-vs-exMBO-linux-x86_64.AppImage`; the launcher's updater accepts either name.)
 2. Or download `Robot-vs-exMBO-linux-x86_64.tar.gz`, extract it and run `./Robot-vs-exMBO`
    (or `./AppRun`) from the extracted folder. Both open the launcher.
 3. On the **Game** tab, choose your **Game folder** and **Update folder (optional)**, or use
@@ -67,7 +68,7 @@ The AppImage uses your system's Vulkan driver and `libudev`, plus the kernel's F
 
 If it reports that FUSE is unavailable, use the `.tar.gz` download instead (it needs no FUSE), or
 unpack the AppImage once with
-`./Robot-vs-exMBO-linux-x86_64.AppImage --appimage-extract`. That creates a `squashfs-root` folder;
+`./Robot-vs-exMBO-x86_64.AppImage --appimage-extract`. That creates a `squashfs-root` folder;
 start `squashfs-root/AppRun` from then on. Saves in that copy live in `squashfs-root/exmbo-data`:
 copy that folder out before re-extracting or deleting `squashfs-root`, or they are lost.
 
@@ -80,7 +81,7 @@ copy that folder out before re-extracting or deleting `squashfs-root`, or they a
 ### Your game files
 
 You need your own legally dumped copy of **MOBILE SUIT GUNDAM EXTREME VS. MAXIBOOST ON**:
-**CUSA18683** (EU) or **CUSA18758** (US), base **1.00**, plus update **1.15**. The launcher reads
+**CUSA18683** (EU), **CUSA18758** (US) or **CUSA15006** (Asia), base **1.00**, plus update **1.15**. The launcher reads
 the update over the base and never changes either folder.
 
 The launcher expects a folder with `eboot.bin` and its `-UPDATE` folder beside it:
@@ -195,6 +196,17 @@ player and is not encrypted yet, so only play with people you trust. Then **each
 zips for a 2v2 if you can). The logs carry netcode timing and rollback counters/timings — never
 button presses — and that data is what we need to build rollback netcode. Native Windows build.
 
+### Adaptive input delay (on by default)
+
+Online play runs the game's own delay lockstep. The port sets the match's input delay once, at its
+start, from the connection's own measurements, so a mid-match hitch does not have to buy lookahead
+frame by frame (the port only ever raises the delay, never lowers it). It is **on by default** and
+changes no delay on a LAN, or any match whose probe has no measurement: with no class nothing is
+stored (the first frames only check the binding). There is **no launcher switch** in rc13: the
+launcher always passes `auto`. For diagnostics, start the run with `EXMBO_SMART_DELAY=off` in the
+environment. `docs/smart-delay.md` has the full behaviour and what to report if a match feels worse
+with it on.
+
 ## Status
 
 **Early, but a match runs.** The port boots to the title screen, through the menus and into a
@@ -246,7 +258,7 @@ Known gaps:
 
 ## Getting your game ready
 
-1. Dump **MOBILE SUIT GUNDAM EXTREME VS. MAXIBOOST ON** (CUSA18683 EU or CUSA18758 US) from your
+1. Dump **MOBILE SUIT GUNDAM EXTREME VS. MAXIBOOST ON** (CUSA18683 EU, CUSA18758 US or CUSA15006 Asia) from your
    own PS4 as fake PKG files: the 1.00 base game and the 1.15 update. This project does not provide
    the game or help obtaining it.
 2. Install them with the launcher's **Game → Install from PKG**, or point the port at an already
@@ -473,8 +485,8 @@ toolchain, the same binaries and the same GLIBC 2.38 / GLIBCXX 3.4.32 ceilings.
 host build); the legacy container image is `Containerfile.build`, built for the host's Fedora
 release by `build-container.sh`. See `packaging/deck/PORTABLE.md`.
 
-The GPU library and shader recompiler are built from the submodules; a plain clone needs
-`git submodule update --init --recursive`.
+The GPU library and shader recompiler build from the third-party trees committed in
+`gpu/third_party/`; a plain clone needs nothing extra.
 
 The working target is Linux (including SteamOS and the Steam Deck). The fork also carries the
 inherited Windows/MSYS2 build and packaging, but MBON has not been validated there.
@@ -507,6 +519,8 @@ Further notes:
 
 - [docs/online.md](docs/online.md) — the title service, PSN identity, local HTTP and the `get_env`
   blocker.
+- [docs/smart-delay.md](docs/smart-delay.md) — the adaptive input delay: what it changes, the
+  environment-only diagnostic off and what to report from a match.
 - [docs/shadnet.md](docs/shadnet.md) — the shadNet option for a real NpMatching2 backend.
 - [docs/parallel_gpu.md](docs/parallel_gpu.md), [docs/motion_vectors.md](docs/motion_vectors.md)
   and [docs/upscaler.md](docs/upscaler.md) — the shared GPU/upscaling work.

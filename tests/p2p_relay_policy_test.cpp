@@ -493,6 +493,97 @@ int main() {
     // Unknown RTT must not score at the clamp floor.
     Check(ClampReported(0, 200) == kUnknownRttMs, "unknown RTT is treated as unknown");
 
+    // ---- drop reasons -----------------------------------------------------------------
+    // Every refusal above is silent towards the peers by design; the reason is what the transport
+    // counts per peer and exports, so each gate must report the one it took (2026-12-09: a 2v2
+    // split along the relay-rule holders and no log could say whether a frame had been dropped).
+    {
+        DropReason why = DropReason::kNone;
+        Check(DecideRoute(forward_snapshot, frame, kGameVPort, 0x1234, kAddrA, kPortA, true,
+                          &why) == Route::kForward && why == DropReason::kNone,
+              "a forwarded frame has no drop reason");
+
+        Header bad = frame;
+        bad.version = 9;
+        why = DropReason::kNone;
+        Check(DecideRoute(inbound_snapshot, bad, kGameVPort, 0x1234, kAddrC, kPortC, true,
+                          &why) == Route::kDrop && why == DropReason::kBadHeader,
+              "a bad header reports bad_header");
+
+        why = DropReason::kNone;
+        Check(DecideRoute(inbound_snapshot, frame, 0xFFFF, 0x1234, kAddrC, kPortC, true,
+                          &why) == Route::kDrop && why == DropReason::kReservedVPort,
+              "a reserved vport reports reserved_vport");
+
+        Header dup_ids = frame;
+        dup_ids.dst_member = dup_ids.src_member;
+        why = DropReason::kNone;
+        Check(DecideRoute(inbound_snapshot, dup_ids, kGameVPort, 0x1234, kAddrC, kPortC, true,
+                          &why) == Route::kDrop && why == DropReason::kBadMemberIds,
+              "duplicate member ids report bad_member_ids");
+
+        why = DropReason::kNone;
+        Check(DecideRoute(inbound_snapshot, frame, kGameVPort, 0x1234, 0x01020304, 40000, true,
+                          &why) == Route::kDrop && why == DropReason::kUnknownSource,
+              "a non-member UDP source reports unknown_source");
+
+        Header unknown_src = frame;
+        unknown_src.src_member = 99;
+        why = DropReason::kNone;
+        Check(DecideRoute(inbound_snapshot, unknown_src, kGameVPort, 0x1234, kAddrC, kPortC, true,
+                          &why) == Route::kDrop && why == DropReason::kUnknownSrc,
+              "an unknown source member reports unknown_src");
+
+        // D is a member but its link is inactive in B's view: the relay was named but is unusable.
+        MemberEntry inactive_relay[4] = {{kA, kAddrA, kPortA, false},
+                                         {kC, kAddrC, kPortC, false},
+                                         {kD, kAddrD, kPortD, true},
+                                         {kSelf, kAddrB, kPortB, true}};
+        const GrantEntry c_grant[] = {{kA, kSelf, kC}};
+        const auto inactive_snapshot = MakeSnapshot(kSelf, inactive_relay, 4, nullptr, 0, c_grant, 1);
+        why = DropReason::kNone;
+        Check(DecideRoute(inactive_snapshot, frame, kGameVPort, 0x1234, kAddrC, kPortC, true,
+                          &why) == Route::kDrop && why == DropReason::kRelayInactive,
+              "an inactive relay reports relay_inactive");
+
+        why = DropReason::kNone;
+        Check(DecideRoute(inbound_snapshot, frame, kGameVPort, 0x1234, kAddrD, kPortD, true,
+                          &why) == Route::kDrop && why == DropReason::kNotTheRelay,
+              "delivery from a non-relay reports not_the_relay");
+
+        why = DropReason::kNone;
+        Check(DecideRoute(no_grant_inbound, frame, kGameVPort, 0x1234, kAddrC, kPortC, true,
+                          &why) == Route::kDrop && why == DropReason::kNoGrant,
+              "a missing grant reports no_grant");
+
+        why = DropReason::kNone;
+        Check(DecideRoute(forward_snapshot, frame, kGameVPort, 0x1234, kAddrD, kPortD, true,
+                          &why) == Route::kDrop &&
+                  (why == DropReason::kNotFromSource || why == DropReason::kNoGrant),
+              "a relay-leg frame from the wrong member reports its reason");
+
+        // The relay's own budget refusing a frame is the one drop only the relayed path has.
+        why = DropReason::kNone;
+        Check(DecideRoute(forward_snapshot, frame, kGameVPort, 0x1234, kAddrA, kPortA, false,
+                          &why) == Route::kDrop && why == DropReason::kBudget,
+              "a rate-budget refusal reports rate_budget");
+
+        // A destination with an expired (zero) learned endpoint cannot be forwarded to.
+        MemberEntry expired_dst[4] = {{kA, kAddrA, kPortA, true},
+                                      {kC, kAddrC, kPortC, true},
+                                      {kD, kAddrD, kPortD, true},
+                                      {kSelf, kAddrB, 0, true}};
+        const auto expired_snapshot = MakeSnapshot(kC, expired_dst, 4, nullptr, 0, c_grant, 1);
+        why = DropReason::kNone;
+        Check(DecideRoute(expired_snapshot, frame, kGameVPort, 0x1234, kAddrA, kPortA, true,
+                          &why) == Route::kDrop && why == DropReason::kDstNoEndpoint,
+              "an expired destination endpoint reports dst_no_endpoint");
+
+        Check(std::strcmp(DropReasonName(DropReason::kBudget), "rate_budget") == 0,
+              "reason names are stable for net-diag");
+    }
+
+
     if (failures == 0) {
         std::printf("p2p-relay-policy: OK\n");
     }

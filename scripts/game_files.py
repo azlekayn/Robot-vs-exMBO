@@ -8,13 +8,18 @@ comes from the base. This module is that one rule; it never writes either folder
 import os
 from pathlib import Path
 
+import env_compat
+
 ENV = 'EXMBO_APP0_LOWER'
-LEGACY_ENV = 'SANCTUARY_APP0_LOWER'
 
 
 def configured_base():
-    """The base folder named by the environment, or None (an empty value is unset)."""
-    return os.environ.get(ENV) or os.environ.get(LEGACY_ENV) or None
+    """The base folder named by the environment, or None (an empty value is unset).
+
+    The name and its legacy spelling are resolved by env_compat.py, like every other EXMBO_*
+    variable: a non-empty EXMBO_APP0_LOWER wins, an empty one is unset.
+    """
+    return env_compat.resolve('APP0_LOWER', os.environ)
 
 
 def layers(game, *, lower=None):

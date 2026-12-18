@@ -73,12 +73,27 @@ static char memory_path[720];
 static uint64_t memory_size;
 static size_t mounts_done, memory_writes;
 /* recomp plugins (SaveServ): the save is the .memory folder. Sync before the game reads it, once
- * per start, and tell the plugin after each completed write. */
+ * per start, tell the plugin after each completed write, and give it the both-way window again
+ * when the game stops holding its saves (terminate, quit).
+ *
+ * All three are called from the game's own save calls (one thread), so the folder and the latch
+ * need no lock of their own. The folder is recorded when the plugin is told, so the release passes
+ * exactly the folder the plugin was loaded for. */
 static int plugins_loading_done;
+static char plugins_save_folder[720];
 static void plugins_saves_loading(const char *dir) {
     if (plugins_loading_done) return;
     plugins_loading_done=1;
+    /* A later memory setup (another profile) must not retarget the release: the plugin was told
+     * this folder and only this one. */
+    snprintf(plugins_save_folder,sizeof(plugins_save_folder),"%s",dir);
     exmbogpu_plugins_saves_loading(dir);
+}
+static void plugins_saves_released(void) {
+    if (!plugins_save_folder[0]) return;
+    /* The next memory setup is a new start of the save data: sync both ways before it reads. */
+    plugins_loading_done=0;
+    exmbogpu_plugins_saves_released(plugins_save_folder);
 }
 
 void runtime_savedata_configure(const char *title) {
@@ -184,7 +199,10 @@ int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size)
 static ABI int32_t save_initialize(const void *param) { (void)param; initialized=1; return 0; }
 static ABI int32_t save_terminate(void) {
     if (!initialized) return ERR_NOT_INITIALIZED;
-    initialized=0; return 0;
+    initialized=0;
+    /* The game has finished with its saves: the plugins get their both-way window (SaveServ). */
+    plugins_saves_released();
+    return 0;
 }
 static int32_t mount(int32_t user, const char *title, const DirName *dir, uint32_t mode, MountResult *result) {
     if (!initialized) return ERR_NOT_INITIALIZED;
@@ -249,6 +267,11 @@ static ABI int32_t save_umount(const MountPoint *point) {
         char name[16];
         snprintf(name,sizeof(name),"/savedata%d",slot);
         runtime_file_unmount(name);
+        /* No plugin release here. A plugin is told one save folder (`saves_loading`), and for this
+         * port that is the SaveDataMemory blob, which is not a mount: releasing an unrelated
+         * save directory would point the plugin at a folder it was never loaded for, and a
+         * both-way sync could then download over a save the game still holds. The release
+         * belongs to terminate and the quit path (and to a memory setup's folder only). */
         slots[slot].used=0;
     }
     pthread_mutex_unlock(&lock);

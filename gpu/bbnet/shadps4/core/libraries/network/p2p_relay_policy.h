@@ -253,36 +253,93 @@ enum class Route : std::uint8_t {
     kForward = 2, // this client is the granted relay
 };
 
+// Why a relay frame was dropped. Every one of these used to be a bare `return Route::kDrop` with
+// a LOG_DEBUG at best, so a transient on the relayed path was invisible: the 2026-12-09 2v2 split
+// exactly along the clients that held an outbound relay rule and the logs could not say whether a
+// single frame had been dropped. The transport counts these per peer and exports them to net-diag.
+enum class DropReason : std::uint8_t {
+    kNone = 0,
+    kBadHeader,        // magic/version/hops: not a frame this version may act on
+    kReservedVPort,    // signaling/control/relay-marker vport: never relayed
+    kBadMemberIds,     // zero or duplicate member ids in the header
+    kUnknownSource,    // UDP source is not a current room member endpoint
+    kUnknownSrc,       // header source member is not in this room
+    kRelayInactive,    // relay member unknown or its link is not active
+    kNotTheRelay,      // delivery leg: came from someone other than the granted relay
+    kNoGrant,          // no grant for this exact (src,dst,relay) triple
+    kNotFromSource,    // forward leg: not from the source member, or its link is inactive
+    kDstInactive,      // destination unknown or not active
+    kDstNoEndpoint,    // destination's learned endpoint is gone (expired/never learned)
+    kBudget,           // pair or global relay rate budget
+    kDeliveryPlan,     // PlanDelivery refused the frame (size/endpoint)
+    kForwardSend,      // the relay's own sendto to the destination failed
+    kNoRule,           // send side: no outbound relay rule for this destination (not an error)
+    kDirectActive,     // send side: the direct link works, so nothing needs the relay
+    kCount
+};
+
+constexpr const char* DropReasonName(DropReason reason) {
+    switch (reason) {
+    case DropReason::kBadHeader: return "bad_header";
+    case DropReason::kReservedVPort: return "reserved_vport";
+    case DropReason::kBadMemberIds: return "bad_member_ids";
+    case DropReason::kUnknownSource: return "unknown_source";
+    case DropReason::kUnknownSrc: return "unknown_src";
+    case DropReason::kRelayInactive: return "relay_inactive";
+    case DropReason::kNotTheRelay: return "not_the_relay";
+    case DropReason::kNoGrant: return "no_grant";
+    case DropReason::kNotFromSource: return "not_from_source";
+    case DropReason::kDstInactive: return "dst_inactive";
+    case DropReason::kDstNoEndpoint: return "dst_no_endpoint";
+    case DropReason::kBudget: return "rate_budget";
+    case DropReason::kDeliveryPlan: return "delivery_plan";
+    case DropReason::kForwardSend: return "forward_send";
+    case DropReason::kNoRule: return "no_rule";
+    case DropReason::kDirectActive: return "direct_active";
+    default: return "none";
+    }
+}
+
 // `rate_ok` is the transport-side per-sender/global budget; everything else is pure table
 // lookup, so every attack case can be tested against the same function the transport calls.
+// `reason` (optional) receives why the frame was dropped; kNone on deliver/forward.
 constexpr Route DecideRoute(const Snapshot& snapshot, const Header& header,
                             std::uint16_t dest_vport, std::uint16_t src_vport,
                             std::uint32_t from_addr_nbo, std::uint16_t from_port_nbo,
-                            bool rate_ok) {
+                            bool rate_ok, DropReason* reason = nullptr) {
+    const auto drop = [&](DropReason why) {
+        if (reason != nullptr) {
+            *reason = why;
+        }
+        return Route::kDrop;
+    };
+    if (reason != nullptr) {
+        *reason = DropReason::kNone;
+    }
     if (header.magic[0] != 'S' || header.magic[1] != 'R' || header.magic[2] != 'Y' ||
         header.magic[3] != '1' || header.version != kVersion || header.hops != kMaxHops) {
-        return Route::kDrop;
+        return drop(DropReason::kBadHeader);
     }
     // Relay frames must never reach the internal signaling/control queue or any non-game vport.
     if (IsReservedVPort(dest_vport) || IsReservedVPort(src_vport)) {
-        return Route::kDrop;
+        return drop(DropReason::kReservedVPort);
     }
     if (header.src_member == 0 || header.dst_member == 0 || header.relay_member == 0 ||
         header.src_member == header.dst_member || header.src_member == header.relay_member ||
         header.dst_member == header.relay_member) {
-        return Route::kDrop;
+        return drop(DropReason::kBadMemberIds);
     }
     const MemberEntry* from = FindMemberByEndpoint(snapshot, from_addr_nbo, from_port_nbo);
     if (from == nullptr) {
-        return Route::kDrop; // the UDP source is not a current room member endpoint
+        return drop(DropReason::kUnknownSource); // the UDP source is not a current member endpoint
     }
     const MemberEntry* src = FindMemberById(snapshot, header.src_member);
     if (src == nullptr) {
-        return Route::kDrop;
+        return drop(DropReason::kUnknownSrc);
     }
     const MemberEntry* relay = FindMemberById(snapshot, header.relay_member);
     if (relay == nullptr || !relay->active) {
-        return Route::kDrop;
+        return drop(DropReason::kRelayInactive);
     }
 
     if (header.dst_member == snapshot.self_member) {
@@ -293,10 +350,10 @@ constexpr Route DecideRoute(const Snapshot& snapshot, const Header& header,
         // works. Spoofing is prevented by the grant plus the relay-source check, not by the
         // header value.
         if (from->id != header.relay_member) {
-            return Route::kDrop;
+            return drop(DropReason::kNotTheRelay);
         }
         if (!HasGrant(snapshot, header.src_member, header.dst_member, header.relay_member)) {
-            return Route::kDrop;
+            return drop(DropReason::kNoGrant);
         }
         return Route::kDeliver;
     }
@@ -305,10 +362,10 @@ constexpr Route DecideRoute(const Snapshot& snapshot, const Header& header,
         // Relay leg: the datagram must come from the source member itself (a direct link), and
         // the destination must have granted this relay for the pair.
         if (from->id != header.src_member || !src->active) {
-            return Route::kDrop;
+            return drop(DropReason::kNotFromSource);
         }
         if (!HasGrant(snapshot, header.src_member, header.dst_member, header.relay_member)) {
-            return Route::kDrop;
+            return drop(DropReason::kNoGrant);
         }
         const MemberEntry* dst = FindMemberById(snapshot, header.dst_member);
         // The destination only has to be an active member of this room. Its *advertised* endpoint
@@ -316,19 +373,19 @@ constexpr Route DecideRoute(const Snapshot& snapshot, const Header& header,
         // exactly what lets the relay carry the pair. The forward target below is the endpoint
         // the relay learned on that link, never the advertised one.
         if (dst == nullptr || !dst->active) {
-            return Route::kDrop;
+            return drop(DropReason::kDstInactive);
         }
         if (dst->addr_nbo == 0 || dst->port_nbo == 0) {
             // An active link always yields an endpoint in the snapshot the pass builds; without
             // one there is nothing to send to. Never broadcast and never reflect.
-            return Route::kDrop;
+            return drop(DropReason::kDstNoEndpoint);
         }
         if (!rate_ok) {
-            return Route::kDrop;
+            return drop(DropReason::kBudget);
         }
         return Route::kForward;
     }
-    return Route::kDrop;
+    return drop(DropReason::kDstInactive); // not addressed to us and not our relay leg
 }
 
 // ---- delivery plan used by the transport -----------------------------------------------

@@ -21,9 +21,13 @@ SUFFIXES = {'.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp'}
 LITERAL = re.compile(r'"((?:EXMBO_)[A-Z0-9_]+)"')
 
 # Exact `"EXMBO_..."` literals that are not environment variable names. Add a reason for each.
-# Empty today: all 245 exact literals in the tree are names the runtime reads. Messages such as
-# "EXMBO_LAN=1" and prefixes such as "EXMBO_" are not exact names and are not collected.
-EXCLUDED = {}
+# Messages such as "EXMBO_LAN=1" and prefixes such as "EXMBO_" are not exact names and are not
+# collected.
+EXCLUDED = {
+    # Forced-mismatch seam for the desync check's unit test: the read is compiled only with
+    # DESYNC_TESTING, so a product build cannot arm it and it is not a supported variable.
+    'EXMBO_DESYNC_HASH_POKE': 'test-only seam, compiled only with DESYNC_TESTING',
+}
 
 
 def scan():

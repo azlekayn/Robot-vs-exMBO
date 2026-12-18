@@ -11,7 +11,7 @@ REPO=$(cd -- "$here/.." && pwd -P)
     exit 1
 }
 WORK=$REPO/.agent-work/deck-deploy
-TMPDIR=$REPO/.agent-work/tmp
+TMPDIR=${EXMBO_GATE_TMPDIR:-$REPO/.agent-work/tmp}
 IMAGE=${DECK_IMAGE:-localhost/exmbo-deck:24.04}
 MAX_GLIBC=${EXMBO_MAX_GLIBC:-2.38}
 MAX_GLIBCXX=${EXMBO_MAX_GLIBCXX:-3.4.32}
@@ -28,6 +28,13 @@ if [[ ${EXMBO_INSTALL_OUT:-0} == 1 ]]; then RUNTIME_OUT=1; fi
 CHECK=0
 FORCE=0
 REQUIRE_LAUNCHER=0
+RELEASE=0
+FETCH_PACKAGES=0
+SEED_PACKAGES=0
+OFFLINE_DEBS=0
+image_built=0
+DEB_STORE_DIR=
+DEB_STORE_MANIFEST_SHA256=
 
 usage() {
     cat <<'EOF'
@@ -38,7 +45,14 @@ Usage: build-portable.sh [options]
                       (default: leave out/ untouched; set EXMBO_INSTALL_OUT=1 instead)
   --no-runtime-out    explicit alias for the default (do not touch out/)
   --force             rebuild even when the staged runtime looks up to date
-  --require-launcher  fail if no portable launcher is staged (release builds)
+  --require-launcher  fail if no portable launcher is staged (also used by dev builds;
+                      NOT a release marker)
+  --release           release build: verify the live Ubuntu snapshot, never the cache
+  --fetch-packages    capture the current image's downloaded .debs into the local store
+                      (needs a verified snapshot cache; does not build anything)
+  --seed-packages     resolve the Containerfile package closure from the verified cached
+                      indices and fetch/verify each .deb from Ubuntu mirrors (no snapshot
+                      host needed); does not build anything
   --launcher PATH     portable launcher to stage (default: out/launcher-deck/release/...)
   --source DIR        source tree to snapshot (default: this repository)
   --build-dir DIR     snapshot/build directory (default: .agent-work/.../portable-<stamp>)
@@ -48,6 +62,10 @@ Environment:
   EXMBO_MAX_GLIBCXX=3.4.32    maximum required (undefined) GLIBCXX symbol
   EXMBO_INSTALL_OUT=1          allow writing the production out/ runtime
   EXMBO_REBUILD_IMAGE=1       rebuild Containerfile.deck even if an image exists
+  EXMBO_SNAPSHOT_VERIFY=online  verify the Ubuntu snapshot only over the network; never
+                                fall back to the local verified-index cache
+  EXMBO_RELEASE_TAG=...       set by public release builds; same online-only snapshot mode
+                                as --release (a non-empty tag, not --require-launcher)
   EXMBO_BUILD_NETWORK=1       allow the build container network (fallback clones only)
   EXMBO_HOST_TOOLCHAIN=1      legacy host/Fedora build (handled by build.sh)
 EOF
@@ -60,6 +78,9 @@ while (( $# )); do
     --no-runtime-out) RUNTIME_OUT=0 ;;
     --force) FORCE=1 ;;
     --require-launcher) REQUIRE_LAUNCHER=1 ;;
+    --release) RELEASE=1 ;;
+    --fetch-packages) FETCH_PACKAGES=1 ;;
+    --seed-packages) SEED_PACKAGES=1 ;;
     --launcher) [[ $# -ge 2 ]] || { echo '--launcher needs a path' >&2; exit 2; }; LAUNCHER=$2; shift ;;
     --source) [[ $# -ge 2 ]] || { echo '--source needs a path' >&2; exit 2; }; SOURCE=$2; shift ;;
     --build-dir) [[ $# -ge 2 ]] || { echo '--build-dir needs a path' >&2; exit 2; }; SNAP=$2; shift ;;
@@ -68,6 +89,32 @@ while (( $# )); do
     esac
     shift
 done
+
+# Release builds always verify the live Ubuntu snapshot and never take the cache fallback.
+# --require-launcher only means "a launcher binary must be bundled" (dev/battle-test builds use
+# it too), so the release signal is the explicit --release flag or a non-empty
+# EXMBO_RELEASE_TAG from the release environment. The release workflow also sets
+# EXMBO_SNAPSHOT_VERIFY=online job-wide.
+if (( RELEASE )) || [[ -n ${EXMBO_RELEASE_TAG:-} ]]; then
+    export EXMBO_SNAPSHOT_VERIFY=${EXMBO_SNAPSHOT_VERIFY:-online}
+fi
+
+# These store-only modes refuse early, before the build lock, so a disabled/release invocation
+# cannot queue behind a running build just to say no.
+if (( SEED_PACKAGES || FETCH_PACKAGES )); then
+    if [[ ${EXMBO_DEB_STORE_DISABLE:-0} == 1 ]]; then
+        if (( SEED_PACKAGES )); then
+            echo 'portable: EXMBO_DEB_STORE_DISABLE=1; not seeding packages' >&2
+        else
+            echo 'portable: EXMBO_DEB_STORE_DISABLE=1; not capturing packages' >&2
+        fi
+        exit 1
+    fi
+    if (( SEED_PACKAGES )) && { (( RELEASE )) || [[ -n ${EXMBO_RELEASE_TAG:-} ]]; }; then
+        echo 'portable: --seed-packages is not used by release builds' >&2
+        exit 1
+    fi
+fi
 
 mkdir -p "$TMPDIR" "$WORK/build-cache"
 export TMPDIR
@@ -91,6 +138,16 @@ esac
 source "$SOURCE/packaging/deck/portable-gate.sh"
 # shellcheck source=../security/upstream-lock.sh
 source "$SOURCE/packaging/security/upstream-lock.sh"
+# shellcheck source=../security/deb-store.sh
+source "$SOURCE/packaging/security/deb-store.sh"
+# The local .deb store needs the Packages indices verified (pinned SHA-256 plus gpgv), so an
+# image build fetches and verifies them too; a --check stays light and verifies only InRelease.
+# The store is only ever populated from a fully verified build and used after re-verification.
+if (( CHECK )); then
+    export EXMBO_VERIFY_SNAPSHOT_PACKAGES=${EXMBO_VERIFY_SNAPSHOT_PACKAGES:-0}
+else
+    export EXMBO_VERIFY_SNAPSHOT_PACKAGES=${EXMBO_VERIFY_SNAPSHOT_PACKAGES:-1}
+fi
 containerfile_sha=$(sha256sum "$SOURCE/Containerfile.deck" | cut -d' ' -f1)
 lock_sha=$(sha256sum "$SOURCE/packaging/security/upstream-lock.sh" | cut -d' ' -f1)
 containerignore_sha=$(sha256sum "$SOURCE/.containerignore" | cut -d' ' -f1)
@@ -120,7 +177,18 @@ admission_check() {
     if ! ubuntu_snapshot_validate; then
         failed=1
     fi
-    if ! ubuntu_snapshot_verify; then
+    if ubuntu_snapshot_verify; then
+        if deb_store_ready; then
+            OFFLINE_DEBS=1
+        fi
+    elif deb_store_ready; then
+        # The snapshot host is down but the verified indices and the exact .deb set are
+        # already local. The image apt step will install with dpkg from the store, so no
+        # network is needed for packages and the earlier "image must be current" gate does
+        # not apply: this run is a rebuild, not a container that will apt-fetch.
+        OFFLINE_DEBS=1
+        echo "portable check: snapshot unavailable; image will install packages from the verified store"
+    else
         echo 'portable check: Ubuntu snapshot verification failed; refusing to build' >&2
         failed=1
     fi
@@ -171,6 +239,18 @@ image_is_current() {
        $ci == "$containerignore_sha" && $pb == "$protobuf_config_sha" &&
        $snap == "$UBUNTU_SNAPSHOT" && $index == "$(ubuntu_snapshot_inrelease_digest)" ]]
 }
+# ubuntu_snapshot_verify may fall back to the verified snapshot cache on a transport outage,
+# but only when this run will reuse an existing, current image; a (re)build would apt-fetch
+# from the same unavailable host, so it must fail closed instead. The exported ID binds the
+# decision to one image; the lock re-inspects it and re-checks every image_is_current label.
+if [[ ${EXMBO_REBUILD_IMAGE:-0} != 1 ]] && command -v podman >/dev/null 2>&1 &&
+    podman image exists "$IMAGE" 2>/dev/null && image_is_current; then
+    snapshot_image_id=$(podman image inspect --format '{{.Id}}' "$IMAGE" 2>/dev/null) || snapshot_image_id=
+    if [[ -n $snapshot_image_id ]]; then
+        export EXMBO_SNAPSHOT_IMAGE_ID=$snapshot_image_id
+    fi
+fi
+
 portable_inputs_hash() {
     # Hash every non-directory entry the build consumes, including symlink targets and modes.
     # Paths are anchored so a tracked file called settings.json/exmbo.ini/*.log at some
@@ -309,6 +389,31 @@ install_runtime() {
     echo "portable: runtime installed transactionally ($REPO/out); backup kept at $backup"
 }
 
+if (( SEED_PACKAGES )); then
+    if ! deb_store_seed; then
+        echo 'portable: package seeding failed' >&2
+        exit 1
+    fi
+    exit 0
+fi
+
+if (( FETCH_PACKAGES )); then
+    command -v podman >/dev/null || { echo 'podman is required' >&2; exit 1; }
+    if ! podman image exists "$IMAGE" 2>/dev/null; then
+        echo "portable: image $IMAGE is missing; run an online build once before --fetch-packages" >&2
+        exit 1
+    fi
+    if ! ubuntu_snapshot_verify; then
+        echo 'portable: cannot verify the snapshot indices; not touching the package store' >&2
+        exit 1
+    fi
+    if ! deb_store_capture "$IMAGE"; then
+        echo 'portable: package capture failed' >&2
+        exit 1
+    fi
+    exit 0
+fi
+
 if (( CHECK )); then
     admission_check || exit 1
     if ! command -v podman >/dev/null 2>&1; then
@@ -349,7 +454,19 @@ ${REPO}/.agent-work/*) ;;
 esac
 
 build_image() {
+    local -a store_args=()
+    if (( OFFLINE_DEBS )); then
+        if [[ ! $DEB_STORE_MANIFEST_SHA256 =~ ^[0-9a-f]{64}$ ]]; then
+            echo 'portable: internal error: no validated deb-store manifest hash' >&2
+            return 1
+        fi
+        store_args+=(--build-arg EXMBO_OFFLINE_DEBS=1
+            --build-arg "EXMBO_DEB_MANIFEST_SHA256=$DEB_STORE_MANIFEST_SHA256"
+            --volume "$DEB_STORE_DIR:/opt/exmbo-debs:ro,z")
+        echo "portable: installing packages from the verified store at $DEB_STORE_DIR"
+    fi
     podman build \
+        "${store_args[@]}" \
         --label "org.exmbo.containerfile-sha=$containerfile_sha" \
         --label "org.exmbo.upstream-lock-sha=$lock_sha" \
         --label "org.exmbo.base-image-digest=$UBUNTU_24_04_DIGEST" \
@@ -359,16 +476,41 @@ build_image() {
         --label "org.exmbo.ubuntu-index-sha256=$(ubuntu_snapshot_inrelease_digest)" \
         -t "$IMAGE" -f "$SOURCE/Containerfile.deck" "$SOURCE"
 }
-if ! podman image exists "$IMAGE" 2>/dev/null; then
+if [[ ${EXMBO_GATE_NO_IMAGE_BUILD:-0} == 1 ]]; then
+    # Gated packaging never builds an image: podman build has no memory/CPU cap. The image must
+    # exist AND be current here; there is no fallback into the build path (even if the image is
+    # removed after the gate preflight, this branch must refuse).
+    podman image exists "$IMAGE" 2>/dev/null || {
+        echo 'portable: image missing and EXMBO_GATE_NO_IMAGE_BUILD=1; refusing to build' >&2
+        exit 1
+    }
+    [[ ${EXMBO_REBUILD_IMAGE:-0} == 1 ]] && {
+        echo 'portable: EXMBO_GATE_NO_IMAGE_BUILD=1 forbids a rebuild' >&2
+        exit 1
+    } || true
+    if ! image_is_current; then
+        echo "portable: image $IMAGE is stale or unlabelled; refusing to build" >&2
+        exit 1
+    fi
+elif ! podman image exists "$IMAGE" 2>/dev/null; then
     echo "portable: building $IMAGE from Containerfile.deck"
     build_image
+    image_built=1
 elif [[ ${EXMBO_REBUILD_IMAGE:-0} == 1 ]]; then
     echo "portable: rebuilding $IMAGE (EXMBO_REBUILD_IMAGE=1)"
     build_image
+    image_built=1
 elif ! image_is_current; then
     echo "portable: image $IMAGE is stale or unlabelled; refusing to build" >&2
     echo '  run with EXMBO_REBUILD_IMAGE=1 after reviewing Containerfile.deck/upstream-lock.sh' >&2
     exit 1
+fi
+
+# Capture the exact .deb set apt downloaded so a later rebuild survives a snapshot outage.
+# Best effort: a verification/capture failure never fails an otherwise successful build.
+if (( image_built && ! OFFLINE_DEBS )); then
+    deb_store_capture "$IMAGE" ||
+        echo 'portable: could not update the local .deb store (continuing)'
 fi
 
 # Up-to-date shortcut: content-hash every input and bind the stamp to the exact stage. The
@@ -449,9 +591,11 @@ if [[ ${EXMBO_BUILD_NETWORK:-0} == 1 ]]; then
 fi
 echo "portable: build in $IMAGE (glibc <= $MAX_GLIBC, GLIBCXX <= $MAX_GLIBCXX)"
 podman run --rm --security-opt label=disable --security-opt no-new-privileges \
-    --cap-drop=ALL --cpus="${EXMBO_BUILD_CPUS:-2}" --memory="${EXMBO_BUILD_MEMORY:-4g}" "${network_args[@]}" \
+    --userns=keep-id --user "$(id -u):$(id -g)" --ulimit core=0 \
+    --cap-drop=ALL --cpus="${EXMBO_BUILD_CPUS:-2}" \
+    --memory="${EXMBO_BUILD_MEMORY:-4g}" --memory-swap="${EXMBO_BUILD_MEMORY:-4g}" "${network_args[@]}" \
     -v "$SNAP/src:/src" -w /src \
-    -v "$BUILD_TMP:$BUILD_TMP" -e TMPDIR="$BUILD_TMP" \
+    -v "$BUILD_TMP:/tmp" -e TMPDIR=/tmp \
     -e SRC=/src \
     -e EXMBO_MAX_GLIBC="$MAX_GLIBC" \
     -e EXMBO_MAX_GLIBCXX="$MAX_GLIBCXX" \

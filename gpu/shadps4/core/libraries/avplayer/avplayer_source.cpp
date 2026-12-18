@@ -23,7 +23,7 @@ extern "C" {
 
 #include "common/support/avdec.h"
 
-extern "C" int runtime_file_translate(const char* guest, char* out, size_t size);
+#include "runtime_host_api.h" // runtime_file_translate (src/runtime_file.c)
 
 namespace Libraries::AvPlayer {
 

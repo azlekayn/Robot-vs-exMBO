@@ -5,17 +5,18 @@
   "repo": "example/Robot-vs-exMBO",
   "game": {
     "kind": "folder",
-    "label": "Your Mobile Suit Gundam Extreme VS. Maxi Boost ON dump from a PS4 you own: the folder with eboot.bin (CUSA18683 or CUSA18758).",
+    "label": "Your Mobile Suit Gundam Extreme VS. Maxi Boost ON dump from a PS4 you own: the folder with eboot.bin (CUSA18683, CUSA18758 or CUSA15006).",
     "check": {
       "file": "eboot.bin",
       "ids": [
         "CUSA18683",
-        "CUSA18758"
+        "CUSA18758",
+        "CUSA15006"
       ]
     },
     "update": {
       "into": "update",
-      "label": "Your 1.15 update dump (CUSA18683-UPDATE or CUSA18758-UPDATE), if the update is dumped apart from the game.",
+      "label": "Your 1.15 update dump (CUSA18683-UPDATE, CUSA18758-UPDATE or CUSA15006-UPDATE), if the update is dumped apart from the game.",
       "accepts": "folder",
       "optional": true
     }
@@ -25,7 +26,8 @@
       "exMBO-Launcher.exe",
       "Robot-vs-exMBO.exe",
       "SanctuaryPort.exe",
-      "Robot-vs-exMBO-linux-x86_64.AppImage"
+      "Robot-vs-exMBO-linux-x86_64.AppImage",
+      "Robot-vs-exMBO-x86_64.AppImage"
     ],
     "args": [
       "--play",

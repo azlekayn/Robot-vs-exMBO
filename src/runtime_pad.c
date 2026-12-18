@@ -1269,17 +1269,33 @@ void runtime_pad_report(void) {
     printf("Runtime: pad reads=%zu, gamepad=%s\n",reads,gamepad ? SDL_GetGamepadName(gamepad) : "none");
     runtime_menu_pointer_report();
     if (edge_log_on()) {
-        printf("Runtime: input edge counts (opt-in, this run only):");
+        /* One line, one printf: concurrent threads used to splice their output into the middle
+         * of this report because it was printed piece by piece (issue #8). */
+        char report[4096];
+        size_t at = 0;
+        int n = snprintf(report, sizeof(report), "Runtime: input edge counts (opt-in, this run only):");
+        if (n > 0) at = (size_t)n < sizeof(report) ? (size_t)n : sizeof(report) - 1;
         for (int source=0;source<EDGE_SOURCES;++source)
             for (int b=0;b<32;++b)
                 if (edge_counts[source][b]) {
                     const char *name=edge_bit_name(1u<<b);
-                    if (name) printf(" %s/%s=%u",edge_source_names[source],name,edge_counts[source][b]);
+                    if (name && at + 1 < sizeof(report)) {
+                        n = snprintf(report + at, sizeof(report) - at, " %s/%s=%u",edge_source_names[source],name,edge_counts[source][b]);
+                        if (n > 0) at += (size_t)n < sizeof(report) - at ? (size_t)n : sizeof(report) - at - 1;
+                    }
                 }
         static const char *const directions[4]={"up","right","down","left"};
-        for (int i=0;i<4;++i) if (edge_direction_counts[i]) printf(" stick/%s=%u",directions[i],edge_direction_counts[i]);
-        for (int i=0;i<4;++i) if (edge_drift_counts[i]) printf(" stick_drift/%s=%u",directions[i],edge_drift_counts[i]);
-        printf("\n");
+        for (int i=0;i<4;++i) if (edge_direction_counts[i] && at + 1 < sizeof(report)) {
+            n = snprintf(report + at, sizeof(report) - at, " stick/%s=%u",directions[i],edge_direction_counts[i]);
+            if (n > 0) at += (size_t)n < sizeof(report) - at ? (size_t)n : sizeof(report) - at - 1;
+        }
+        for (int i=0;i<4;++i) if (edge_drift_counts[i] && at + 1 < sizeof(report)) {
+            n = snprintf(report + at, sizeof(report) - at, " stick_drift/%s=%u",directions[i],edge_drift_counts[i]);
+            if (n > 0) at += (size_t)n < sizeof(report) - at ? (size_t)n : sizeof(report) - at - 1;
+        }
+        if (at + 1 < sizeof(report)) report[at++] = '\n';
+        report[at] = '\0';
+        printf("%s", report);
     }
 }
 

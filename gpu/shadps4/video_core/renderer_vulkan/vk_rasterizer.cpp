@@ -1006,7 +1006,9 @@ void Rasterizer::PrintPipeStats() {
                 (draw_pipe->drains - last_drains) / seconds,
                 100.0 * (draw_pipe->drain_cycles - last_drain_cycles) / cycles,
                 100.0 * (busy - last_busy) / cycles);
-    std::printf("  drains by reason/s:");
+    // One printf per line: the diagnostics run alongside the draw threads, and a line assembled
+    // from several prints could be spliced by another thread's output (issue #8).
+    std::string reasons = "  drains by reason/s:";
     for (u32 r = 0; r < DrawPipe::NumReasons; ++r) {
         if (const u64 n = draw_pipe->drains_by_reason[r]) {
             static constexpr const char* names[] = {"ConstRam", "commands", "compute",
@@ -1014,23 +1016,26 @@ void Rasterizer::PrintPipeStats() {
             const double share = 100.0 * draw_pipe->cycles_by_reason[r] / cycles;
             draw_pipe->cycles_by_reason[r] = 0;
             if (r < 256) {
-                std::printf(" %s=%.0f (%.1f%%)",
-                            magic_enum::enum_name(AmdGpu::PM4ItOpcode(r)).data(), n / seconds,
-                            share);
+                reasons += fmt::format(" {}={:.0f} ({:.1f}%)",
+                                       magic_enum::enum_name(AmdGpu::PM4ItOpcode(r)),
+                                       n / seconds, share);
             } else {
-                std::printf(" %s=%.0f (%.1f%%)", names[r - 256], n / seconds, share);
+                reasons += fmt::format(" {}={:.0f} ({:.1f}%)", names[r - 256], n / seconds,
+                                       share);
             }
         }
     }
-    std::printf("\n  stage A waits over 0.5%%:");
+    std::printf("%s\n", reasons.c_str());
+    std::string waits = "  stage A waits over 0.5%:";
     for (const auto& [function, lines] : drain_sites) {
         for (const auto& [line, waited] : lines) {
             if (waited * 200 > cycles) {
-                std::printf(" %s:%u %.1f%%", function, line, 100.0 * waited / cycles);
+                waits += fmt::format(" {}:{} {:.1f}%", function, line,
+                                     100.0 * waited / cycles);
             }
         }
     }
-    std::printf("\n");
+    std::printf("%s\n", waits.c_str());
     drain_sites.clear();
     draw_pipe->drains_by_reason = {};
     window = now;
@@ -4382,6 +4387,8 @@ void Rasterizer::NoteFrameStart() {
     DrainDrawPipe();
     buffer_cache.QueueWrittenDownloads();
     const u64 frame = SanctuaryStats::gpu_frames.fetch_add(1, std::memory_order_relaxed) + 1;
+    // Turns the counts of the frame that just ended into a summary for the device-lost report.
+    NoteFrame(frame);
     // EXMBO_BUFFER_STATS=1: how many earlier frames the GPU has not finished when the GPU thread
     // starts a frame — the lag that decides whether guest memory can be read in place.
     static const bool stats = [] {
@@ -4403,13 +4410,13 @@ void Rasterizer::NoteFrameStart() {
     ++lag_histogram[lag];
     frame_ticks[frame % frame_ticks.size()] = scheduler.CurrentTick();
     if (frame % 600 == 0) {
-        std::printf("GPU lag at frame start (frames not finished: count):");
+        std::string line = "GPU lag at frame start (frames not finished: count):";
         for (u32 i = 0; i < lag_histogram.size(); ++i) {
             if (lag_histogram[i]) {
-                std::printf(" %u:%llu", i, static_cast<unsigned long long>(lag_histogram[i]));
+                line += fmt::format(" {}:{}", i, lag_histogram[i]);
             }
         }
-        std::printf("\n");
+        std::printf("%s\n", line.c_str());
         lag_histogram = {};
     }
 }

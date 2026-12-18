@@ -1,5 +1,5 @@
 <?xml version="1.0"?>
-<!-- Mobile Suit Gundam Extreme VS. Maxi Boost ON (CUSA18683 EU, CUSA18758 US; update 1.15). Sites are anchored by
+<!-- Mobile Suit Gundam Extreme VS. Maxi Boost ON (CUSA18683 EU, CUSA18758 US, CUSA15006 Asia; update 1.15). Sites are anchored by
      Address/At plus OrigLen and OrigHash (SHA-256 of the original bytes); no original game bytes are stored.
      - LAN Battle in ONLINE BATTLE: the game's own LAN mode (OPTIONS > LAN Battle, rooms over UDP
        30000) takes the place of PS4 Tournaments, which needs Sony's servers. The main menu handles
@@ -12,6 +12,7 @@
     <TitleID>
         <ID>CUSA18683</ID>
         <ID>CUSA18758</ID>
+        <ID>CUSA15006</ID>
     </TitleID>
     <Metadata Title="Mobile Suit Gundam Extreme VS. Maxi Boost ON" Name="LAN Battle in ONLINE BATTLE" Note="ONLINE BATTLE lists LAN Battle where PS4 Tournaments was (Tournaments needs Sony's servers)." Author="Robot vs exMBO" PatchVer="1.0" AppVer="01.15" AppElf="eboot.bin" isEnabled="true">
         <PatchList>

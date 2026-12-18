@@ -32,10 +32,12 @@ if (WIN32)
         shadps4/shadnet/exmbonet_kernel_win.cpp)
     target_include_directories(exmbonet_support PRIVATE
         include shadps4 shadps4/shadnet "${SHADNET_PROTO_GEN}"
-        ${CMAKE_CURRENT_SOURCE_DIR} ../shim ../shadps4
+        ${CMAKE_CURRENT_SOURCE_DIR} ../shim ../shadps4 ../../src
         "${EXMBO_NET_DEPS_ROOT}/include")
     target_compile_definitions(exmbonet_support PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN
-        FMT_HEADER_ONLY=1 MINIUPNP_STATICLIB)
+        FMT_HEADER_ONLY=1 MINIUPNP_STATICLIB
+        # thread.cpp's crash hook is defined in exmbo.exe; a PE DLL cannot import it.
+        EXMBO_NO_CRASH_THREAD_HOOK=1)
 
     add_library(exmbonet SHARED ${SANCTUARYNET_SOURCES} "${SHADNET_PROTO_SOURCES}"
         bbnet_glue.cpp "${CMAKE_CURRENT_SOURCE_DIR}/exmbonet.def"
@@ -47,7 +49,7 @@ if (WIN32)
     endif()
     target_include_directories(exmbonet PRIVATE
         include shadps4 shadps4/shadnet "${SHADNET_PROTO_GEN}"
-        ${CMAKE_CURRENT_SOURCE_DIR} ../shim ../shadps4
+        ${CMAKE_CURRENT_SOURCE_DIR} ../shim ../shadps4 ../../src
         ../third_party/imgui ../third_party/httplib
         "${EXMBO_NET_DEPS_ROOT}/include" "${MINIUPNPC_INCLUDE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../packaging/net-deps/wepoll")
@@ -91,7 +93,7 @@ if (WIN32)
         "${SHADNET_PROTO_SOURCES}")
     target_include_directories(win-net-harness PRIVATE
         include shadps4 shadps4/shadnet "${SHADNET_PROTO_GEN}"
-        ${CMAKE_CURRENT_SOURCE_DIR} ../shim ../shadps4
+        ${CMAKE_CURRENT_SOURCE_DIR} ../shim ../shadps4 ../../src
         "${EXMBO_NET_DEPS_ROOT}/include")
     target_compile_definitions(win-net-harness PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN
         FMT_HEADER_ONLY=1)
@@ -151,7 +153,8 @@ else()
         bbnet_glue.cpp)
     # The module's own headers first, then the port's shim and shadPS4 (common/, logging).
     target_include_directories(exmbonet PRIVATE include shadps4 shadps4/shadnet "${SHADNET_PROTO_OUT}"
-        ${CMAKE_CURRENT_SOURCE_DIR} ../shim ../shadps4 ../third_party/imgui ../third_party/httplib
+        ${CMAKE_CURRENT_SOURCE_DIR} ../shim ../shadps4 ../../src
+        ../third_party/imgui ../third_party/httplib
         "${EXMBO_NET_DEPS_ROOT}/include")
     target_compile_definitions(exmbonet PRIVATE BOOST_ASIO_STANDALONE NDEBUG
         CPPHTTPLIB_OPENSSL_SUPPORT CPPHTTPLIB_ZLIB_SUPPORT FMT_HEADER_ONLY=1)
@@ -183,6 +186,25 @@ else()
     target_compile_definitions(gvnet-server PRIVATE MINIUPNP_STATICLIB)
     target_link_libraries(gvnet-server PRIVATE protobuf::libprotobuf-lite "${MINIUPNPC_LIBRARY}")
     set_target_properties(gvnet-server PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+    # The server's predicate suite (tests/gvnet_server_test.cpp is #include'd at the end of
+    # gvnet_server.cpp under GVNET_TEST; it defines main()). EXCLUDE_FROM_ALL so a normal build
+    # does not pay for it; `build.sh --test` builds and runs it, so a green gate proves the
+    # security filters, the one-room-list rules and the STUN binding predicates too. The Windows
+    # server gets the same target from the standalone tools/gvnet-server project.
+    add_executable(gvnet-server-predicate-test EXCLUDE_FROM_ALL
+        server/gvnet_server.cpp server/platform.cpp
+        server/public_addr.cpp server/upnp_map.cpp
+        shadps4/core/libraries/network/net_upnp_bounds.cpp "${SHADNET_PROTO_OUT}/shadnet.pb.cc")
+    target_include_directories(gvnet-server-predicate-test PRIVATE
+        "${SHADNET_PROTO_OUT}" "${MINIUPNPC_INCLUDE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shadps4" "${CMAKE_CURRENT_SOURCE_DIR}/../shim"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../shadps4")
+    target_compile_definitions(gvnet-server-predicate-test PRIVATE MINIUPNP_STATICLIB GVNET_TEST)
+    target_link_libraries(gvnet-server-predicate-test PRIVATE protobuf::libprotobuf-lite
+        "${MINIUPNPC_LIBRARY}")
+    set_target_properties(gvnet-server-predicate-test PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 endif()
 
 # Keep the pinned dependency prefix out of the module's debug info/__FILE__ strings even when

@@ -65,5 +65,22 @@ class ReportedExitStatusTests(unittest.TestCase):
         self.assertEqual(run.reported_exit_status(1, windows=False), 1)
 
 
+class ToolkitDumpTests(unittest.TestCase):
+    # GitHub #4: the launcher refuses an incomplete dump before PLAY; run.py must refuse too, and
+    # `scripts/game_profiles.py` links modules from sce_module/ or the dump root (shared resolution).
+    def test_a_known_game_without_the_toolkit_is_refused(self):
+        self.assertTrue(run.dump_without_toolkit(
+            {'name': 'Mobile Suit Gundam Extreme VS. Maxi Boost ON',
+             'modules': ('libc.prx', 'libSceFios2.prx')}))
+
+    def test_a_complete_dump_is_not_refused(self):
+        self.assertFalse(run.dump_without_toolkit(
+            {'name': 'Mobile Suit Gundam Extreme VS. Maxi Boost ON',
+             'modules': ('libc.prx', 'libSceFios2.prx', 'libSceNpToolkit2.prx')}))
+
+    def test_an_unknown_title_has_no_profile_to_check(self):
+        self.assertFalse(run.dump_without_toolkit({'name': '', 'modules': ()}))
+
+
 if __name__ == '__main__':
     unittest.main()

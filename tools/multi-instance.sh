@@ -241,7 +241,7 @@ print(value.strip() if isinstance(value, str) else '')
 PY
 )
     fi
-    [[ -n $name ]] || name=$(cat /etc/hostname 2>/dev/null || true)
+    # The neutral default, never the machine hostname: this name is shown to other players.
     [[ -n $name ]] || name=Player
     printf '%.16s' "$name"
 }

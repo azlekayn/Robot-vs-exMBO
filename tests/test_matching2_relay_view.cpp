@@ -135,6 +135,34 @@ void TestPassFreshPeerIsNotRelayed() {
 }
 
 // ---- pass: grant refresh, retirement, rule erase, epoch bump -----------------------------
+// R3 C5: an expired rule/grant must be reported (the diag row is built from these lists), not
+// silently dropped, or a route change would look like a session error in a tester's log.
+void TestPassExpiredRuleAndGrantAreReported() {
+    ContextObject ctx{};
+    MakePassContext(ctx);
+    const u32 key = (static_cast<u32>(kSrc) << 16) | kSelf;
+    ctx.relay_rules[kSrc] = RelayRule{kSrc, kRelay, 1500};
+    ctx.relay_grants[key] = RelayGrant{kSrc, kSelf, kRelay, 1500};
+
+    const RelaySnapshot after = BuildRelaySnapshot(ctx, 2000, true);
+    CHECK(after.expired_rules.size() == 1);
+    CHECK(after.expired_rules.size() == 1 && after.expired_rules[0].dst_member == kSrc &&
+          after.expired_rules[0].relay_member == kRelay);
+    // The grant may also be re-created by this same pass (the pair is still blocked); what
+    // matters is that the expired one was reported.
+    bool saw_grant = false;
+    for (const auto& grant : after.expired_grants) {
+        if (grant.src_member == kSrc && grant.dst_member == kSelf && grant.relay_member == kRelay) {
+            saw_grant = true;
+        }
+    }
+    CHECK(saw_grant);
+
+    // Nothing expired on the next pass: the row is not repeated.
+    const RelaySnapshot quiet = BuildRelaySnapshot(ctx, 2500, true);
+    CHECK(quiet.expired_rules.empty());
+}
+
 void TestPassGrantRetirementAndRuleErase() {
     ContextObject ctx{};
     MakePassContext(ctx);
@@ -562,6 +590,7 @@ void TestPassFourMemberRoom() {
 
 int main() {
     TestPassFreshPeerIsNotRelayed();
+    TestPassExpiredRuleAndGrantAreReported();
     TestPassGrantRetirementAndRuleErase();
     TestPassDisabledClears();
     TestAssignViewAuthorization();

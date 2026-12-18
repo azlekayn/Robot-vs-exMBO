@@ -9,7 +9,7 @@ use crate::core::i18n::{tr, tr_fmt};
 use crate::core::invite::{
     decode_invite_code, discovered_invite, encode_address, encode_invite_code, format_code,
     format_code_entry, invite_link, is_public_ipv4, looks_like_invite_code, normalize_code,
-    parse_invite, server_host, Invite, INVITE_DEFAULT_PORT, INVITE_LABEL,
+    parse_invite, server_host, Invite, INVITE_DEFAULT_PORT, INVITE_LABEL, INVITE_PLACEHOLDER,
 };
 use crate::core::options::ONLINE_MODES;
 use crate::core::server::{select_auto_host, AutoHosts, Check, StartupDiscovery};
@@ -39,6 +39,8 @@ pub enum ServerMessage {
     JoinInvite(String),
     /// Join the address and optional code typed in the Join card.
     JoinHost,
+    /// The Home card's "Use code": parse and apply the invite text without starting PLAY.
+    SubmitInvite,
     /// Open the room-code pop-up without starting PLAY.
     ChangeRoomCode,
     /// The masked field was clicked: show it and focus it.
@@ -91,6 +93,10 @@ fn field<'a>(placeholder: &str, value: String, key: &'static str) -> Element<'a,
 
 /// The Join page's room-code field: the label is needed by the focus poll.
 pub const ROOM_CODE_FIELD: &str = "join-room-code-field";
+
+/// The Home card's invite field. It shows the same `join_input` value as the Network page's
+/// "Join with code" field; the id is for the headless input tests and the focus order.
+pub const HOME_INVITE_FIELD: &str = "text:home_invite";
 
 /// What the room-code pop-up fills in. P2 extends the parser, not the callers: a field that is
 /// empty/`None` is left as it was.
@@ -172,7 +178,7 @@ pub fn open_join_prompt(state: &mut State, play: bool) -> iced::Task<Message> {
     });
     let mut modal = Modal::prompt(
         tr(&state.lang, "Enter the host's invite code"),
-        "____-____-____-____-____",
+        INVITE_PLACEHOLDER,
         ok,
     );
     if let Modal {
@@ -255,9 +261,16 @@ fn confirm_join_entry(state: &mut State, play: bool) -> iced::Task<Message> {
 /// Writes a confirmed room-code prompt entry into the Join settings (and continues PLAY).
 fn apply_join_entry(state: &mut State, entry: JoinEntry, play: bool) -> iced::Task<Message> {
     state.modal = None;
+    // The invite is the explicit intent; a Home picker selection from before it is gone (same
+    // rule as `confirm_invite`), so the entered target cannot be overridden by a discovered host.
+    state.server.join_choice = None;
     let mut changed = false;
     if !entry.room_code.is_empty() {
-        changed |= state.store.set("room_code", entry.room_code.into());
+        changed |= state.store.set("room_code", entry.room_code.clone().into());
+    } else if entry.online_server.is_some() {
+        // An address invite carries no lobby token: a stale code from another host must not
+        // follow the player to the server it names.
+        changed |= state.store.set("room_code", "".into());
     }
     let mut server = entry.online_server;
     if server.is_none() && state.store.text("online_server").trim().is_empty() {
@@ -280,6 +293,110 @@ fn apply_join_entry(state: &mut State, entry: JoinEntry, play: bool) -> iced::Ta
         return iced::Task::done(Message::Play);
     }
     iced::Task::none()
+}
+
+/// The Home card's invite field. Typing only stores the text in the one shared `join_input`
+/// value: no parse, probe, server action or game start happens until the button or Enter.
+///
+/// It matches the room-code pop-up: the same masked placeholder and the same caption (one
+/// constant, one i18n key), with the address-code note on a second line so it fits the narrow
+/// card.
+fn home_invite_row<'a>(state: &State) -> Element<'a, Message> {
+    let lang = state.lang.as_str();
+    let field = row(
+        state.rtl,
+        &tr(lang, "Enter invite code"),
+        text_input(INVITE_PLACEHOLDER, &state.server.join_input)
+            .id(HOME_INVITE_FIELD)
+            .on_input(|text| Message::Server(ServerMessage::JoinEntered(text)))
+            // `on_submit` is what makes iced's text input consume (capture) Enter. The app's
+            // `keyboard::listen` subscription forwards only ignored events, so the Home Enter→PLAY
+            // shortcut cannot also fire while this field is focused; the test asserts the capture.
+            .on_submit(Message::Server(ServerMessage::SubmitInvite))
+            .padding([6, 10])
+            .width(Fill)
+            .style(theme::text_input_dark)
+            .into(),
+        None,
+    );
+    column![
+        field,
+        text(tr(lang, "Invite code (20 characters)"))
+            .size(12)
+            .color(palette::MUTED),
+        text(tr(lang, "or an A- address code"))
+            .size(12)
+            .color(palette::MUTED),
+    ]
+    .spacing(2)
+    .into()
+}
+
+/// The focus op for a deliberate switch to Join: puts the cursor in the Home invite field and
+/// opens the on-screen keyboard for pad/Deck players. It is never issued at start or page load.
+pub fn focus_home_invite() -> iced::Task<Message> {
+    iced::widget::operation::focus(HOME_INVITE_FIELD)
+}
+
+/// The Home card's "Use code": parse and validate the shared invite text, ask the LAN question for
+/// a private address, then write it through the same application the room-code prompt uses. It
+/// never starts or stops a server and never launches the game; PLAY stays the player's own action.
+fn submit_home_invite(state: &mut State) -> iced::Task<Message> {
+    let text = state.server.join_input.trim().to_string();
+    if text.is_empty() {
+        state.modal = Some(Modal::error(tr(&state.lang, "Enter an invite code first.")));
+        return iced::Task::none();
+    }
+    let mut entry = match join_entry(&text) {
+        Ok(entry) => entry,
+        Err(error) => {
+            state.modal = Some(Modal::error(tr(&state.lang, &error)));
+            return iced::Task::none();
+        }
+    };
+    // A compact invite's address has no port of its own: it uses the same default the prompt
+    // uses. An `A-` address code and a link keep the port they carry.
+    if entry.port.is_some() {
+        if let Some(host) = entry.online_server.take() {
+            entry.online_server =
+                Some(crate::core::invite::server_with_port(&host, INVITE_DEFAULT_PORT));
+        }
+    }
+    // A bare room code still needs the server it belongs to. Never guess one and never host.
+    if entry.online_server.is_none()
+        && state.store.text("online_server").trim().is_empty()
+        && state.store.text("web_server").trim().is_empty()
+    {
+        state.modal = Some(Modal::error(tr(
+            &state.lang,
+            "No public server configured — set Web server on the Network page.",
+        )));
+        return iced::Task::none();
+    }
+    if entry.lan_only {
+        // Same warning and same Yes/No as the room-code prompt; nothing is written before Yes.
+        let invite = Invite {
+            raw: text,
+            code: (!entry.room_code.is_empty()).then(|| entry.room_code.clone()),
+            server: entry.online_server.clone(),
+            address_code: false,
+            lan_only: true,
+        };
+        let question = match invite_question(state, &invite) {
+            Ok(question) => question,
+            Err(message) => {
+                state.modal = Some(Modal::error(message));
+                return iced::Task::none();
+            }
+        };
+        state.modal = Some(Modal::ask(
+            question,
+            Message::Server(ServerMessage::JoinEntryLanConfirmed(entry, false)),
+            Message::Modal(crate::ui::widgets::modal::ModalMessage::Dismiss),
+        ));
+        return iced::Task::none();
+    }
+    apply_join_entry(state, entry, false)
 }
 
 /// The Join page's code controls: the mask beside Enter code/Change code, plus Clear. The
@@ -435,7 +552,9 @@ pub fn invite_question(state: &State, invite: &Invite) -> Result<String, String>
         .map(format_code)
         .unwrap_or_else(|| tr(lang, "this room"));
     let question = if let Some(server) = &invite.server {
-        if invite.code.is_none() {
+        if invite.code.is_none() || invite.lan_only {
+            // A local-network question names only the address, like a plain LAN host: the room
+            // code is a lobby secret and is never put on screen while the player answers.
             tr_fmt(lang, "Join the server {}?", &[server])
         } else {
             tr_fmt(lang, "Join room {} on {}?", &[&code, server])
@@ -1479,7 +1598,21 @@ pub fn home_connection_panel(state: &State) -> Element<'_, Message> {
         content = content.push(active_server_strip(state));
     }
     if mode == "join" {
-        content = content.push(join_host_picker(state));
+        // Directly below Player name, as the one discoverable place to paste an invite. "Use
+        // code" applies it without PLAY; the action is not called "Join" because the Mode
+        // drop-down already displays that word.
+        content = content
+            .push(home_invite_row(state))
+            .push(actions(
+                state.rtl,
+                "home-invite-actions",
+                action(
+                    &tr(lang, "Use code"),
+                    Message::Server(ServerMessage::SubmitInvite),
+                ),
+                None,
+            ))
+            .push(join_host_picker(state));
     }
     content = content.push(status_summary(state, true));
     container(content)
@@ -2197,6 +2330,7 @@ pub fn update(state: &mut State, message: ServerMessage) -> iced::Task<Message> 
         ServerMessage::JoinEntered(value) => {
             state.server.join_input = value;
         }
+        ServerMessage::SubmitInvite => return submit_home_invite(state),
         ServerMessage::JoinInvite(address) => {
             // A discovered host carries its code in the reply. A host without one keeps the
             // legacy no-token LAN lobby.
@@ -2343,5 +2477,42 @@ mod tests {
 
         assert!(join_entry("").is_err());
         assert!(join_entry("not a code!").is_err());
+    }
+
+    #[test]
+    fn a_refused_invite_error_never_echoes_the_invite() {
+        // The field can hold a room code (a lobby secret) and a server address; the dialog text
+        // must name the problem, never print what was typed.
+        for invite in [
+            "not a code!",
+            "https://match.example/join/ABCD-EFGH",
+            "A-0000000000",
+            "RVX-0000-0000-0000-0000-00",
+        ] {
+            let error = join_entry(invite).unwrap_err();
+            assert!(!error.contains(invite), "{error:?} echoes {invite:?}");
+        }
+    }
+
+    #[test]
+    fn a_bare_room_code_is_valid_and_only_the_missing_server_refuses_it() {
+        // `ABCD-EFGH` is a valid 8-character room code for the existing parser (4..=16, dashes
+        // removed), so the Home error is the missing-server check, not an "invalid room code"
+        // one. R2 asked for this distinction; the integration test relies on it.
+        let entry = join_entry("ABCD-EFGH").expect("a valid 8-character room code");
+        assert_eq!(entry.room_code, "ABCDEFGH");
+        assert_eq!(entry.online_server, None);
+    }
+
+    #[test]
+    fn an_a_address_is_strict_inside_and_trims_around() {
+        // The existing `decode_address` trims the ends and needs exactly 10 payload characters;
+        // no parser change is made here. This pins the policy so a spaced 20-character invite
+        // (which the compact parser accepts) cannot be mistaken for an accepted spaced A code.
+        let address = encode_address("93.184.216.34", 31333).expect("a public A- address");
+        assert!(join_entry(&format!("  {address}  ")).is_ok());
+        let mut spaced = address;
+        spaced.insert(7, ' ');
+        assert_eq!(join_entry(&spaced).unwrap_err(), "invalid address code");
     }
 }

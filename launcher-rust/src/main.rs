@@ -115,6 +115,12 @@ fn main() {
             std::process::exit(startup::install_update(&exe_dir, &target, pid, &lang))
         }
         Route::Launcher => {
+            // From here a SIGTERM/SIGINT/SIGHUP closes the window through its own path (settings
+            // saved, this run's server stopped) instead of ending the process without a destructor
+            // and leaving gvnet-server, its ports and its UPnP mapping behind.
+            if let Err(error) = exmbo_launcher::core::shutdown::install() {
+                eprintln!("{APP_NAME}: {error}");
+            }
             // Before the folders below are read from the environment.
             startup::apply_to_process(&context);
             startup::prepare(&context.paths);

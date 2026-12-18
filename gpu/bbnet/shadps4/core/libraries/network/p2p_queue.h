@@ -5,9 +5,15 @@
 
 // Bounded FIFO helpers for the P2P transport. The emulator receives UDP datagrams from
 // unauthenticated senders, so every queue that a remote host can grow must be bounded by both
-// packet count and payload bytes. When a push does not fit, the oldest queued packets are
-// evicted until it does: a burst of new traffic is never starved behind older overflow, and
-// the caller can report exactly how much was evicted or rejected.
+// packet count and payload bytes.
+//
+// Two admission policies exist. Internal queues use Push(): when a push does not fit the oldest
+// queued packets are evicted until it does, so a burst of new traffic is never starved behind
+// older overflow, and the caller can report exactly how much was evicted or rejected. Game
+// sockets use PushNoEvict()/PushBatchNoEvict(): a full queue refuses the push instead of
+// discarding an older entry, because an ordered input key the receiver has already committed
+// past must never be evicted by later unordered traffic. A batch is all-or-nothing (a prefix
+// decision is made by the caller, never a partial append).
 //
 // The classes are header-only and dependency-free so the limits and accounting can be tested
 // without starting the emulator or opening a socket.
@@ -19,6 +25,7 @@
 #include <deque>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace Libraries::Net {
 
@@ -94,6 +101,61 @@ public:
         return true;
     }
 
+    // No-eviction admission. A full queue refuses the push instead of discarding an older
+    // packet. The game socket uses this for ordered input (and for the unordered mirror) so a
+    // committed key can never be evicted by later traffic; the internal queues keep Push()'s
+    // evict-oldest policy.
+    bool CanFitNoEvict(std::size_t packets, std::size_t bytes) const {
+        return packets <= limits_.max_packets && bytes <= limits_.max_bytes &&
+               queue_.size() <= limits_.max_packets - packets &&
+               bytes_ <= limits_.max_bytes - bytes;
+    }
+    bool PushNoEvict(Packet packet, std::size_t bytes) {
+        if (!CanFitNoEvict(1, bytes)) {
+            Reject(bytes, bytes > limits_.max_bytes);
+            return false;
+        }
+        queue_.push_back(Entry{std::move(packet), bytes});
+        bytes_ += bytes;
+        ++stats_.accepted;
+        return true;
+    }
+    // All-or-nothing batch under the caller's lock. If any append throws, the entries this call
+    // appended are popped again (the queue's older entries are never touched).
+    bool PushBatchNoEvict(std::vector<Packet>&& packets,
+                          const std::vector<std::size_t>& sizes) {
+        if (packets.empty() || packets.size() != sizes.size()) {
+            RejectBatch(packets.size(), 0, false);
+            return false;
+        }
+        std::size_t total = 0;
+        for (std::size_t bytes : sizes) {
+            total += bytes;
+        }
+        if (!CanFitNoEvict(packets.size(), total)) {
+            RejectBatch(packets.size(), total, total > limits_.max_bytes);
+            return false;
+        }
+        std::size_t pushed = 0;
+        try {
+            for (std::size_t i = 0; i < packets.size(); ++i) {
+                queue_.push_back(Entry{std::move(packets[i]), sizes[i]});
+                bytes_ += sizes[i];
+                ++pushed;
+            }
+        } catch (...) {
+            while (pushed != 0) {
+                bytes_ -= queue_.back().bytes;
+                queue_.pop_back();
+                --pushed;
+            }
+            RejectBatch(packets.size(), total, false);
+            return false;
+        }
+        stats_.accepted += packets.size();
+        return true;
+    }
+
     bool Empty() const {
         return queue_.empty();
     }
@@ -137,6 +199,13 @@ private:
     }
     void Reject(std::size_t bytes, bool oversize) {
         ++stats_.rejected_packets;
+        stats_.rejected_bytes += bytes;
+        if (oversize) {
+            ++stats_.rejected_oversize;
+        }
+    }
+    void RejectBatch(std::size_t packets, std::size_t bytes, bool oversize) {
+        stats_.rejected_packets += packets;
         stats_.rejected_bytes += bytes;
         if (oversize) {
             ++stats_.rejected_oversize;

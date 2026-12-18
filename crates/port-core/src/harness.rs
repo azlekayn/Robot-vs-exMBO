@@ -652,7 +652,7 @@ pub fn real_dump(repo: &Path) -> Option<Dump> {
         repo.join("extracted"),
         parent.to_path_buf(),
     ] {
-        for title in ["CUSA18758", "CUSA18683"] {
+        for title in ["CUSA18758", "CUSA18683", "CUSA15006"] {
             games.push(base.join(title));
         }
     }

@@ -5,9 +5,13 @@
 // card, its driver, the memory and the last submitted passes/draws/dispatches, then stops with
 // its own exit code; the launcher explains it (ExitHint::GpuDeviceLost).
 //
-// Recording is a store into an 8-entry ring (no allocation, no lock): vk_rasterizer calls NotePass
+// Recording is a store into a 64-entry ring (no allocation, no lock): vk_rasterizer calls NotePass
 // once per pass boundary and NoteDraw/NoteDispatch per draw or dispatch, so a report after the
-// fact names the pass and the work that was submitted last, not just the vkQueueSubmit.
+// fact names the pass and the work that was submitted last, not just the vkQueueSubmit. A second
+// ring keeps one summary per frame (counts and the last pass), so a lost device during a busy
+// frame still shows what the last several frames were doing. The scheduler stores the submission
+// and (with EXMBO_PERF_DIAG=1) a VK_NV_device_diagnostic_checkpoints marker; the report also asks
+// VK_EXT_device_fault for the driver's own fault address when the driver supports it.
 
 #pragma once
 
@@ -24,8 +28,12 @@ class Instance;
 /// assertion (gpu/shim/common/assert.cpp); both are failed starts, so the launcher keeps the log.
 constexpr int DEVICE_LOST_EXIT_CODE = 24;
 
-/// Records the ring holds, and the most a report prints.
-constexpr u32 DEVICE_LOST_RECORDS = 8;
+/// Records the ring holds, and the most a report prints. 64 records span more than the tail of
+/// one busy frame, so the report names what was submitted across the last several frames.
+constexpr u32 DEVICE_LOST_RECORDS = 64;
+
+/// Frame summaries kept: one per frame, with the pass/draw/dispatch counts and the last pass.
+constexpr u32 DEVICE_LOST_FRAMES = 8;
 
 enum class DeviceLostKind : u8 {
     Pass,             ///< a new render pass: its attachments' size
@@ -65,13 +73,54 @@ void NoteDraw(bool indirect, bool indexed, u64 vertex_shader, u64 pixel_shader, 
 /// A dispatch is recorded (vk_rasterizer DispatchRecord/DispatchIndirectRecord).
 void NoteDispatch(bool indirect, u64 shader, u32 groups_x, u32 groups_y, u32 groups_z);
 
+/// A frame boundary (`SanctuaryStats::gpu_frames` was just bumped): publishes the counters of the
+/// frame that ended and starts the next one. Called from the GPU command thread.
+void NoteFrame(u64 frame);
+
+/// What one frame submitted, kept for the last DEVICE_LOST_FRAMES frames. Plain data.
+struct DeviceLostFrame {
+    u64 frame{};
+    u32 passes{};
+    u32 draws{};
+    u32 dispatches{};
+    u32 last_width{};
+    u32 last_height{};
+    u64 last_vertex_shader{};
+    u64 last_pixel_shader{};
+    u8 last_depth{}; ///< The frame's last pass had a depth target.
+};
+
+/// The submission the scheduler was about to make when the device was lost. Plain data.
+struct DeviceLostSubmit {
+    u64 tick{}; ///< The timeline semaphore value the submission signalled.
+    u64 command_buffer{}; ///< The VkCommandBuffer handle, as an integer.
+    u32 waits{};
+    u32 signals{};
+    u8 valid{};
+};
+
+/// The submit that returned VK_ERROR_DEVICE_LOST (or was in flight), for the report. Recording it
+/// is one seqlock store per submission; reading happens only when the device is already gone.
+void NoteSubmit(u64 tick, u64 command_buffer, u32 waits, u32 signals);
+
 /// Copies the ring, oldest first; returns how many records were copied. For the report and tests.
 u32 SnapshotDeviceLostRecords(DeviceLostRecord* out, u32 capacity);
+
+/// Copies the frame summaries, oldest first; returns how many were copied.
+u32 SnapshotDeviceLostFrames(DeviceLostFrame* out, u32 capacity);
+
+/// The most recent submission, or an invalid record when none was recorded.
+DeviceLostSubmit SnapshotDeviceLostSubmit();
 
 /// One record as a log line ("frame 12 pass 1920x1080 depth vs 0000… ps 0000…"), for the report.
 std::string DescribeDeviceLostRecord(const DeviceLostRecord& record);
 
-/// Prints the GPU, its driver, the memory and the last records, flushes, then exits with
+/// One frame summary as a log line ("frame 12: 7 pass, 42 draw, 2 dispatch; last pass 1920x1080
+/// vs 0000… ps 0000…").
+std::string DescribeDeviceLostFrame(const DeviceLostFrame& frame);
+
+/// Prints the GPU, its driver, the memory, the failed submission, the driver's fault info when
+/// VK_EXT_device_fault is enabled, the last frames and the last records, flushes, then exits with
 /// DEVICE_LOST_EXIT_CODE. `where` names the call that returned VK_ERROR_DEVICE_LOST.
 [[noreturn]] void ReportDeviceLost(const Instance& instance, const char* where);
 

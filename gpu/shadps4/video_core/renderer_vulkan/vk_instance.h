@@ -347,6 +347,17 @@ public:
         return properties.driverVersion;
     }
 
+    /// VK_EXT_device_fault is enabled: `ReportDeviceLost` may query vendor fault addresses.
+    bool HasDeviceFault() const {
+        return device_fault;
+    }
+
+    /// VK_NV_device_diagnostic_checkpoints is enabled (EXMBO_PERF_DIAG=1): the scheduler marks
+    /// each submission and the report reads them back after a loss.
+    bool HasDiagnosticCheckpoints() const {
+        return diagnostic_checkpoints;
+    }
+
     /// Returns the current Vulkan API version provided in Vulkan-formatted version numbers.
     u32 ApiVersion() const {
         return properties.apiVersion;
@@ -604,6 +615,8 @@ private:
     bool compute_shader_derivatives{};
     bool mixed_float_dot_product{}; // sanctuary: VK_VALVE_shader_mixed_float_dot_product (FSR 4.1.1)
     bool supports_memory_budget{};
+    bool device_fault{};             // VK_EXT_device_fault: vendor fault info after a device loss
+    bool diagnostic_checkpoints{};   // VK_NV_device_diagnostic_checkpoints (EXMBO_PERF_DIAG=1)
     bool supports_block_texel_view{};
     u64 total_memory_budget{};
     std::vector<size_t> valid_heaps;

@@ -59,7 +59,7 @@ gvnet-server (gpu/bbnet/server/gvnet_server.cpp): TCP 31333 (UDP 31334) matchmak
 | `EXMBO_SHADNET_SERVER` | `127.0.0.1:31333` | shadNet matching server (`host:port`) |
 | `EXMBO_SHADNET_NPID` | `$USER` (tools) / empty (module) | player's online ID |
 | `EXMBO_SHADNET_PASSWORD` | `local` (tools) | sign-in password; `gvnet-server --password` must match it when set |
-| `EXMBO_SHADNET_TOKEN` | empty | sign-in token, used by `gvnet-server` as the room-code lobby (`""` = public for LOCAL peers). A 16-character base32 code registers an internet-reachable lobby when the local host signs in with it |
+| `EXMBO_SHADNET_TOKEN` | empty | sign-in token. It admits an INTERNET client to the server (a 16-character base32 code registered by the local host signing in with it) and is a label for LOCAL peers; it does not split the room list (`""` = no code) |
 | `EXMBO_SHADNET_WEBAPI` | unset | WebAPI base URL; `gvnet-server` has no WebAPI, so leave it unset unless another server serves one |
 | `EXMBO_UPNP` | on unless `0` | Host `gvnet-server` UPnP port mapping only. The launcher passes the saved toggle; `EXMBO_UPNP=0` or `SANCTUARY_UPNP=0` always wins. |
 | `EXMBO_GAME_UPNP` | `0` | Disabled by design: the game module's UPnP client is permanently off and is never a mapper. `run.py` forces `EXMBO_GAME_UPNP=0` and drops any `SANCTUARY_GAME_UPNP` for every launch path, so a joiner maps nothing and there is no opt-in. `UpnpMap` in `gvnet-server` is the only UPnP mapper. |
@@ -118,10 +118,9 @@ shares **Your invite code** (the 20-character `RVX …` code); the other player 
 password setting, not a second launcher password.
 
 Two instances on one PC need distinct player names/NPIDs: the saved `player_name` setting wins over
-an exported `EXMBO_PLAYER_NAME`, which wins over the hostname. A second login with the same
-npid in the same lobby replaces the first connection (the game's protocol); two instances with the
-same name in different lobbies exist but their UDP pings are ambiguous and ignored. Off is the
-default. Local and Host
+an exported `EXMBO_PLAYER_NAME`, which wins over the hostname. A second login with the same npid on
+the same server and game title replaces the first connection (the game's protocol; names are one
+namespace per server and title, whatever the room code). Off is the default. Local and Host
 start `gvnet-server` (`127.0.0.1` / `0.0.0.0`) from `run.sh`'s
 game branch, so the launcher re-exec path and a direct launch behave the same. Join leaves the
 server to the host and pins `SHADPS4_P2P_PORT=3658`, as Host does.
@@ -242,25 +241,27 @@ gvnet-server [--port 31333] [--bind 127.0.0.1] [--name NAME] [--verbose]
   (`--max-unauth-per-ip`, default 2; IPv6 aggregated to `/64`) as well as globally; connection
   rate and code back-off use the same `/64` key. The accept-bucket map is hard-capped with LRU
   eviction.
-- **Sign-in token:** for LOCAL peers it is a room-code lobby (`A-Z`/`0-9`, normalized upper case
-  without `-`/spaces; empty = public). For INTERNET peers it must be a strong (>=80-bit) code
+- **Sign-in token:** it admits an INTERNET client to the server; for LOCAL peers it is a label
+  (`A-Z`/`0-9`, normalized upper case without `-`/spaces; empty = none). For INTERNET peers it must
+  be a strong (>=80-bit) code
   registered by a LOCAL host signing in with it or at startup (`--room-code`/
   `--room-codes-file`/`--generate-room-code`). The server stores only a keyed
   HMAC-SHA-256 fingerprint, never the plaintext, and compares in constant time. A missing, weak
-  or unknown code gets the same error as a bad code, and the connection is closed before any
-  lobby, room, member or address data is read or created. Failed codes back off per source
+  or unknown code gets the same error as a bad code, and the connection is closed before any room,
+  member or address data is read or created. Failed codes back off per source
   address (1 s, 2 s, 4 s ... capped at 5 minutes, bounded table). There is no option that
   re-enables open internet entry.
-- Rooms, room details, joining, signaling addresses (same room only), user info and friends
-  (same lobby) are scoped to the token. `--password`/`GVNET_PASSWORD` makes the game's sign-in
-  password mandatory (a second factor; it is not what blocks internet peers).
+- One room list per server: rooms, room details, joining, user info and friends are server-wide,
+  whatever code (or none) a client used; signaling addresses are still only given to members of the
+  requester's room. `--password`/`GVNET_PASSWORD` makes the game's sign-in password mandatory (a
+  second factor; it is not what blocks internet peers).
 - Exposure limits are independent of the code gate: `--max-unauth 32`, `--login-timeout 10`,
   `--conn-rate 60`/min with `--conn-burst 20` per source, and `--cmd-rate 600`/s with
   `--cmd-burst 1200` per connection.
 - Every socket is non-blocking with bounded output queues; packets are capped at 256 KiB, room
   messages at 16 KiB and one attribute at 64 KiB. Attributes are also bounded in aggregate:
-  256 KiB per user-info entry, 8 MiB per lobby and 32 MiB globally; 128 KiB per room; and every
-  large reply is preflighted against one 256 KiB frame before serialization. The P2P transport
+  256 KiB per user-info entry and 32 MiB globally (oldest evicted first); 128 KiB per room; and
+  every large reply is preflighted against one 256 KiB frame before serialization. The P2P transport
   bounds each internal channel at 341 packets/2 MiB (evicting only within that channel, so
   signaling cannot displace control/matching2) and all internal queues together at
   1024 packets/8 MiB. Each game virtual socket is bounded at 1024 packets/8 MiB, all game
@@ -271,7 +272,7 @@ gvnet-server [--port 31333] [--bind 127.0.0.1] [--name NAME] [--verbose]
   bound connections; a valid 5 s UDP matching ping refreshes the idle timer.
   UDP endpoints require a signed-in npid from the same IP (unless `--stun-any-source`, which
   accepts the first endpoint from another source for dual-stack/CGNAT), expire after 120 s and
-  are capped; user-info/user-id tables have per-lobby and global caps. `SIGTERM`/`SIGINT` close
+  are capped; the user-info and user-id tables have global entry/byte caps. `SIGTERM`/`SIGINT` close
   every socket, remove the status file and exit 0.
 - UDP 31334 answers both the 4-byte `FF FF FF FF` signaling header and real shadNet's 6-byte
   `FF 83 FF FF FF FF` header, replying in the same framing.

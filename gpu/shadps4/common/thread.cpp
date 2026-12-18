@@ -11,6 +11,7 @@
 #include "common/error.h"
 #include "common/logging/log.h"
 #include "common/thread.h"
+#include "crash_handler.h"
 #include "ntapi.h"
 #ifdef __APPLE__
 #include <mach/mach.h>
@@ -175,6 +176,12 @@ bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanosec
 void SetCurrentThreadName(const char* name) {
     // sanctuary: guest thread names are kept by the C runtime.
     SetThreadDescription(GetCurrentThread(), UTF8ToUTF16W(name).data());
+#ifndef EXMBO_NO_CRASH_THREAD_HOOK
+    // Only the executable defines this. A Windows module DLL cannot resolve an exmbo.exe
+    // symbol at link time, so exmbonet_support is built with EXMBO_NO_CRASH_THREAD_HOOK; those
+    // threads stay unnamed in a fault report (reading SetThreadDescription back allocates).
+    exmbo_crash_set_thread_name(name);
+#endif
 }
 
 void SetThreadName(void* thread, const char* name) {
@@ -201,6 +208,10 @@ void SetCurrentThreadName(const char* name) {
         errno = e;
         LOG_ERROR(Common, "Failed to set thread name to '{}': {}", truncated, GetLastErrorMsg());
     }
+#ifndef EXMBO_NO_CRASH_THREAD_HOOK
+    // A fault report reads this copy without a lock (crash_handler.c).
+    exmbo_crash_set_thread_name(truncated.c_str());
+#endif
 #else
     pthread_setname_np(pthread_self(), name);
 #endif

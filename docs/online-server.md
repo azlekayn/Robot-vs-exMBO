@@ -222,18 +222,31 @@ A VPN is usually easier and safer than port forwarding:
 7. Prefer a **VPN/Tailscale** over a public port: the host's `100.x` address works with the
    game's LAN filter, and no port forwarding or public discovery is involved.
 
-## Room codes (a lobby shared by a group)
+## Room codes (a sign-in credential, one room list per server)
 
 The sign-in **token** is a room code (the launcher passes it as `EXMBO_SHADNET_TOKEN`). The
 server normalizes it: upper case, `-` and spaces removed; only `A-Z` and `0-9` are allowed (any
-other character rejects the sign-in with `InvalidInput`, and `/join` answers `400`). Signing in
-with the same code puts players in the same lobby; an empty code is the public lobby **for LOCAL
-peers only**. An INTERNET peer must use a strong 16-character base32 code that a LOCAL host
-registered by signing in with it; short labels and the empty public lobby are LOCAL-only. Room search,
-room lists, room details, joining, **signaling addresses, user info and the friend list** are all
-scoped to that lobby. A public lobby only shows other public-lobby clients. P2P addresses are only
-returned for members of the requester's *room* (all the game needs); a name from another lobby
-cannot be queried, take over, or even see the other group's friend list.
+other character rejects the sign-in with `InvalidInput`, and `/join` answers `400`).
+
+**There is exactly one room list per server.** The code admits a client to the server; it does not
+partition rooms, names, user info, friends or P2P addresses. A client that signed in with code
+`AAAA-...`, a client with another code and a LAN client with no code at all see the same player
+match list, can join the same room and resolve the same endpoints. This is the 2026-12-04 decision
+("the code gates sign-in; lobby privacy is the game's own private rooms/passwords") and it removes
+the 2026-12-14 "a LAN client saw no rooms" incident, where the code silently split one server into
+disjoint lists.
+
+An empty code is the public class **for LOCAL peers only**. An INTERNET peer must use a strong
+16-character base32 code that a LOCAL host registered by signing in with it; short labels and the
+empty public class are LOCAL-only. **INTERNET entry is the only thing the code gates** — see
+"Security/Sign-in" below. P2P addresses are still only returned for members of the requester's
+*room* (all the game needs), never for a name outside it.
+
+Groups that must not meet are separate servers (a second port or host), never a hidden list
+partition. Names are one namespace per server and game title as well: a second sign-in with the
+same npid replaces the earlier session (see "Two instances on one PC"). The game title still
+separates everything (the MBON regional SKUs share one title key), so "one namespace" means one
+server *per game title*, not one server across unrelated games.
 
 A strong internet code can be registered without a LOCAL client signing in first, which is what a
 container or proxied server needs: `--room-codes-file PATH` (0600 regular file owned by the server
@@ -252,19 +265,33 @@ Room-data authorization follows RPCN (`RipleyTom/rpcn`,
   member. A non-owner's flag/password fields are ignored while their bin attributes still apply.
 - `SetRoomDataExternal` (`:1498-1510`) requires membership and the owner role for the
   searchable/external attributes.
-- `GetRoomMemberDataExternalList` (`:1485-1496`) only requires that the room exists; any caller
-  in the same lobby may read it. `FindRoom` still scopes ids to the caller's room-code lobby, so
-  another lobby cannot probe the room. The shadnet proto has no succession request field; owner
-  changes still happen through leave/kick succession.
+- `GetRoomMemberDataExternalList` (`:1485-1496`) only requires that the room exists; any caller of
+  the same game may read it. `FindRoom` scopes ids to the caller's game title only (one room list
+  per server), so another game still gets `RoomMissing`. The shadnet proto has no succession
+  request field; owner changes still happen through leave/kick succession.
 
 ```
 host:   EXMBO_SHADNET_TOKEN=blue-team tools/online.sh host
 guest:  EXMBO_SHADNET_TOKEN=blue-team tools/online.sh join host
-other:  EXMBO_SHADNET_TOKEN=red-team  tools/online.sh join host   # sees only red-team rooms
+other:  EXMBO_SHADNET_TOKEN=red-team  tools/online.sh join host   # same room list, same rooms
 ```
 
-Codes are not secrets: anyone who knows `ABCD-1234` and can reach the server can join that lobby.
-Use `--password` for admission control (below).
+Codes are not secrets: anyone who knows a registered `ABCD-1234` and can reach the server can sign
+in. Use `--password` for admission control (below); a second server for isolation.
+
+### The game's room password is not enforced by the server (known limit, rc13)
+
+A room created in game with a password asks for it on the guest side, but the protocol cannot check
+it here: `CreateRoomRequest` carries the password bytes (`room_password`, field 27) and the server
+still ignores them, while **`JoinRoomRequest` has no password field at all** — the client's
+`roomPasswd` is reduced to the boolean `room_password_present` (field 7). A joiner therefore never
+sends the password, so the server has nothing to compare and cannot enforce the room password; a
+client that knows a room id can join a password-protected room by id (the room ids are enumerable
+on a server, as they always were inside one code). What *is* enforced server-side: the room's
+`allowed`/`blocked` name lists, `max_slot`/full, and membership for every room command.
+Admission control is the server `--password` and the registered internet room code; privacy between
+groups is separate servers. Do not treat the in-game room password as a security boundary on this
+server, and the rc13 release notes must say so.
 
 ## Invite links
 
@@ -458,16 +485,16 @@ discovery follows the documented default: it is off unless `MBNET_ANNOUNCE=1` is
   `/64`) as well as globally, so a few addresses cannot fill `--max-unauth 32`. Connection rate
   and code back-off use the same per-source key. The accept-bucket table is hard-capped with LRU
   eviction.
-- **LOCAL peers keep the legacy contract:** no token means the public lobby, a short token means
-  that lobby, and LAN discovery is unchanged.
+- **LOCAL peers keep the legacy contract:** no token means the public class, a short token is a
+  label only (it no longer scopes anything), and LAN discovery is unchanged.
 - **INTERNET peers must present a registered room code.** A strong code is 16 base32 characters
   (80 bits) from the OS CSPRNG, normally grouped `XXXX-XXXX-XXXX-XXXX`. The host's LOCAL game
   registers the code by signing in with it; the server keeps only a keyed HMAC-SHA-256
   fingerprint, never the plaintext, and never logs it. Internet clients with no code, a weak
   code, an unregistered code, or the wrong server password get the same error and the connection
-  is closed before any lobby, room, member or address state is read or allocated. There is no
-  flag that re-enables open internet entry; `GVNET_TEST` builds may override this only for the
-  test suite.
+  is closed before any room, member or address state is read or allocated. There is no flag that
+  re-enables open internet entry; `GVNET_TEST` builds may override this only for the test suite.
+  This is the code's only job: it does not scope rooms, names, user info, friends or UDP bindings.
 - **Failed internet codes back off per source address:** 1 s, 2 s, 4 s, ... capped at 5 minutes,
   with a bounded table that is pruned; a successful sign-in clears the entry.
 - `--password`/`GVNET_PASSWORD` is still useful as a second factor and for the legacy LOCAL path,
@@ -478,14 +505,20 @@ discovery follows the documented default: it is off unless `MBNET_ANNOUNCE=1` is
   proxy, where every request looks like loopback). `?detail=0` always asks for counts.
 - `/status` never contains lobby codes or player IP addresses. `/join` only contains the code from
   its URL; the `server=` target comes only from `--public-url`, never the `Host` header.
-- Room codes are access group names for LOCAL peers and bearer secrets for INTERNET peers.
-  Signaling addresses are only given to members of the same room; user info and friends are
-  lobby-scoped. A public-lobby client sees only other public-lobby clients, and an internet
-  client can never enter the public lobby or a short-code LAN lobby.
+- Room codes are admission credentials for INTERNET peers and labels for LOCAL peers. They do not
+  partition anything: every signed-in client of a server shares one room list, one name/UDP
+  namespace and one friend-status stream, whatever code (or none) it used. Signaling addresses are
+  only given to members of the same room. Names are shared by every client of the same game title
+  on the server, so a second sign-in with the same npid replaces the earlier session (see "Two
+  instances on one PC"); another game title keeps its own names.
 - **Resource limits:** every socket is non-blocking and output is queued (a client above 1 MiB
-  pending is dropped, never blocking the loop); packets are capped at 256 KiB, room messages at
-  16 KiB, one attribute at 64 KiB, user-info entry/lobby/global attribute bytes at
-  256 KiB/8 MiB/32 MiB, room attribute bytes at 128 KiB, and large replies are preflighted
+  pending is dropped, never blocking the loop); one namespace means the name/attribute tables evict
+  globally oldest-first, so a single client can churn them — accepted: the account id is derived
+  from the name and attributes can be re-published, no room or match state is lost, and the
+  per-source connection/command limits bound the rate. Packets are capped at 256 KiB, room messages at
+  16 KiB, one attribute at 64 KiB, user-info entry/global attribute bytes at
+  256 KiB/32 MiB (oldest entry evicted first; the name and attribute tables cap at 4096/1024
+  entries), room attribute bytes at 128 KiB, and large replies are preflighted
   against one 256 KiB frame; game connections are capped (`--max-clients 256`,
   `--max-clients-per-ip 8`), concurrent unauthenticated connections are capped
   (`--max-unauth 32`, `--max-unauth-per-ip 2` per source, IPv6 `/64`), a new connection from one
@@ -505,10 +538,14 @@ discovery follows the documented default: it is off unless `MBNET_ANNOUNCE=1` is
   from a different source IP (dual-stack, CGNAT, multi-homed); later source changes wait for the
   120 s TTL. Off by default: strict binding is what prevents endpoint hijacking.
 - **Two instances on one PC** need distinct player names/NPIDs. The server follows the game's
-  protocol: a second login with the same npid in the same `(title, lobby)` replaces the first and
-  logs `signs in again in the same lobby: the earlier connection is closed`. Two instances with
-  the same npid in different lobbies are allowed, but their UDP pings are indistinguishable and are
-  dropped as ambiguous rather than assigned to the wrong lobby.
+  protocol: a second login with the same npid in the same game title replaces the first and takes
+  its room over (`signs in again from ...: the earlier connection is closed`). The room code is not
+  part of that decision any more: names are one namespace per server and title, so two instances
+  with the same npid now replace each other whatever code they use. A name only re-claims its room
+  seat when the new connection presents the previous session's resume token, otherwise the seat is
+  given up. This is the accepted cost of one namespace: any signed-in player of a title who knows
+  another player's npid can end that session (the victim can sign in again); separate servers keep
+  namespaces apart. The server log names the case.
 - **LAN discovery** is off by default (`--announce` is opt-in; the container, unit and
   `run.sh --server` do not enable it). It answers only private/link-local/loopback/CGNAT
   (`100.64/10`) sources, at most one reply per source per 2 s and ten per second overall, so it is
@@ -577,6 +614,7 @@ direct loopback peer with `--status-trust-loopback`; `?detail` not `0`):
   "upnp": "mapped",
   "upnp_retry_in": 0,
   "lobbies": 2,
+  "one_room_list": true,
   "totals": {"players": 2, "rooms": 1},
   "public_ip": "93.184.216.34",
   "public_ip_source": "upnp",
@@ -591,8 +629,11 @@ direct loopback peer with `--status-trust-loopback`; `?detail` not `0`):
 }
 ```
 
-- `lobbies` is the number of distinct lobby codes in use (the public lobby counts as one);
-  `lobby_set` says whether a player/room is in a non-public lobby. Codes are never exposed.
+- `one_room_list` is always `true`: every client of this server shares one room list, whatever
+  code it signed in with (see "Room codes" above). `lobbies` is the number of distinct sign-in
+  code classes in use (no code counts as one); `lobby_set` says whether a player/room signed in
+  with a non-public code. Both are operator information only — they no longer partition anything,
+  and codes are never exposed.
 - With `?detail=0`, or when no bearer token is configured and `--status-trust-loopback` is not
   set, the `players` and `rooms` arrays are omitted; everything else is the same. If a token is
   configured, requests without it get `401` (not aggregates). The decision uses the
@@ -627,7 +668,7 @@ No player names or addresses are included. Only queries from private (`10/8`, `1
 sources are answered, with at most one reply per source per 2 s and ten per second overall.
 Discovery is off by default; `--announce` is only for a trusted LAN.
 
-The **unicast reply only** may also carry the host's lobby code:
+The **unicast reply only** may also carry the host's room code:
 
 ```
 GVNET1 {...,"password":false,"room_code":"ABCDEFGHJKLMNPQR"}
@@ -655,9 +696,9 @@ is built.
 ### Room codes
 
 Normalize as the server does: remove `-`, spaces and tabs/CR/LF, then upper-case ASCII; only
-`[A-Z0-9]` may remain (maximum 64 characters). An empty result is the public lobby. Any other
+`[A-Z0-9]` may remain (maximum 64 characters). An empty result means "no code". Any other
 character rejects the sign-in (`InvalidInput`, code 3) and `/join` returns `400`. `AH82-JD91` and
-`ah82jd91` are the same lobby.
+`ah82jd91` are the same code.
 
 ### URL scheme
 

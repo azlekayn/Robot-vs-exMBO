@@ -7,7 +7,7 @@
 #   a exmbo-data folder next to the AppImage (portable mode: create the folder to use it;
 #   the tarball keeps everything in its own folder, in exmbo-data (portable by default);
 #   else ~/.local/share/exmbo (the AppImage's default since 0.1).
-# Usage: Robot-vs-exMBO-linux-x86_64.AppImage [--play] [--data-dir DIR] [--help for every option]
+# Usage: Robot-vs-exMBO-x86_64.AppImage [--play] [--data-dir DIR] [--help for every option]
 set -euo pipefail
 here=$(dirname -- "$(readlink -f -- "$0")")
 share=$here/usr/share/exmbo
@@ -16,7 +16,11 @@ share=$here/usr/share/exmbo
 source "$share/scripts/env_compat.sh"
 exmbo_env_compat || exit $?
 
-export LD_LIBRARY_PATH="$here/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# No LD_LIBRARY_PATH here: the launcher, the game and gvnet-server find the bundled libraries
+# through the $ORIGIN RUNPATH pinned in packaging/linux/build.sh, so the host's tools this script
+# runs (readlink, realpath, mkdir, python3, and the player's shell) never load them. Exporting
+# $here/usr/lib made coreutils pick the bundled libselinux on a host older than the build and
+# `mkdir` died with "GLIBC_2.38 not found" (AppImage catalog PR #13567).
 # An install made before the rename keeps its saves: the old folder is copied once (atomically,
 # without following a symlink), never moved, so it stays as a backup and a rollback keeps working.
 if [[ -z ${EXMBO_DATA_DIR:-} ]]; then

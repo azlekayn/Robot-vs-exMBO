@@ -23,12 +23,6 @@ lobbies. It covers the Windows client and server only.
 
 ## Test rows
 
-- **First start with a missing PSN toolkit (issue #4):** point the launcher at a dump whose
-  `sce_module` folder lacks `libSceNpToolkit2.prx` and whose update folder does not ship it
-  either. PLAY must be refused with "The game dump is incomplete. Missing or empty files: ...
-  libSceNpToolkit2.prx". Put the file in either folder (the 1.15 update ships it): PLAY must be
-  allowed and the match must start without the "unsupported PS4 import ... libSceNpToolkit2" stop
-  at the end of the opening. Do not report this as a regression; it is the intended check.
 - **LAN, Windows to Windows:** one player hosts, the other joins on the same LAN; repeat with
   the roles swapped.
 - **Internet room code, Windows to Linux host:** join with the 16-character code. LAN discovery
@@ -39,27 +33,6 @@ lobbies. It covers the Windows client and server only.
 
 Record the result for each row: pass/fail, the mode, the Windows version, the GPU/driver, and
 whether the firewall prompt appeared.
-
-## Network checks (rc12)
-
-Diagnostics are on by default. After each match, open the net-diag JSONL from the log ZIP and
-check these rows; send the whole ZIP if any of them is not what the row says.
-
-- **Internet match (at least one player behind CGNAT):** play one round. `signaling/source_drop`
-  with `reason:"stun_source"` must be absent/zero, the log must show a `STUN echo: ... ext_addr=...
-  ext_port=...` line, and `p2p/internal_source_peak` must stay near the normal per-player rate
-  (far below 512).
-- **LAN match (same subnet):** the match must start and `reason:"handshake_source"` /
-  `reason:"control_source"` drops must stay at zero for the players in the match.
-- **Relay match (one player cannot connect directly):** the relayed player's game traffic must
-  flow; if a `reason:"control_source"` drop appears for that player, send the ZIP.
-- **First-run usage agreement (EULA) click:** start a run that still shows the agreement. The
-  log must contain exactly `Runtime: usage agreement detected (a blind mouse click does not
-  confirm Decline)`. Move the mouse and left-click anywhere on the agreement: nothing must
-  happen (before this build it chose Decline) and the screen must stay up; right-click still
-  goes back; accept with the gamepad/keyboard. After accepting, a left click on the title and in
-  the menus must still confirm, and still be Cross in battle. If the click declines or the log
-  line is missing, send `last_run.log`.
 
 ## Sending logs
 

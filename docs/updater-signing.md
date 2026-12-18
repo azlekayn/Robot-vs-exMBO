@@ -28,8 +28,8 @@ podman run --rm \
   localhost/exmbo-minisign:1 bash -lc '
     minisign -S -s /keys/release.key -m Robot-vs-exMBO-windows.zip \
       -t "file:Robot-vs-exMBO-windows.zip version:0.8.0 channel:stable target:windows-x86_64"
-    minisign -S -l -s /keys/release.key -m Robot-vs-exMBO-linux-x86_64.AppImage \
-      -t "file:Robot-vs-exMBO-linux-x86_64.AppImage version:0.8.0 channel:stable target:linux-x86_64"
+    minisign -S -l -s /keys/release.key -m Robot-vs-exMBO-x86_64.AppImage \
+      -t "file:Robot-vs-exMBO-x86_64.AppImage version:0.8.0 channel:stable target:linux-x86_64"
   '
 ```
 
@@ -50,6 +50,15 @@ release: a stable feed entry cannot install an asset signed with `channel:beta`.
 
 Publish the asset, its `.sha256` and its `.minisig` beside each other. The updater fetches
 `<asset>.sha256` and `<asset>.minisig` from the same trusted host.
+
+The updater looks an asset up by **suffix** (`.appimage` on Linux, `.zip` on Windows), not by an
+exact name, and takes the first asset in the release that matches: renaming the AppImage does not
+strand an installed copy, and two names may be published side by side during a transition (the
+first one listed wins). From rc13 the AppImage is
+`Robot-vs-exMBO-x86_64.AppImage` (the old `Robot-vs-exMBO-linux-x86_64.AppImage` was an AppImage
+catalog naming warning: every AppImage is Linux). Both are accepted, and both may be published
+side by side during a transition; the trusted comment and the `.sha256` still bind each file by
+its exact name.
 
 ## The pinned public key
 

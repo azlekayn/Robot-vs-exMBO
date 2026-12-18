@@ -21,7 +21,7 @@
  *     time until the cursor is on the target.
  * Guest memory is read from the pad thread with process_vm_readv, so a stale pointer cannot fault.
  *
- * Maxi Boost ON 1.15 (CUSA18683, CUSA18758), the screens known so far:
+ * Maxi Boost ON 1.15 (CUSA18683, CUSA18758, CUSA15006), the screens known so far:
  *   - The main menu, (anonymous)::COutHudMainMenu: int tab at +0x528, row at +0x52c. Its input
  *     state 0x5da860 (hud in r15) is hooked at its first call (0x380f10, the held-buttons read).
  *     A row step writes the row, sets the 3-frame cooldown +0x53c and calls 0x5d93d0(hud) (row
@@ -81,7 +81,7 @@ typedef struct {
     Box row0; float row_step;        /* the first row's box, and the distance between rows */
     /* Dialogs */
     uint64_t dialog_vtable;
-    /* The title screen: SEQ::CSeqMenuTitleLogo, the same object on both 1.15 releases. */
+    /* The title screen: SEQ::CSeqMenuTitleLogo, the same object on all 1.15 releases. */
     uint64_t title_vtable;
     /* The first-run usage agreement: SEQ::CSeqEula (the /riyoukiyaku_mc screen). Its buttons are
      * in the movie and the port cannot hit-test them, a click there acts on Decline (tester
@@ -100,6 +100,11 @@ static const Game games[]={
                   {0x801246768,0x801246308,0x801246700},{0x8012464c8,0x801246530}}},
     /* The US release: the 1.15 eboot has the same code and objects at these sites. */
     {"CUSA18758",0x801dced00,0x801dcf400,
+     0x801246948,0x528,0x52c,6,{424,660,890,1110,1344,1580,1840},88,168,{4,6,1,5,8,8},{500,246,1180,318},88,
+     0x801246840,0x801205b50,0x801211640,{{0x801246370,0x801246460,0x8012463f8},{0x801246620,0x801246690,0x801246598},
+                  {0x801246768,0x801246308,0x801246700},{0x8012464c8,0x801246530}}},
+    /* The Asia release: the 1.15 eboot has the same code and objects at these sites. */
+    {"CUSA15006",0x801dced00,0x801dcf400,
      0x801246948,0x528,0x52c,6,{424,660,890,1110,1344,1580,1840},88,168,{4,6,1,5,8,8},{500,246,1180,318},88,
      0x801246840,0x801205b50,0x801211640,{{0x801246370,0x801246460,0x8012463f8},{0x801246620,0x801246690,0x801246598},
                   {0x801246768,0x801246308,0x801246700},{0x8012464c8,0x801246530}}},
@@ -354,7 +359,7 @@ static bool hook_site(unsigned char *image, size_t size, const HookSite *s, void
 }
 /* The title task is built by the `lea rax, [rip+...]` at image 0xd3a24, which names the vtable at
  * 0x1205b50; its typeinfo pointer sits just before it and its first slot is CSeqMenuTitleLogo's
- * destructor. All three are exact on both 1.15 releases (their .text and .rodata are identical).
+ * destructor. All three are exact on all 1.15 releases (their .text and .rodata are identical).
  * The live object is found by the same task-table scan as the main menu and dialogs. */
 static int title_signature_ok(const unsigned char *image, size_t size) {
     const size_t lea=0xd3a24, vtable=0x1205b50, typeinfo=0x1205b48;
@@ -374,7 +379,9 @@ int runtime_menu_pointer_install(unsigned char *image, size_t size, unsigned cha
     title_signature=title_signature_ok(image,size);
     if (getenv("EXMBO_MENU_HOOKS") && !strcmp(getenv("EXMBO_MENU_HOOKS"),"0")) return 0;
     if (page_size<64) return 0;
-    memset(page,0xcc,page_size);
+    /* Only the two 32-byte stubs below are ours; bytes 64.. belong to other hook users
+     * (runtime_rollback_diag.c's direct-call stub), so do not wipe the whole page. */
+    memset(page,0xcc,64);
     hooked_menu=hook_site(image,size,&mbon.menu,(void *)menu_hook,page);
     hooked_dialog=hook_site(image,size,&mbon.dialog,(void *)dialog_hook,page+32);
     if (!hooked_menu && !hooked_dialog) return 0;
@@ -408,6 +415,40 @@ static void find_screens(const Game *g, uint64_t *menu, uint64_t *dialog, uint64
  * table slot, 0x35f8e0) before the flow advances, so no separate active flag is needed. */
 static uint64_t front_screen(uint64_t task, uint64_t menu, uint64_t dialog) {
     return (task && !menu && !dialog) ? task : 0;
+}
+
+/* The live task table, scanned once per frame at most: runtime_pad.c asks for the agreement flag
+ * before it samples the pad, then for the title flag, then the pointer asks again; all three see
+ * the same scan. The scan cannot wait for the pointer call: a frame's first ask refreshes it, so
+ * the click suppression never lags a sample behind the screen (R2 r-fix 2026-12-14). */
+static uint64_t front_menu, front_window, screens_at;
+static int screens_scanned;
+static void refresh_screens_now(void) {
+    if (!title_checked) {
+        title_checked=1;
+        const char *title=runtime_savedata_title();
+        for (size_t i=0;i<sizeof(games)/sizeof(*games);++i)
+            if (!strcmp(title,games[i].title)) game=&games[i];
+        if (!game) hooked_menu=hooked_dialog=false;
+    }
+    front_menu=front_window=0;
+    title_screen=eula_screen=0;
+    const Game *g=game;
+    if (!g) return;
+    uint64_t title, eula;
+    find_screens(g,&front_menu,&front_window,&title,&eula);
+    eula_screen=front_screen(eula,front_menu,front_window);
+    /* The agreement is modal. If both tasks exist while the flow changes screens, it is the one in
+     * front, so the title's quit prompt and its left click stay off until it closes (R2 low). */
+    title_screen=eula_screen ? 0 : front_screen(title,front_menu,front_window);
+}
+
+static void refresh_screens(void) {
+    const uint64_t now=SDL_GetTicks();
+    if (screens_scanned && now==screens_at) return;
+    screens_at=now;
+    screens_scanned=1;
+    refresh_screens_now();
 }
 
 static enum Kind part_kind(const Game *g, uint64_t vt) {
@@ -646,33 +687,24 @@ static uint32_t dialog(const Game *g, uint64_t window, const Input *in, uint64_t
 }
 
 int runtime_menu_pointer_active(void) { return mp.active; }
-int runtime_menu_pointer_title(void) { return title_screen!=0; }
-int runtime_menu_pointer_eula(void) { return eula_screen!=0; }
+int runtime_menu_pointer_title(void) { refresh_screens(); return title_screen!=0; }
+int runtime_menu_pointer_eula(void) { refresh_screens(); return eula_screen!=0; }
 
 /* Buttons to add to player 1's pad at `now`. gamepad: buttons pressed on a gamepad this read;
  * moved: mouse movement since the last call, in px; wheel: notches since then (up positive). */
 uint32_t runtime_menu_pointer(uint64_t now, uint32_t gamepad, float moved, int wheel) {
-    if (!title_checked) {
-        title_checked=1;
-        const char *title=runtime_savedata_title();
-        for (size_t i=0;i<sizeof(games)/sizeof(*games);++i)
-            if (!strcmp(title,games[i].title)) game=&games[i];
-        if (!game) hooked_menu=hooked_dialog=false;
-    }
-    const Game *g=game;
-    if (!g) return 0;
-    uint64_t menu, window, title, eula;
-    find_screens(g,&menu,&window,&title,&eula);
-    title_screen=front_screen(title,menu,window);
+    refresh_screens();
     if (title_screen && !title_logged) {
         title_logged=1;
         printf("Runtime: title screen detected (Circle/B opens the quit prompt)\n");
     }
-    eula_screen=front_screen(eula,menu,window);
     if (eula_screen && !eula_logged) {
         eula_logged=1;
         printf("Runtime: usage agreement detected (a blind mouse click does not confirm Decline)\n");
     }
+    const uint64_t menu=front_menu, window=front_window;
+    const Game *g=game;
+    if (!g) return 0;
     const uint64_t screen=window ? window : menu; /* a dialog is in front */
     if (!screen) {
         if (mp.screen) { set_active(false); mp.phase=0; mp.held=0; }

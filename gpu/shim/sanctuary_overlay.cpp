@@ -1674,7 +1674,8 @@ void StartPlugins() {
     host.toggle = PluginRowToggle;
     host.text_input = PluginRowTextInput;
     // The save is the SaveDataMemory blob: <user>/savedata/<profile>/<title id>.memory. The same
-    // layout in CUSA18683 and CUSA18758, so both regions share the "mbon" save on the server.
+    // layout in CUSA18683, CUSA18758 and CUSA15006, so all regions share the "mbon" save on the
+    // server.
     const int count = rp_loader_load(plugins, data, &host);
     std::printf("plugins: %d loaded from %s (data %s)\n", count, plugins, data);
     std::fflush(stdout);
@@ -1682,6 +1683,13 @@ void StartPlugins() {
 
 void PluginsSavesLoading(const char* save_dir) {
     rp_loader_saves_loading(save_dir);
+}
+
+// Save data terminated, or the game is exiting: it does not hold its saves, so a plugin may sync
+// both ways (SaveServ: the post-play window rc11 never had). Not on a save directory's unmount —
+// a plugin's save folder is the one saves_loading named. save_dir NULL keeps that folder.
+void PluginsSavesReleased(const char* save_dir) {
+    rp_loader_saves_released(save_dir);
 }
 
 void PluginsSavesCommitted() {
@@ -1789,6 +1797,10 @@ extern "C" void exmbogpu_plugins_start(void) {
 
 extern "C" void exmbogpu_plugins_saves_loading(const char* save_dir) {
     SanctuaryOverlay::PluginsSavesLoading(save_dir);
+}
+
+extern "C" void exmbogpu_plugins_saves_released(const char* save_dir) {
+    SanctuaryOverlay::PluginsSavesReleased(save_dir);
 }
 
 extern "C" void exmbogpu_plugins_saves_committed(void) {

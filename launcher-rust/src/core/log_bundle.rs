@@ -27,8 +27,10 @@ use crate::core::store::Store;
 const MAX_NET_FILES: usize = 4;
 /// The whole net-diag part of the bundle.
 const MAX_NET_BYTES: u64 = 24 * 1024 * 1024;
-/// One net-diag session larger than this is skipped (the session header would be cut otherwise).
-const MAX_NET_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// One net-diag session is kept whole up to this size. It covers the runtime's 20 MiB session
+/// cap plus the final `capped`/`session_end` records. A larger session contributes a bounded
+/// tail with a JSONL truncation marker, so the end of the match is never lost.
+const MAX_NET_FILE_BYTES: u64 = 21 * 1024 * 1024;
 /// One run/crash log contributes at most this much: its tail.
 const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_BUILD_BYTES: u64 = 1024 * 1024;
@@ -873,29 +875,58 @@ fn write_bundle(
                 continue;
             }
         };
+        let mut file = file;
         let size = file.metadata().map_err(|error| error.to_string())?.len();
-        if size > MAX_NET_FILE_BYTES {
-            notes.push(format!(
-                "{entry}: skipped (larger than {} MB)",
-                MAX_NET_FILE_BYTES / 1_048_576
-            ));
-            continue;
-        }
-        if net_bytes.saturating_add(size) > MAX_NET_BYTES {
+        let keep = size.min(MAX_NET_FILE_BYTES);
+        if net_bytes.saturating_add(keep) > MAX_NET_BYTES {
             notes.push(format!("{entry}: skipped (bundle budget reached)"));
             continue;
         }
-        let mut data = Vec::with_capacity(size as usize);
-        if let Err(error) = file.take(MAX_NET_FILE_BYTES).read_to_end(&mut data) {
-            notes.push(format!("{entry}: skipped ({error})"));
-            continue;
+        let mut data = Vec::new();
+        if size <= MAX_NET_FILE_BYTES {
+            if let Err(error) = file.take(size).read_to_end(&mut data) {
+                notes.push(format!("{entry}: skipped ({error})"));
+                continue;
+            }
+        } else {
+            // The runtime keeps the head and drops the tail at its 20 MiB cap. If a session is
+            // ever larger than the bundle limit, keep the end (where a late blackout and the
+            // final session_end are) instead of skipping the whole file.
+            let omitted = size - MAX_NET_FILE_BYTES;
+            if let Err(error) = file.seek(SeekFrom::Start(omitted)) {
+                notes.push(format!("{entry}: skipped ({error})"));
+                continue;
+            }
+            let mut tail = Vec::with_capacity(MAX_NET_FILE_BYTES as usize);
+            if let Err(error) = file.take(MAX_NET_FILE_BYTES).read_to_end(&mut tail) {
+                notes.push(format!("{entry}: skipped ({error})"));
+                continue;
+            }
+            let start = tail
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or(0, |at| at + 1);
+            let marker = format!(
+                "{{\"schema\":1,\"type\":\"bundle\",\"truncated\":true,\"kept_bytes\":{},\"omitted_bytes\":{},\"reason\":\"net_file_cap\"}}\n",
+                tail.len() - start,
+                omitted
+            );
+            data.extend_from_slice(marker.as_bytes());
+            data.extend_from_slice(&tail[start..]);
+            notes.push(format!(
+                "{entry}: kept last {} bytes; {} older bytes omitted",
+                data.len(),
+                omitted
+            ));
         }
         zip.start_file(entry.clone(), options)
             .map_err(|error| error.to_string())?;
         zip.write_all(&data).map_err(|error| error.to_string())?;
         net_bytes += data.len() as u64;
         entries += 1;
-        notes.push(format!("{entry}: {} bytes", data.len()));
+        if size <= MAX_NET_FILE_BYTES {
+            notes.push(format!("{entry}: {} bytes", data.len()));
+        }
     }
     if !saw_session {
         notes.push("net-diag: no session files found".to_string());
@@ -930,7 +961,11 @@ fn write_bundle(
         harvest_identities(text, &mut pseudonyms);
     }
     for (entry, text) in &text_entries {
-        let redacted = redact_text_with_map(text, known, &pseudonyms, home_text);
+        let redacted = if entry.ends_with(".jsonl") {
+            redact_jsonl(text, known, &pseudonyms, home_text)
+        } else {
+            redact_text_with_map(text, known, &pseudonyms, home_text)
+        };
         zip.start_file(entry.clone(), options)
             .map_err(|error| error.to_string())?;
         zip.write_all(redacted.as_bytes())
@@ -1426,6 +1461,19 @@ fn redact_text_with_map(
     pseudonyms: &Pseudonyms,
     home: Option<&str>,
 ) -> String {
+    redact_text_with_map_mode(text, known, pseudonyms, home, true)
+}
+
+/// `redact_text_with_map` with the JSON-escape decoding switch. A JSONL `text` value is already
+/// decoded by the parser, so its nested JSON (a progress record) is data, not an escape layer:
+/// decoding it again would strip the quoting and turn a valid record into an unescaped one.
+fn redact_text_with_map_mode(
+    text: &str,
+    known: &KnownValues,
+    pseudonyms: &Pseudonyms,
+    home: Option<&str>,
+    decode_json: bool,
+) -> String {
     // Detection looks at a line plus a small window of following lines, but the emitted text
     // keeps the original line breaks: a 10,000-line log must not become one line.
     let raw_lines: Vec<&str> = text.split_inclusive('\n').collect();
@@ -1434,7 +1482,7 @@ fn redact_text_with_map(
     let mut path_cont = 0u8;
     for (index, raw) in raw_lines.iter().enumerate() {
         let (body, ending) = split_line_ending(raw);
-        let normalised = normalise_line(body);
+        let normalised = normalise_line_mode(body, decode_json);
         let mut line = normalised.clone();
 
         if secret_cont > 0 || path_cont > 0 {
@@ -1498,12 +1546,88 @@ fn split_line_ending(line: &str) -> (&str, &str) {
     }
 }
 
+/// Redact a JSONL file without breaking its records: every well-formed line is parsed, every
+/// string key and value is redacted as one string and the record is written back through
+/// serde_json, so quotes in a `text` field that holds nested JSON
+/// (`{"type":"progress",...}`) stay escaped. A line that is not valid JSON (a cut tail) goes
+/// through the text pass; `\uXXXX` is still decoded there as the text pass always did, but the
+/// line's JSON quoting is left untouched.
+fn redact_jsonl(
+    text: &str,
+    known: &KnownValues,
+    pseudonyms: &Pseudonyms,
+    home: Option<&str>,
+) -> String {
+    let mut out = String::with_capacity(text.len());
+    for raw in text.split_inclusive('\n') {
+        let (body, ending) = split_line_ending(raw);
+        if body.trim().is_empty() {
+            out.push_str(raw);
+            continue;
+        }
+        match serde_json::from_str::<serde_json::Value>(body) {
+            Ok(value) => {
+                let mut value = value;
+                redact_json_value(&mut value, known, pseudonyms, home);
+                match serde_json::to_string(&value) {
+                    Ok(line) => out.push_str(&line),
+                    // Unreachable for a valid Value; fail closed through the text redactor.
+                    Err(_) => out.push_str(&redact_text_with_map_mode(
+                        body, known, pseudonyms, home, false,
+                    )),
+                }
+            }
+            Err(_) => {
+                out.push_str(&redact_text_with_map_mode(body, known, pseudonyms, home, false));
+            }
+        }
+        out.push_str(ending);
+    }
+    out
+}
+
+/// Redacts every string key and value in a parsed JSON value, in place. Arrays and objects are
+/// walked; numbers, booleans and null are left alone (the bundled schemas keep ids/counters
+/// there). The redaction runs on the already-decoded string, so a quote inside it is data and
+/// serde_json escapes it again on the way out. Redacted keys that collide keep the last value.
+fn redact_json_value(
+    value: &mut serde_json::Value,
+    known: &KnownValues,
+    pseudonyms: &Pseudonyms,
+    home: Option<&str>,
+) {
+    match value {
+        serde_json::Value::String(text) => {
+            *text = redact_text_with_map_mode(text, known, pseudonyms, home, false);
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                redact_json_value(item, known, pseudonyms, home);
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            let mut redacted = serde_json::Map::with_capacity(fields.len());
+            for (key, mut item) in std::mem::take(fields) {
+                redact_json_value(&mut item, known, pseudonyms, home);
+                let key = redact_text_with_map_mode(&key, known, pseudonyms, home, false);
+                redacted.insert(key, item);
+            }
+            *fields = redacted;
+        }
+        _ => {}
+    }
+}
+
 /// NFKC-ish, percent, JSON, HTML and backslash forms for one physical line.
 fn normalise_line(text: &str) -> String {
+    normalise_line_mode(text, true)
+}
+
+fn normalise_line_mode(text: &str, decode_json: bool) -> String {
     // JSON escapes are decoded only on a JSON object/array line. A raw Windows path contains
     // `\bin`, `\user`, `\temp` and `\root`; decoding those as JSON escapes swallowed `\u` into a
     // NUL and turned a path like `<redacted>\user\cache` into `<redacted> er\cache`.
-    let json = looks_like_json(text);
+    let json = decode_json && looks_like_json(text);
     let mut current = text.to_string();
     for _ in 0..3 {
         let next = normalise_once(&current, json);
@@ -2786,6 +2910,11 @@ fn ipv4_at(bytes: &[u8], i: usize) -> Option<(usize, [u16; 4], Option<&str>)> {
             return None;
         }
         *part = std::str::from_utf8(&bytes[start..at]).ok()?.parse().ok()?;
+        // An octet is 0-255. Without this a driver version such as 32.0.15.6614 matched as an
+        // IPv4 address and the GPU line became "internet" (issue #9).
+        if *part > 255 {
+            return None;
+        }
         if index < 3 {
             if at >= bytes.len() || bytes[at] != b'.' {
                 return None;
@@ -2956,6 +3085,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn driver_versions_are_not_ipv4_addresses() {
+        // The GPU line carries the driver version; 32.0.15.6614 is not an address (octet 6614),
+        // and 31.0.12029.10015 / 20.19.15.5123 are not either. Before #9 the first became
+        // "internet" and the line read "NVIDIA internet".
+        for line in [
+            "GPU: NVIDIA GeForce RTX 4090 | NVIDIA 32.0.15.6614 | Vulkan 1.3.280 | 24564 MiB usable",
+            "GPU: AMD Radeon RX 6800 | AMD 31.0.12029.10015 | Vulkan 1.3.280 | 16368 MiB usable",
+            "GPU: Intel(R) Arc(TM) A770 | Intel 20.19.15.5123 | Vulkan 1.3.280 | 8192 MiB usable",
+        ] {
+            assert_eq!(redact_text(line, None), line, "driver version rewritten");
+        }
+        // A real address is still redacted, and keeps its network class and port.
+        assert_eq!(
+            redact_text("peer 203.0.113.7:31333", None),
+            "peer internet:31333"
+        );
+        assert_eq!(redact_text("peer 8.8.8.8", None), "peer internet");
+        let gpu = "GPU: Quadro M5000 | NVIDIA 580.65.06 | Vulkan 1.3.280";
+        assert_eq!(redact_text(gpu, None), gpu);
+    }
+
+    #[test]
+    fn jsonl_redaction_keeps_each_record_valid_and_escaped() {
+        let input = concat!(
+            r#"{"type":"line","n":4,"text":"{\"type\":\"progress\",\"step\":1,\"name\":\"Reading the game image\",\"pct\":100}"}"#,
+            "\n",
+            r#"{"type":"line","n":5,"text":"peer 203.0.113.7 and \"quoted\" at /opt/My Port/user"}"#,
+            "\n",
+            r#"{"type":"exit","code":0,"advice":null}"#,
+            "\n",
+            // A dynamic key is redacted too, not only a value.
+            r#"{"C:\\Users\\Alice\\key":1,"text":"ok"}"#,
+            "\n",
+            // A cut tail is not valid JSON; it must survive without panicking.
+            r#"{"type":"line","text":"truncated"#,
+        );
+        let known = KnownValues::from_values(["/opt/My Port"]);
+        let mut pseudonyms = Pseudonyms::from_seeds(known.identity_values());
+        harvest_identities(input, &mut pseudonyms);
+        let out = redact_jsonl(input, &known, &pseudonyms, None);
+        let lines: Vec<&str> = out.split_inclusive('\n').collect();
+        assert_eq!(lines.len(), 5);
+        for line in lines.iter().take(4) {
+            serde_json::from_str::<serde_json::Value>(line.trim_end())
+                .unwrap_or_else(|error| panic!("invalid JSONL after redaction: {error}: {line}"));
+        }
+        let first: serde_json::Value = serde_json::from_str(lines[0].trim_end()).unwrap();
+        let text = first["text"].as_str().unwrap();
+        let nested: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(nested["type"], "progress");
+        assert_eq!(nested["pct"], 100);
+        // The nested quotes are escaped once, by serde, not left raw.
+        assert!(lines[0].contains(r#"\"type\":\"progress\""#), "{}", lines[0]);
+        assert!(!lines[0].contains(r#""text":"{"type""#), "{}", lines[0]);
+        assert!(!out.contains("203.0.113.7"), "{out}");
+        assert!(!out.contains("/opt/My Port"), "{out}");
+        assert!(out.contains(r#"\"quoted\""#), "{out}");
+        assert!(!out.contains("Alice"), "key not redacted: {out}");
+        assert!(lines[4].starts_with(r#"{"type":"line","text":"truncated"#));
+    }
+
+    #[test]
     fn redacts_home_secrets_codes_and_ips_but_keeps_the_network_class() {
         // Build the home prefix at runtime: the source-export gate rejects a literal POSIX
         // home path in shipped text.
@@ -3037,7 +3228,7 @@ mod tests {
         }
         // Workspace paths after `=`, `(`, JSON quotes or `file://`, built at runtime so the
         // source export has no absolute workspace literal.
-        let workspace = format!("/{}/HDD-Storage/Games/x/CUSA18758-UPDATE", "mnt");
+        let workspace = format!("/{}/GameDrive/Games/x/CUSA18758-UPDATE", "mnt");
         for prefix in ["Output=", "(", "\"path\":\"", "file://"] {
             let input = format!("{prefix}{workspace}");
             let out = redact_text(&input, None);
@@ -3227,7 +3418,7 @@ mod tests {
     }
 
     #[test]
-    fn a_huge_session_is_skipped_and_a_huge_log_keeps_its_tail() {
+    fn a_huge_session_keeps_its_tail_with_a_marker_and_a_huge_log_keeps_its_tail() {
         let dir = tempfile::tempdir().unwrap();
         let port = dir.path().join("port");
         let user = dir.path().join("user");
@@ -3235,9 +3426,14 @@ mod tests {
         fs::create_dir_all(port.join("net-diag")).unwrap();
         fs::create_dir_all(user.join("net-diag")).unwrap();
         let session = user.join("net-diag/20260101-000000.jsonl");
-        File::create(&session)
-            .unwrap()
-            .set_len(MAX_NET_FILE_BYTES + 1)
+        let mut session_file = File::create(&session).unwrap();
+        let line = vec![b'x'; 4095];
+        for _ in 0..((MAX_NET_FILE_BYTES / 4096) + 2) {
+            session_file.write_all(&line).unwrap();
+            session_file.write_all(b"\n").unwrap();
+        }
+        session_file
+            .write_all(b"{\"type\":\"session_end\",\"reason\":\"test\"}\n")
             .unwrap();
         let log = user.join("last_run.log");
         let mut file = File::create(&log).unwrap();
@@ -3247,7 +3443,14 @@ mod tests {
 
         let path = collect_to(&port, &user, &out).unwrap();
         let mut zip = zip::ZipArchive::new(File::open(&path).unwrap()).unwrap();
-        assert!(zip.by_name("net-diag/20260101-000000.jsonl").is_err());
+        let mut net = String::new();
+        zip.by_name("net-diag/20260101-000000.jsonl")
+            .unwrap()
+            .read_to_string(&mut net)
+            .unwrap();
+        assert!(net.starts_with(r#"{"schema":1,"type":"bundle","truncated":true"#));
+        assert!(net.contains(r#""reason":"net_file_cap""#));
+        assert!(net.ends_with("{\"type\":\"session_end\",\"reason\":\"test\"}\n"));
         let mut run = String::new();
         zip.by_name("last_run.log")
             .unwrap()
@@ -3255,6 +3458,37 @@ mod tests {
             .unwrap();
         assert!(run.starts_with("[... older lines omitted ...]"));
         assert!(run.ends_with("TAIL"));
+    }
+
+    #[test]
+    fn the_net_file_limit_covers_the_runtime_cap() {
+        assert!(MAX_NET_FILE_BYTES > 20 * 1024 * 1024);
+    }
+
+    #[test]
+    fn the_524287_byte_session_is_included_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let port = dir.path().join("port");
+        let user = dir.path().join("user");
+        let out = dir.path().join("out");
+        fs::create_dir_all(port.join("net-diag")).unwrap();
+        fs::create_dir_all(user.join("net-diag")).unwrap();
+        let session = user.join("net-diag/20260101-000000.jsonl");
+        File::create(&session)
+            .unwrap()
+            .set_len(524_287)
+            .unwrap();
+
+        let path = collect_to(&port, &user, &out).unwrap();
+        let mut zip = zip::ZipArchive::new(File::open(&path).unwrap()).unwrap();
+        let mut net = Vec::new();
+        zip.by_name("net-diag/20260101-000000.jsonl")
+            .unwrap()
+            .read_to_end(&mut net)
+            .unwrap();
+        assert_eq!(net.len(), 524_287);
+        let marker: &[u8] = b"\"truncated\":true";
+        assert!(!net.windows(marker.len()).any(|window| window == marker));
     }
 
     #[cfg(unix)]
@@ -3344,43 +3578,43 @@ mod tests {
             ("Authorization: Bearer abc".into(), vec!["abc"]),
             ("api_key=abcdef".into(), vec!["abcdef"]),
             (
-                format!("Output=/{mnt}/HDD-Storage/Games/x"),
-                vec!["HDD-Storage"],
+                format!("Output=/{mnt}/GameDrive/Games/x"),
+                vec!["GameDrive"],
             ),
             (
-                format!("\"path\":\"/{mnt}/HDD-Storage/Games/x\""),
-                vec!["HDD-Storage"],
+                format!("\"path\":\"/{mnt}/GameDrive/Games/x\""),
+                vec!["GameDrive"],
             ),
-            (format!("(/{mnt}/HDD-Storage/Games/x)"), vec!["HDD-Storage"]),
+            (format!("(/{mnt}/GameDrive/Games/x)"), vec!["GameDrive"]),
             (
-                format!("file:///{mnt}/HDD-Storage/Games/x"),
-                vec!["HDD-Storage"],
-            ),
-            (
-                format!("%2F{mnt}%2FHDD-Storage%2FGames%2Fx"),
-                vec!["HDD-Storage"],
+                format!("file:///{mnt}/GameDrive/Games/x"),
+                vec!["GameDrive"],
             ),
             (
-                format!("file%3A%2F%2F%2F{mnt}%2FHDD-Storage"),
-                vec!["HDD-Storage"],
+                format!("%2F{mnt}%2FGameDrive%2FGames%2Fx"),
+                vec!["GameDrive"],
             ),
             (
-                format!("&#47;{mnt}&#47;HDD-Storage&#47;Games"),
-                vec!["HDD-Storage"],
+                format!("file%3A%2F%2F%2F{mnt}%2FGameDrive"),
+                vec!["GameDrive"],
             ),
             (
-                format!("\\/{mnt}\\/HDD-Storage\\/Games"),
-                vec!["HDD-Storage"],
+                format!("&#47;{mnt}&#47;GameDrive&#47;Games"),
+                vec!["GameDrive"],
             ),
             (
-                format!("\\u002F{mnt}\\u002FHDD-Storage"),
-                vec!["HDD-Storage"],
+                format!("\\/{mnt}\\/GameDrive\\/Games"),
+                vec!["GameDrive"],
             ),
-            (format!("C:%5C{mnt}%5CHDD-Storage"), vec!["HDD-Storage"]),
-            (format!("／{mnt}／HDD-Storage／Games"), vec!["HDD-Storage"]),
-            (format!("∕{mnt}∕HDD-Storage"), vec!["HDD-Storage"]),
-            (format!("/{mnt}/\nHDD-Storage/Games/x"), vec!["HDD-Storage"]),
-            (format!("/{mnt}/HDD-\nStorage/Games/x"), vec!["HDD-Storage"]),
+            (
+                format!("\\u002F{mnt}\\u002FGameDrive"),
+                vec!["GameDrive"],
+            ),
+            (format!("C:%5C{mnt}%5CGameDrive"), vec!["GameDrive"]),
+            (format!("／{mnt}／GameDrive／Games"), vec!["GameDrive"]),
+            (format!("∕{mnt}∕GameDrive"), vec!["GameDrive"]),
+            (format!("/{mnt}/\nGameDrive/Games/x"), vec!["GameDrive"]),
+            (format!("/{mnt}/HDD-\nStorage/Games/x"), vec!["GameDrive"]),
             (
                 "C:%5CUsers%5CAlice%20Smith%5Cgame".into(),
                 vec!["Alice", "Smith"],
@@ -3453,14 +3687,14 @@ mod tests {
                 r"\\fileserver\share\secret.txt".into(),
                 vec!["fileserver", "secret"],
             ),
-            (format!("\\{mnt}\\HDD-Storage"), vec!["HDD-Storage"]),
+            (format!("\\{mnt}\\GameDrive"), vec!["GameDrive"]),
             (
-                format!("\u{2044}{mnt}\u{2044}HDD-Storage"),
-                vec!["HDD-Storage"],
+                format!("\u{2044}{mnt}\u{2044}GameDrive"),
+                vec!["GameDrive"],
             ),
             (
-                format!("\u{FE68}{mnt}\u{FE68}HDD-Storage"),
-                vec!["HDD-Storage"],
+                format!("\u{FE68}{mnt}\u{FE68}GameDrive"),
+                vec!["GameDrive"],
             ),
             (
                 format!("/{}/deck/secret/game", "opt"),
@@ -3613,7 +3847,7 @@ mod tests {
 
         // A known install path is replaced by its exact value, so the module line keeps the
         // shipped basename (`Online: module .../libexmbonet.so`).
-        let install = format!("/{}/HDD-Storage/Games/x", "mnt");
+        let install = format!("/{}/GameDrive/Games/x", "mnt");
         let known = KnownValues::from_values([install.as_str()]);
         let line = format!("Online: module {install}/out/gpu/libexmbonet.so");
         let out = redact_text_with(&line, &known, None);
@@ -3621,7 +3855,7 @@ mod tests {
             out.ends_with("/out/gpu/libexmbonet.so"),
             "module basename lost: {out:?}"
         );
-        assert!(!out.contains("HDD-Storage"), "{out}");
+        assert!(!out.contains("GameDrive"), "{out}");
 
         let mixed = "room code ABCD-EFGH and build 20261204-204007";
         let out = redact_text(mixed, None);
@@ -3634,10 +3868,10 @@ mod tests {
         assert_eq!(out.lines().count(), multi.lines().count(), "{out:?}");
         assert_eq!(out, multi);
 
-        let wrapped = format!("/{}/\nHDD-Storage/Games/x\nordinary line\n", "mnt");
+        let wrapped = format!("/{}/\nGameDrive/Games/x\nordinary line\n", "mnt");
         let out = redact_text(&wrapped, None);
         assert_eq!(out.lines().count(), wrapped.lines().count(), "{out:?}");
-        assert!(!out.contains("HDD-Storage"), "{out:?}");
+        assert!(!out.contains("GameDrive"), "{out:?}");
         assert!(out.contains("ordinary line"), "{out:?}");
 
         // A short player name only matches next to name=/player=/npid=.
@@ -3824,6 +4058,31 @@ mod tests {
         );
         let last_run = zip_text(&path, "last_run.log");
         assert!(last_run.contains("player-1"), "{last_run}");
+    }
+
+    #[test]
+    fn a_hostile_crash_thread_name_is_redacted_in_the_bundle() {
+        // The crash line prints a guest/driver thread name. A crafted name can carry a user path,
+        // an address or a room code; the bundle's last_run.log must lose all of them.
+        let dir = tempfile::tempdir().unwrap();
+        let port = dir.path().join("port");
+        let user = dir.path().join("user");
+        let out = dir.path().join("out");
+        fs::create_dir_all(port.join("out")).unwrap();
+        fs::create_dir_all(&user).unwrap();
+        fs::write(
+            user.join("last_run.log"),
+            "Crash: abort (thread 7 [C:\\Users\\Alice\\secret])\n\
+             peer 203.0.113.7:31333\n\
+             room code ABCD-EFGH\n",
+        )
+        .unwrap();
+        let path = collect_to(&port, &user, &out).unwrap();
+        let last_run = zip_text(&path, "last_run.log");
+        assert!(!last_run.contains("Alice"), "{last_run}");
+        assert!(!last_run.contains("203.0.113.7"), "{last_run}");
+        assert!(!last_run.contains("ABCD-EFGH"), "{last_run}");
+        assert!(last_run.contains("internet:31333"), "{last_run}");
     }
 
     #[test]

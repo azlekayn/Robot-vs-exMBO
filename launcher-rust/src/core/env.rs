@@ -73,14 +73,11 @@ fn put_switch(env: &mut IndexMap<String, String>, settings: &Settings, key: &str
     env.insert(var(key).into(), one_or_zero(settings.flag(key)));
 }
 
-/// The name LAN play uses when no player name is saved: the machine's hostname, else "Player".
+/// The name LAN play uses when no player name is saved: "Player".
+///
+/// It used to be the machine's hostname, which every stranger in an online lobby then saw (rc11
+/// follow-up, privacy). The player still sets a name in the launcher (Game > Player name).
 fn lan_player_name() -> String {
-    if let Ok(host) = std::fs::read_to_string("/etc/hostname") {
-        let host = host.trim();
-        if !host.is_empty() {
-            return host.to_string();
-        }
-    }
     "Player".to_string()
 }
 
@@ -306,6 +303,16 @@ fn environment_with_auto_join(
         _ => settings.flag("net_diagnostics"),
     };
     env.insert("EXMBO_NET_DIAGNOSTICS".into(), one_or_zero(diagnostics));
+    // Connection-aware input delay: the launcher always passes `auto` in rc13 (the runtime stores
+    // nothing without a transport-supplied class, so LAN play is unchanged). An explicit
+    // EXMBO_SMART_DELAY in the launcher's environment wins as written: it is the only override and
+    // the documented diagnostic path (`off`/`forced`). A stale `smart_delay` key in an old
+    // settings.json is ignored on purpose; the runtime treats any unknown value as off.
+    let smart_delay = match env.get("EXMBO_SMART_DELAY").map(|value| value.trim()) {
+        Some(value) if !value.is_empty() => value.to_string(),
+        _ => "auto".to_string(),
+    };
+    env.insert("EXMBO_SMART_DELAY".into(), smart_delay);
     // Online play (Game > Online play): a shadNet server and the module's real NP/HTTP answers.
     // Off removes a launcher-owned inherited switch; the other SHADNET_* names are harmless then.
     let online_mode = settings.text("online_mode");
@@ -371,7 +378,7 @@ fn environment_with_auto_join(
             env.entry(key.to_string())
                 .or_insert_with(|| value.to_string());
         }
-        // Saved setting > exported value > hostname > "Player".
+        // Saved setting > exported value > the neutral "Player" default.
         if !has_player_name
             && env
                 .get("EXMBO_PLAYER_NAME")
@@ -825,10 +832,11 @@ mod tests {
         let (settings, paths, _dir) = setup(json!({"player_name": "Stavros"}));
         let env = game_environment(&settings, &paths, "en", &IndexMap::new(), true);
         assert_eq!(env["EXMBO_PLAYER_NAME"], "Stavros");
-        // A blank name with LAN play on falls back to the hostname (or "Player"), never empty.
+        // A blank name with LAN play on falls back to "Player", never the machine's hostname
+        // (a stranger in the lobby could read it) and never empty.
         let (empty, paths, _dir) = setup(json!({"player_name": "  "}));
         let env = game_environment(&empty, &paths, "en", &IndexMap::new(), true);
-        assert!(!env["EXMBO_PLAYER_NAME"].trim().is_empty());
+        assert_eq!(env["EXMBO_PLAYER_NAME"], "Player");
     }
 
     #[test]
@@ -841,7 +849,7 @@ mod tests {
         assert_eq!(env["EXMBO_NP"], "lan");
         assert_eq!(env["EXMBO_HTTP"], "local");
         assert_eq!(env["EXMBO_HTTP_ENV"], "file");
-        assert!(!env["EXMBO_PLAYER_NAME"].trim().is_empty());
+        assert_eq!(env["EXMBO_PLAYER_NAME"], "Player");
         assert!(env["EXMBO_GAME_ENV"].ends_with("data/maxiboost_env.json"));
         assert_eq!(env["EXMBO_GAME_ENV_TSS_SLOT"], "1");
         // An inherited EXMBO_LAN=0 (troubleshooting) wins and adds none of the LAN keys.
@@ -891,12 +899,12 @@ mod tests {
         assert_eq!(env["EXMBO_HTTP"], "remote");
         assert_eq!(env["EXMBO_HTTP_ENV"], "11");
         assert_eq!(env["EXMBO_GAME_ENV"], "/tmp/env.json");
-        // The saved name wins over the hostname fallback.
+        // The saved name wins over the neutral default.
         assert_eq!(env["EXMBO_PLAYER_NAME"], "Stavros");
     }
 
     #[test]
-    fn an_exported_player_name_wins_over_the_hostname_fallback() {
+    fn an_exported_player_name_wins_over_the_default() {
         let inherited = base(&[("EXMBO_PLAYER_NAME", "Custom")]);
         let (settings, paths, _dir) = setup(json!({"player_name": "  "}));
         let env = game_environment(&settings, &paths, "en", &inherited, true);

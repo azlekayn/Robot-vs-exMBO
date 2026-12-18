@@ -4774,11 +4774,11 @@ constexpr LoginRequest::ParseTableT_ LoginRequest::InternalGenerateParseTable_(c
     {
       PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_._has_bits_),
       0, // no _extensions_
-      7, 56,  // max_field_number, fast_idx_mask
+      9, 120,  // max_field_number, fast_idx_mask
       offsetof(ParseTableT_, field_lookup_table),
-      4294967168,  // skipmap
+      4294966784,  // skipmap
       offsetof(ParseTableT_, field_entries),
-      7,  // num_field_entries
+      9,  // num_field_entries
       0,  // num_aux_entries
       offsetof(ParseTableT_, field_names),  // no aux_entries
       class_data,
@@ -4811,12 +4811,26 @@ constexpr LoginRequest::ParseTableT_ LoginRequest::InternalGenerateParseTable_(c
         PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.title_name_)}},
       // bool appear_offline = 6;
       {::_pbi::TcParser::FastV8S1,
-       {48, 5, 0,
+       {48, 6, 0,
         PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.appear_offline_)}},
       // bool udp_token_capable = 7;
       {::_pbi::TcParser::FastV8S1,
-       {56, 6, 0,
+       {56, 7, 0,
         PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.udp_token_capable_)}},
+      // bytes resume_token = 8;
+      {::_pbi::TcParser::FastBS1,
+       {66, 5, 0,
+        PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.resume_token_)}},
+      // uint32 compat_bits = 9;
+      {::_pbi::TcParser::FastV32S1,
+       {72, 8, 0,
+        PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.compat_bits_)}},
+      {::_pbi::TcParser::MiniParse, {}},
+      {::_pbi::TcParser::MiniParse, {}},
+      {::_pbi::TcParser::MiniParse, {}},
+      {::_pbi::TcParser::MiniParse, {}},
+      {::_pbi::TcParser::MiniParse, {}},
+      {::_pbi::TcParser::MiniParse, {}},
     }}, {{
       65535, 65535
     }}, {{
@@ -4831,13 +4845,17 @@ constexpr LoginRequest::ParseTableT_ LoginRequest::InternalGenerateParseTable_(c
       // string title_name = 5;
       {PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.title_name_), _Internal::kHasBitsOffset + 4, 0, (0 | ::_fl::kFcOptional | ::_fl::kUtf8String | ::_fl::kRepAString)},
       // bool appear_offline = 6;
-      {PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.appear_offline_), _Internal::kHasBitsOffset + 5, 0, (0 | ::_fl::kFcOptional | ::_fl::kBool)},
+      {PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.appear_offline_), _Internal::kHasBitsOffset + 6, 0, (0 | ::_fl::kFcOptional | ::_fl::kBool)},
       // bool udp_token_capable = 7;
-      {PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.udp_token_capable_), _Internal::kHasBitsOffset + 6, 0, (0 | ::_fl::kFcOptional | ::_fl::kBool)},
+      {PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.udp_token_capable_), _Internal::kHasBitsOffset + 7, 0, (0 | ::_fl::kFcOptional | ::_fl::kBool)},
+      // bytes resume_token = 8;
+      {PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.resume_token_), _Internal::kHasBitsOffset + 5, 0, (0 | ::_fl::kFcOptional | ::_fl::kBytes | ::_fl::kRepAString)},
+      // uint32 compat_bits = 9;
+      {PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.compat_bits_), _Internal::kHasBitsOffset + 8, 0, (0 | ::_fl::kFcOptional | ::_fl::kUInt32)},
     }},
     // no aux_entries
     {{
-      "\24\4\10\5\10\12\0\0"
+      "\24\4\10\5\10\12\0\0\0\0\0\0\0\0\0\0"
       "shadnet.LoginRequest"
       "npid"
       "password"
@@ -4867,8 +4885,12 @@ inline constexpr LoginRequest::Impl_::Impl_(
         title_name_(
             &::google::protobuf::internal::fixed_address_empty_string,
             ::_pbi::ConstantInitialized()),
+        resume_token_(
+            &::google::protobuf::internal::fixed_address_empty_string,
+            ::_pbi::ConstantInitialized()),
         appear_offline_{false},
-        udp_token_capable_{false} {}
+        udp_token_capable_{false},
+        compat_bits_{0u} {}
 
 template <typename>
 constexpr LoginRequest::LoginRequest(::_pbi::ConstantInitialized,
@@ -8548,11 +8570,11 @@ constexpr MatchingRoomMemberData::ParseTableT_ MatchingRoomMemberData::InternalG
     {
       PROTOBUF_FIELD_OFFSET(MatchingRoomMemberData, _impl_._has_bits_),
       0, // no _extensions_
-      14, 120,  // max_field_number, fast_idx_mask
+      15, 120,  // max_field_number, fast_idx_mask
       offsetof(ParseTableT_, field_lookup_table),
-      4294950912,  // skipmap
+      4294934528,  // skipmap
       offsetof(ParseTableT_, field_entries),
-      14,  // num_field_entries
+      15,  // num_field_entries
       2,  // num_aux_entries
       offsetof(ParseTableT_, aux_entries),
       class_data,
@@ -8619,7 +8641,10 @@ constexpr MatchingRoomMemberData::ParseTableT_ MatchingRoomMemberData::InternalG
       {::_pbi::TcParser::FastV32S1,
        {112, 13, 0,
         PROTOBUF_FIELD_OFFSET(MatchingRoomMemberData, _impl_.platform_)}},
-      {::_pbi::TcParser::MiniParse, {}},
+      // uint32 compat_bits = 15;
+      {::_pbi::TcParser::FastV32S1,
+       {120, 14, 0,
+        PROTOBUF_FIELD_OFFSET(MatchingRoomMemberData, _impl_.compat_bits_)}},
     }}, {{
       65535, 65535
     }}, {{
@@ -8651,6 +8676,8 @@ constexpr MatchingRoomMemberData::ParseTableT_ MatchingRoomMemberData::InternalG
       {PROTOBUF_FIELD_OFFSET(MatchingRoomMemberData, _impl_.account_id_), _Internal::kHasBitsOffset + 11, 0, (0 | ::_fl::kFcOptional | ::_fl::kUInt64)},
       // uint32 platform = 14;
       {PROTOBUF_FIELD_OFFSET(MatchingRoomMemberData, _impl_.platform_), _Internal::kHasBitsOffset + 13, 0, (0 | ::_fl::kFcOptional | ::_fl::kUInt32)},
+      // uint32 compat_bits = 15;
+      {PROTOBUF_FIELD_OFFSET(MatchingRoomMemberData, _impl_.compat_bits_), _Internal::kHasBitsOffset + 14, 0, (0 | ::_fl::kFcOptional | ::_fl::kUInt32)},
     }},
     {{
         #ifndef PROTOBUF_MESSAGE_GLOBALS
@@ -8698,7 +8725,8 @@ inline constexpr MatchingRoomMemberData::Impl_::Impl_(
         port_{0u},
         account_id_{::uint64_t{0u}},
         group_id_{0u},
-        platform_{0u} {}
+        platform_{0u},
+        compat_bits_{0u} {}
 
 template <typename>
 constexpr MatchingRoomMemberData::MatchingRoomMemberData(::_pbi::ConstantInitialized,
@@ -9365,11 +9393,11 @@ constexpr LoginReply::ParseTableT_ LoginReply::InternalGenerateParseTable_(const
     {
       PROTOBUF_FIELD_OFFSET(LoginReply, _impl_._has_bits_),
       0, // no _extensions_
-      6, 56,  // max_field_number, fast_idx_mask
+      8, 56,  // max_field_number, fast_idx_mask
       offsetof(ParseTableT_, field_lookup_table),
-      4294967232,  // skipmap
+      4294967104,  // skipmap
       offsetof(ParseTableT_, field_entries),
-      6,  // num_field_entries
+      7,  // num_field_entries
       1,  // num_aux_entries
       offsetof(ParseTableT_, aux_entries),
       class_data,
@@ -9379,7 +9407,10 @@ constexpr LoginReply::ParseTableT_ LoginReply::InternalGenerateParseTable_(const
       ::_pbi::TcParser::GetTable<::shadnet::LoginReply>(),  // to_prefetch
       #endif  // PROTOBUF_PREFETCH_PARSE_TABLE
     }, {{
-      {::_pbi::TcParser::MiniParse, {}},
+      // uint32 min_compat = 8;
+      {::_pbi::TcParser::FastV32S1,
+       {64, 6, 0,
+        PROTOBUF_FIELD_OFFSET(LoginReply, _impl_.min_compat_)}},
       // string avatar_url = 1;
       {::_pbi::TcParser::FastUS1,
        {10, 4, 0,
@@ -9420,6 +9451,8 @@ constexpr LoginReply::ParseTableT_ LoginReply::InternalGenerateParseTable_(const
       {PROTOBUF_FIELD_OFFSET(LoginReply, _impl_.friend_requests_received_), _Internal::kHasBitsOffset + 2, 0, (0 | ::_fl::kFcRepeated | ::_fl::kUtf8String | ::_fl::kRepSString)},
       // repeated string blocked = 6;
       {PROTOBUF_FIELD_OFFSET(LoginReply, _impl_.blocked_), _Internal::kHasBitsOffset + 3, 0, (0 | ::_fl::kFcRepeated | ::_fl::kUtf8String | ::_fl::kRepSString)},
+      // uint32 min_compat = 8;
+      {PROTOBUF_FIELD_OFFSET(LoginReply, _impl_.min_compat_), _Internal::kHasBitsOffset + 6, 0, (0 | ::_fl::kFcOptional | ::_fl::kUInt32)},
     }},
     {{
         #ifndef PROTOBUF_MESSAGE_GLOBALS
@@ -9466,7 +9499,8 @@ inline constexpr LoginReply::Impl_::Impl_(
         avatar_url_(
             &::google::protobuf::internal::fixed_address_empty_string,
             ::_pbi::ConstantInitialized()),
-        user_id_{::uint64_t{0u}} {}
+        user_id_{::uint64_t{0u}},
+        min_compat_{0u} {}
 
 template <typename>
 constexpr LoginReply::LoginReply(::_pbi::ConstantInitialized,
@@ -11694,11 +11728,11 @@ constexpr CreateJoinRoomResponse::ParseTableT_ CreateJoinRoomResponse::InternalG
     {
       PROTOBUF_FIELD_OFFSET(CreateJoinRoomResponse, _impl_._has_bits_),
       0, // no _extensions_
-      4, 24,  // max_field_number, fast_idx_mask
+      5, 56,  // max_field_number, fast_idx_mask
       offsetof(ParseTableT_, field_lookup_table),
-      4294967280,  // skipmap
+      4294967264,  // skipmap
       offsetof(ParseTableT_, field_entries),
-      4,  // num_field_entries
+      5,  // num_field_entries
       2,  // num_aux_entries
       offsetof(ParseTableT_, aux_entries),
       class_data,
@@ -11708,10 +11742,7 @@ constexpr CreateJoinRoomResponse::ParseTableT_ CreateJoinRoomResponse::InternalG
       ::_pbi::TcParser::GetTable<::shadnet::CreateJoinRoomResponse>(),  // to_prefetch
       #endif  // PROTOBUF_PREFETCH_PARSE_TABLE
     }, {{
-      // uint32 owner_member_id = 4;
-      {::_pbi::TcParser::FastV32S1,
-       {32, 3, 0,
-        PROTOBUF_FIELD_OFFSET(CreateJoinRoomResponse, _impl_.owner_member_id_)}},
+      {::_pbi::TcParser::MiniParse, {}},
       // .shadnet.MatchingRoomDataInternal room_data = 1;
       {::_pbi::TcParser::FastMtS1,
        {10, 1, 0,
@@ -11724,6 +11755,16 @@ constexpr CreateJoinRoomResponse::ParseTableT_ CreateJoinRoomResponse::InternalG
       {::_pbi::TcParser::FastV32S1,
        {24, 2, 0,
         PROTOBUF_FIELD_OFFSET(CreateJoinRoomResponse, _impl_.me_member_id_)}},
+      // uint32 owner_member_id = 4;
+      {::_pbi::TcParser::FastV32S1,
+       {32, 3, 0,
+        PROTOBUF_FIELD_OFFSET(CreateJoinRoomResponse, _impl_.owner_member_id_)}},
+      // uint32 min_compat = 5;
+      {::_pbi::TcParser::FastV32S1,
+       {40, 4, 0,
+        PROTOBUF_FIELD_OFFSET(CreateJoinRoomResponse, _impl_.min_compat_)}},
+      {::_pbi::TcParser::MiniParse, {}},
+      {::_pbi::TcParser::MiniParse, {}},
     }}, {{
       65535, 65535
     }}, {{
@@ -11735,6 +11776,8 @@ constexpr CreateJoinRoomResponse::ParseTableT_ CreateJoinRoomResponse::InternalG
       {PROTOBUF_FIELD_OFFSET(CreateJoinRoomResponse, _impl_.me_member_id_), _Internal::kHasBitsOffset + 2, 0, (0 | ::_fl::kFcOptional | ::_fl::kUInt32)},
       // uint32 owner_member_id = 4;
       {PROTOBUF_FIELD_OFFSET(CreateJoinRoomResponse, _impl_.owner_member_id_), _Internal::kHasBitsOffset + 3, 0, (0 | ::_fl::kFcOptional | ::_fl::kUInt32)},
+      // uint32 min_compat = 5;
+      {PROTOBUF_FIELD_OFFSET(CreateJoinRoomResponse, _impl_.min_compat_), _Internal::kHasBitsOffset + 4, 0, (0 | ::_fl::kFcOptional | ::_fl::kUInt32)},
     }},
     {{
         #ifndef PROTOBUF_MESSAGE_GLOBALS
@@ -11764,7 +11807,8 @@ inline constexpr CreateJoinRoomResponse::Impl_::Impl_(
         ,
         room_data_{nullptr},
         me_member_id_{0u},
-        owner_member_id_{0u} {}
+        owner_member_id_{0u},
+        min_compat_{0u} {}
 
 template <typename>
 constexpr CreateJoinRoomResponse::CreateJoinRoomResponse(::_pbi::ConstantInitialized,
@@ -12295,7 +12339,8 @@ PROTOBUF_NDEBUG_INLINE LoginRequest::Impl_::Impl_(
         password_(arena, from.password_),
         token_(arena, from.token_),
         title_id_(arena, from.title_id_),
-        title_name_(arena, from.title_name_) {}
+        title_name_(arena, from.title_name_),
+        resume_token_(arena, from.resume_token_) {}
 
 LoginRequest::LoginRequest(
     ::google::protobuf::Arena* PROTOBUF_NULLABLE arena,
@@ -12315,9 +12360,9 @@ LoginRequest::LoginRequest(
                offsetof(Impl_, appear_offline_),
            reinterpret_cast<const char*>(&from._impl_) +
                offsetof(Impl_, appear_offline_),
-           offsetof(Impl_, udp_token_capable_) -
+           offsetof(Impl_, compat_bits_) -
                offsetof(Impl_, appear_offline_) +
-               sizeof(Impl_::udp_token_capable_));
+               sizeof(Impl_::compat_bits_));
 
   // @@protoc_insertion_point(copy_constructor:shadnet.LoginRequest)
 }
@@ -12328,16 +12373,17 @@ PROTOBUF_NDEBUG_INLINE LoginRequest::Impl_::Impl_(
         password_(arena),
         token_(arena),
         title_id_(arena),
-        title_name_(arena) {}
+        title_name_(arena),
+        resume_token_(arena) {}
 
 inline void LoginRequest::SharedCtor(::_pb::Arena* PROTOBUF_NULLABLE arena) {
   new (&_impl_) Impl_(internal_visibility(), arena);
   ::memset(reinterpret_cast<char*>(&_impl_) +
                offsetof(Impl_, appear_offline_),
            0,
-           offsetof(Impl_, udp_token_capable_) -
+           offsetof(Impl_, compat_bits_) -
                offsetof(Impl_, appear_offline_) +
-               sizeof(Impl_::udp_token_capable_));
+               sizeof(Impl_::compat_bits_));
 }
 LoginRequest::~LoginRequest() {
   // @@protoc_insertion_point(destructor:shadnet.LoginRequest)
@@ -12355,6 +12401,7 @@ inline void LoginRequest::SharedDtor(MessageLite& self) {
   this_._impl_.token_.Destroy();
   this_._impl_.title_id_.Destroy();
   this_._impl_.title_name_.Destroy();
+  this_._impl_.resume_token_.Destroy();
   this_._impl_.~Impl_();
 }
 
@@ -12387,7 +12434,7 @@ PROTOBUF_NOINLINE void LoginRequest::Clear() {
   ::uint32_t cached_has_bits [[maybe_unused]] = 0;
 
   cached_has_bits = this_._impl_._has_bits_[0];
-  if (BatchCheckHasBit(cached_has_bits, 0x0000001fU)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x0000003fU)) {
     if (CheckHasBit(cached_has_bits, 0x00000001U)) {
       this_._impl_.npid_.ClearNonDefaultToEmpty();
     }
@@ -12403,12 +12450,18 @@ PROTOBUF_NOINLINE void LoginRequest::Clear() {
     if (CheckHasBit(cached_has_bits, 0x00000010U)) {
       this_._impl_.title_name_.ClearNonDefaultToEmpty();
     }
+    if (CheckHasBit(cached_has_bits, 0x00000020U)) {
+      this_._impl_.resume_token_.ClearNonDefaultToEmpty();
+    }
   }
-  ::memset(&this_._impl_.appear_offline_, 0,
-           static_cast<::size_t>(
-               reinterpret_cast<char*>(&this_._impl_.udp_token_capable_) -
-               reinterpret_cast<char*>(&this_._impl_.appear_offline_)) +
-               sizeof(_impl_.udp_token_capable_));
+  if (BatchCheckHasBit(cached_has_bits, 0x000000c0U)) {
+    ::memset(&this_._impl_.appear_offline_, 0,
+             static_cast<::size_t>(
+                 reinterpret_cast<char*>(&this_._impl_.udp_token_capable_) -
+                 reinterpret_cast<char*>(&this_._impl_.appear_offline_)) +
+                 sizeof(_impl_.udp_token_capable_));
+  }
+  this_._impl_.compat_bits_ = 0u;
   _impl_._has_bits_.Clear();
   _internal_metadata_.Clear<::std::string>();
 }
@@ -12483,7 +12536,7 @@ PROTOBUF_NOINLINE void LoginRequest::Clear() {
   }
 
   // bool appear_offline = 6;
-  if (CheckHasBit(cached_has_bits, 0x00000020U)) {
+  if (CheckHasBit(cached_has_bits, 0x00000040U)) {
     if (this_._internal_appear_offline() != 0) {
       target = stream->EnsureSpace(target);
       target = ::_pbi::WireFormatLite::WriteBoolToArray(
@@ -12492,11 +12545,28 @@ PROTOBUF_NOINLINE void LoginRequest::Clear() {
   }
 
   // bool udp_token_capable = 7;
-  if (CheckHasBit(cached_has_bits, 0x00000040U)) {
+  if (CheckHasBit(cached_has_bits, 0x00000080U)) {
     if (this_._internal_udp_token_capable() != 0) {
       target = stream->EnsureSpace(target);
       target = ::_pbi::WireFormatLite::WriteBoolToArray(
           7, this_._internal_udp_token_capable(), target);
+    }
+  }
+
+  // bytes resume_token = 8;
+  if (CheckHasBit(cached_has_bits, 0x00000020U)) {
+    if (!this_._internal_resume_token().empty()) {
+      const ::std::string& _s = this_._internal_resume_token();
+      target = stream->WriteBytesMaybeAliased(8, _s, target);
+    }
+  }
+
+  // uint32 compat_bits = 9;
+  if (CheckHasBit(cached_has_bits, 0x00000100U)) {
+    if (this_._internal_compat_bits() != 0) {
+      target = stream->EnsureSpace(target);
+      target = ::_pbi::WireFormatLite::WriteUInt32ToArray(
+          9, this_._internal_compat_bits(), target);
     }
   }
 
@@ -12523,7 +12593,7 @@ PROTOBUF_NOINLINE void LoginRequest::Clear() {
 
   ::_pbi::Prefetch5LinesFrom7Lines(&this_);
   cached_has_bits = this_._impl_._has_bits_[0];
-  if (BatchCheckHasBit(cached_has_bits, 0x0000007fU)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x000000ffU)) {
     // string npid = 1;
     if (CheckHasBit(cached_has_bits, 0x00000001U)) {
       if (!this_._internal_npid().empty()) {
@@ -12559,16 +12629,32 @@ PROTOBUF_NOINLINE void LoginRequest::Clear() {
                                         this_._internal_title_name());
       }
     }
-    // bool appear_offline = 6;
+    // bytes resume_token = 8;
     if (CheckHasBit(cached_has_bits, 0x00000020U)) {
+      if (!this_._internal_resume_token().empty()) {
+        total_size += 1 + ::google::protobuf::internal::WireFormatLite::BytesSize(
+                                        this_._internal_resume_token());
+      }
+    }
+    // bool appear_offline = 6;
+    if (CheckHasBit(cached_has_bits, 0x00000040U)) {
       if (this_._internal_appear_offline() != 0) {
         total_size += 2;
       }
     }
     // bool udp_token_capable = 7;
-    if (CheckHasBit(cached_has_bits, 0x00000040U)) {
+    if (CheckHasBit(cached_has_bits, 0x00000080U)) {
       if (this_._internal_udp_token_capable() != 0) {
         total_size += 2;
+      }
+    }
+  }
+   {
+    // uint32 compat_bits = 9;
+    if (CheckHasBit(cached_has_bits, 0x00000100U)) {
+      if (this_._internal_compat_bits() != 0) {
+        total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(
+            this_._internal_compat_bits());
       }
     }
   }
@@ -12592,7 +12678,7 @@ void LoginRequest::MergeImpl(::google::protobuf::MessageLite& to_msg,
   (void)cached_has_bits;
 
   cached_has_bits = from._impl_._has_bits_[0];
-  if (BatchCheckHasBit(cached_has_bits, 0x0000007fU)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x000000ffU)) {
     if (CheckHasBit(cached_has_bits, 0x00000001U)) {
       if (!from._internal_npid().empty()) {
         _this->_internal_set_npid(from._internal_npid());
@@ -12639,14 +12725,28 @@ void LoginRequest::MergeImpl(::google::protobuf::MessageLite& to_msg,
       }
     }
     if (CheckHasBit(cached_has_bits, 0x00000020U)) {
+      if (!from._internal_resume_token().empty()) {
+        _this->_internal_set_resume_token(from._internal_resume_token());
+      } else {
+        if (_this->_impl_.resume_token_.IsDefault()) {
+          _this->_internal_set_resume_token("");
+        }
+      }
+    }
+    if (CheckHasBit(cached_has_bits, 0x00000040U)) {
       if (from._internal_appear_offline() != 0) {
         _this->_impl_.appear_offline_ = from._impl_.appear_offline_;
       }
     }
-    if (CheckHasBit(cached_has_bits, 0x00000040U)) {
+    if (CheckHasBit(cached_has_bits, 0x00000080U)) {
       if (from._internal_udp_token_capable() != 0) {
         _this->_impl_.udp_token_capable_ = from._impl_.udp_token_capable_;
       }
+    }
+  }
+  if (CheckHasBit(cached_has_bits, 0x00000100U)) {
+    if (from._internal_compat_bits() != 0) {
+      _this->_impl_.compat_bits_ = from._impl_.compat_bits_;
     }
   }
   _this->_impl_._has_bits_[0] |= cached_has_bits;
@@ -12673,9 +12773,10 @@ void LoginRequest::InternalSwap(LoginRequest* PROTOBUF_RESTRICT PROTOBUF_NONNULL
   ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.token_, &other->_impl_.token_, arena);
   ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.title_id_, &other->_impl_.title_id_, arena);
   ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.title_name_, &other->_impl_.title_name_, arena);
+  ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.resume_token_, &other->_impl_.resume_token_, arena);
   ::google::protobuf::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.udp_token_capable_)
-      + sizeof(LoginRequest::_impl_.udp_token_capable_)
+      PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.compat_bits_)
+      + sizeof(LoginRequest::_impl_.compat_bits_)
       - PROTOBUF_FIELD_OFFSET(LoginRequest, _impl_.appear_offline_)>(
           reinterpret_cast<char*>(&_impl_.appear_offline_),
           reinterpret_cast<char*>(&other->_impl_.appear_offline_));
@@ -13841,7 +13942,13 @@ LoginReply::LoginReply(
   _internal_metadata_.MergeFrom<::std::string>(
       from._internal_metadata_);
   new (&_impl_) Impl_(internal_visibility(), arena, from._impl_, from);
-  _impl_.user_id_ = from._impl_.user_id_;
+  ::memcpy(reinterpret_cast<char*>(&_impl_) +
+               offsetof(Impl_, user_id_),
+           reinterpret_cast<const char*>(&from._impl_) +
+               offsetof(Impl_, user_id_),
+           offsetof(Impl_, min_compat_) -
+               offsetof(Impl_, user_id_) +
+               sizeof(Impl_::min_compat_));
 
   // @@protoc_insertion_point(copy_constructor:shadnet.LoginReply)
 }
@@ -13872,7 +13979,12 @@ PROTOBUF_NDEBUG_INLINE LoginReply::Impl_::Impl_(
 
 inline void LoginReply::SharedCtor(::_pb::Arena* PROTOBUF_NULLABLE arena) {
   new (&_impl_) Impl_(internal_visibility(), arena);
-  _impl_.user_id_ = {};
+  ::memset(reinterpret_cast<char*>(&_impl_) +
+               offsetof(Impl_, user_id_),
+           0,
+           offsetof(Impl_, min_compat_) -
+               offsetof(Impl_, user_id_) +
+               sizeof(Impl_::min_compat_));
 }
 LoginReply::~LoginReply() {
   // @@protoc_insertion_point(destructor:shadnet.LoginReply)
@@ -13935,7 +14047,13 @@ PROTOBUF_NOINLINE void LoginReply::Clear() {
       this_._impl_.avatar_url_.ClearNonDefaultToEmpty();
     }
   }
-  this_._impl_.user_id_ = ::uint64_t{0u};
+  if (BatchCheckHasBit(cached_has_bits, 0x00000060U)) {
+    ::memset(&this_._impl_.user_id_, 0,
+             static_cast<::size_t>(
+                 reinterpret_cast<char*>(&this_._impl_.min_compat_) -
+                 reinterpret_cast<char*>(&this_._impl_.user_id_)) +
+                 sizeof(_impl_.min_compat_));
+  }
   _impl_._has_bits_.Clear();
   _internal_metadata_.Clear<::std::string>();
 }
@@ -14020,6 +14138,15 @@ PROTOBUF_NOINLINE void LoginReply::Clear() {
     }
   }
 
+  // uint32 min_compat = 8;
+  if (CheckHasBit(cached_has_bits, 0x00000040U)) {
+    if (this_._internal_min_compat() != 0) {
+      target = stream->EnsureSpace(target);
+      target = ::_pbi::WireFormatLite::WriteUInt32ToArray(
+          8, this_._internal_min_compat(), target);
+    }
+  }
+
   if (ABSL_PREDICT_FALSE(this_._internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(
         this_._internal_metadata_.unknown_fields<::std::string>(::google::protobuf::internal::GetEmptyString).data(),
@@ -14043,7 +14170,7 @@ PROTOBUF_NOINLINE void LoginReply::Clear() {
 
   ::_pbi::Prefetch5LinesFrom7Lines(&this_);
   cached_has_bits = this_._impl_._has_bits_[0];
-  if (BatchCheckHasBit(cached_has_bits, 0x0000003fU)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x0000007fU)) {
     // repeated .shadnet.FriendEntry friends = 3;
     if (CheckHasBit(cached_has_bits, 0x00000001U)) {
       total_size += 1UL * this_._internal_friends_size();
@@ -14092,6 +14219,13 @@ PROTOBUF_NOINLINE void LoginReply::Clear() {
             this_._internal_user_id());
       }
     }
+    // uint32 min_compat = 8;
+    if (CheckHasBit(cached_has_bits, 0x00000040U)) {
+      if (this_._internal_min_compat() != 0) {
+        total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(
+            this_._internal_min_compat());
+      }
+    }
   }
   if (ABSL_PREDICT_FALSE(this_._internal_metadata_.have_unknown_fields())) {
     total_size += this_._internal_metadata_.unknown_fields<::std::string>(::google::protobuf::internal::GetEmptyString).size();
@@ -14114,7 +14248,7 @@ void LoginReply::MergeImpl(::google::protobuf::MessageLite& to_msg,
   (void)cached_has_bits;
 
   cached_has_bits = from._impl_._has_bits_[0];
-  if (BatchCheckHasBit(cached_has_bits, 0x0000003fU)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x0000007fU)) {
     if (CheckHasBit(cached_has_bits, 0x00000001U)) {
       _this->_internal_mutable_friends()->InternalMergeFromWithArena(
           ::google::protobuf::MessageLite::internal_visibility(), arena,
@@ -14149,6 +14283,11 @@ void LoginReply::MergeImpl(::google::protobuf::MessageLite& to_msg,
         _this->_impl_.user_id_ = from._impl_.user_id_;
       }
     }
+    if (CheckHasBit(cached_has_bits, 0x00000040U)) {
+      if (from._internal_min_compat() != 0) {
+        _this->_impl_.min_compat_ = from._impl_.min_compat_;
+      }
+    }
   }
   _this->_impl_._has_bits_[0] |= cached_has_bits;
   _this->_internal_metadata_.MergeFrom<::std::string>(
@@ -14174,7 +14313,12 @@ void LoginReply::InternalSwap(LoginReply* PROTOBUF_RESTRICT PROTOBUF_NONNULL oth
   _impl_.friend_requests_received_.InternalSwap(&other->_impl_.friend_requests_received_);
   _impl_.blocked_.InternalSwap(&other->_impl_.blocked_);
   ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.avatar_url_, &other->_impl_.avatar_url_, arena);
-  swap(_impl_.user_id_, other->_impl_.user_id_);
+  ::google::protobuf::internal::memswap<
+      PROTOBUF_FIELD_OFFSET(LoginReply, _impl_.min_compat_)
+      + sizeof(LoginReply::_impl_.min_compat_)
+      - PROTOBUF_FIELD_OFFSET(LoginReply, _impl_.user_id_)>(
+          reinterpret_cast<char*>(&_impl_.user_id_),
+          reinterpret_cast<char*>(&other->_impl_.user_id_));
 }
 
 // ===================================================================
@@ -21579,9 +21723,9 @@ MatchingRoomMemberData::MatchingRoomMemberData(
                offsetof(Impl_, member_id_),
            reinterpret_cast<const char*>(&from._impl_) +
                offsetof(Impl_, member_id_),
-           offsetof(Impl_, platform_) -
+           offsetof(Impl_, compat_bits_) -
                offsetof(Impl_, member_id_) +
-               sizeof(Impl_::platform_));
+               sizeof(Impl_::compat_bits_));
 
   // @@protoc_insertion_point(copy_constructor:shadnet.MatchingRoomMemberData)
 }
@@ -21601,9 +21745,9 @@ inline void MatchingRoomMemberData::SharedCtor(::_pb::Arena* PROTOBUF_NULLABLE a
   ::memset(reinterpret_cast<char*>(&_impl_) +
                offsetof(Impl_, group_),
            0,
-           offsetof(Impl_, platform_) -
+           offsetof(Impl_, compat_bits_) -
                offsetof(Impl_, group_) +
-               sizeof(Impl_::platform_));
+               sizeof(Impl_::compat_bits_));
 }
 MatchingRoomMemberData::~MatchingRoomMemberData() {
   // @@protoc_insertion_point(destructor:shadnet.MatchingRoomMemberData)
@@ -21673,12 +21817,12 @@ PROTOBUF_NOINLINE void MatchingRoomMemberData::Clear() {
                  reinterpret_cast<char*>(&this_._impl_.member_id_)) +
                  sizeof(_impl_.nat_type_));
   }
-  if (BatchCheckHasBit(cached_has_bits, 0x00003f00U)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x00007f00U)) {
     ::memset(&this_._impl_.join_date_, 0,
              static_cast<::size_t>(
-                 reinterpret_cast<char*>(&this_._impl_.platform_) -
+                 reinterpret_cast<char*>(&this_._impl_.compat_bits_) -
                  reinterpret_cast<char*>(&this_._impl_.join_date_)) +
-                 sizeof(_impl_.platform_));
+                 sizeof(_impl_.compat_bits_));
   }
   _impl_._has_bits_.Clear();
   _internal_metadata_.Clear<::std::string>();
@@ -21832,6 +21976,15 @@ PROTOBUF_NOINLINE void MatchingRoomMemberData::Clear() {
     }
   }
 
+  // uint32 compat_bits = 15;
+  if (CheckHasBit(cached_has_bits, 0x00004000U)) {
+    if (this_._internal_compat_bits() != 0) {
+      target = stream->EnsureSpace(target);
+      target = ::_pbi::WireFormatLite::WriteUInt32ToArray(
+          15, this_._internal_compat_bits(), target);
+    }
+  }
+
   if (ABSL_PREDICT_FALSE(this_._internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(
         this_._internal_metadata_.unknown_fields<::std::string>(::google::protobuf::internal::GetEmptyString).data(),
@@ -21910,7 +22063,7 @@ PROTOBUF_NOINLINE void MatchingRoomMemberData::Clear() {
       }
     }
   }
-  if (BatchCheckHasBit(cached_has_bits, 0x00003f00U)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x00007f00U)) {
     // uint64 join_date = 7;
     if (CheckHasBit(cached_has_bits, 0x00000100U)) {
       if (this_._internal_join_date() != 0) {
@@ -21951,6 +22104,13 @@ PROTOBUF_NOINLINE void MatchingRoomMemberData::Clear() {
       if (this_._internal_platform() != 0) {
         total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(
             this_._internal_platform());
+      }
+    }
+    // uint32 compat_bits = 15;
+    if (CheckHasBit(cached_has_bits, 0x00004000U)) {
+      if (this_._internal_compat_bits() != 0) {
+        total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(
+            this_._internal_compat_bits());
       }
     }
   }
@@ -22028,7 +22188,7 @@ void MatchingRoomMemberData::MergeImpl(::google::protobuf::MessageLite& to_msg,
       }
     }
   }
-  if (BatchCheckHasBit(cached_has_bits, 0x00003f00U)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x00007f00U)) {
     if (CheckHasBit(cached_has_bits, 0x00000100U)) {
       if (from._internal_join_date() != 0) {
         _this->_impl_.join_date_ = from._impl_.join_date_;
@@ -22059,6 +22219,11 @@ void MatchingRoomMemberData::MergeImpl(::google::protobuf::MessageLite& to_msg,
         _this->_impl_.platform_ = from._impl_.platform_;
       }
     }
+    if (CheckHasBit(cached_has_bits, 0x00004000U)) {
+      if (from._internal_compat_bits() != 0) {
+        _this->_impl_.compat_bits_ = from._impl_.compat_bits_;
+      }
+    }
   }
   _this->_impl_._has_bits_[0] |= cached_has_bits;
   _this->_internal_metadata_.MergeFrom<::std::string>(
@@ -22083,8 +22248,8 @@ void MatchingRoomMemberData::InternalSwap(MatchingRoomMemberData* PROTOBUF_RESTR
   ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.npid_, &other->_impl_.npid_, arena);
   ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.addr_, &other->_impl_.addr_, arena);
   ::google::protobuf::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(MatchingRoomMemberData, _impl_.platform_)
-      + sizeof(MatchingRoomMemberData::_impl_.platform_)
+      PROTOBUF_FIELD_OFFSET(MatchingRoomMemberData, _impl_.compat_bits_)
+      + sizeof(MatchingRoomMemberData::_impl_.compat_bits_)
       - PROTOBUF_FIELD_OFFSET(MatchingRoomMemberData, _impl_.group_)>(
           reinterpret_cast<char*>(&_impl_.group_),
           reinterpret_cast<char*>(&other->_impl_.group_));
@@ -23209,9 +23374,9 @@ CreateJoinRoomResponse::CreateJoinRoomResponse(
                offsetof(Impl_, me_member_id_),
            reinterpret_cast<const char*>(&from._impl_) +
                offsetof(Impl_, me_member_id_),
-           offsetof(Impl_, owner_member_id_) -
+           offsetof(Impl_, min_compat_) -
                offsetof(Impl_, me_member_id_) +
-               sizeof(Impl_::owner_member_id_));
+               sizeof(Impl_::min_compat_));
 
   // @@protoc_insertion_point(copy_constructor:shadnet.CreateJoinRoomResponse)
 }
@@ -23229,9 +23394,9 @@ inline void CreateJoinRoomResponse::SharedCtor(::_pb::Arena* PROTOBUF_NULLABLE a
   ::memset(reinterpret_cast<char*>(&_impl_) +
                offsetof(Impl_, room_data_),
            0,
-           offsetof(Impl_, owner_member_id_) -
+           offsetof(Impl_, min_compat_) -
                offsetof(Impl_, room_data_) +
-               sizeof(Impl_::owner_member_id_));
+               sizeof(Impl_::min_compat_));
 }
 CreateJoinRoomResponse::~CreateJoinRoomResponse() {
   // @@protoc_insertion_point(destructor:shadnet.CreateJoinRoomResponse)
@@ -23286,12 +23451,12 @@ PROTOBUF_NOINLINE void CreateJoinRoomResponse::Clear() {
       this_._impl_.room_data_->Clear();
     }
   }
-  if (BatchCheckHasBit(cached_has_bits, 0x0000000cU)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x0000001cU)) {
     ::memset(&this_._impl_.me_member_id_, 0,
              static_cast<::size_t>(
-                 reinterpret_cast<char*>(&this_._impl_.owner_member_id_) -
+                 reinterpret_cast<char*>(&this_._impl_.min_compat_) -
                  reinterpret_cast<char*>(&this_._impl_.me_member_id_)) +
-                 sizeof(_impl_.owner_member_id_));
+                 sizeof(_impl_.min_compat_));
   }
   _impl_._has_bits_.Clear();
   _internal_metadata_.Clear<::std::string>();
@@ -23353,6 +23518,15 @@ PROTOBUF_NOINLINE void CreateJoinRoomResponse::Clear() {
     }
   }
 
+  // uint32 min_compat = 5;
+  if (CheckHasBit(cached_has_bits, 0x00000010U)) {
+    if (this_._internal_min_compat() != 0) {
+      target = stream->EnsureSpace(target);
+      target = ::_pbi::WireFormatLite::WriteUInt32ToArray(
+          5, this_._internal_min_compat(), target);
+    }
+  }
+
   if (ABSL_PREDICT_FALSE(this_._internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(
         this_._internal_metadata_.unknown_fields<::std::string>(::google::protobuf::internal::GetEmptyString).data(),
@@ -23376,7 +23550,7 @@ PROTOBUF_NOINLINE void CreateJoinRoomResponse::Clear() {
 
   ::_pbi::Prefetch5LinesFrom7Lines(&this_);
   cached_has_bits = this_._impl_._has_bits_[0];
-  if (BatchCheckHasBit(cached_has_bits, 0x0000000fU)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x0000001fU)) {
     // repeated .shadnet.MatchingRoomMemberData members = 2;
     if (CheckHasBit(cached_has_bits, 0x00000001U)) {
       total_size += 1UL * this_._internal_members_size();
@@ -23403,6 +23577,13 @@ PROTOBUF_NOINLINE void CreateJoinRoomResponse::Clear() {
             this_._internal_owner_member_id());
       }
     }
+    // uint32 min_compat = 5;
+    if (CheckHasBit(cached_has_bits, 0x00000010U)) {
+      if (this_._internal_min_compat() != 0) {
+        total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(
+            this_._internal_min_compat());
+      }
+    }
   }
   if (ABSL_PREDICT_FALSE(this_._internal_metadata_.have_unknown_fields())) {
     total_size += this_._internal_metadata_.unknown_fields<::std::string>(::google::protobuf::internal::GetEmptyString).size();
@@ -23425,7 +23606,7 @@ void CreateJoinRoomResponse::MergeImpl(::google::protobuf::MessageLite& to_msg,
   (void)cached_has_bits;
 
   cached_has_bits = from._impl_._has_bits_[0];
-  if (BatchCheckHasBit(cached_has_bits, 0x0000000fU)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x0000001fU)) {
     if (CheckHasBit(cached_has_bits, 0x00000001U)) {
       _this->_internal_mutable_members()->InternalMergeFromWithArena(
           ::google::protobuf::MessageLite::internal_visibility(), arena,
@@ -23449,6 +23630,11 @@ void CreateJoinRoomResponse::MergeImpl(::google::protobuf::MessageLite& to_msg,
         _this->_impl_.owner_member_id_ = from._impl_.owner_member_id_;
       }
     }
+    if (CheckHasBit(cached_has_bits, 0x00000010U)) {
+      if (from._internal_min_compat() != 0) {
+        _this->_impl_.min_compat_ = from._impl_.min_compat_;
+      }
+    }
   }
   _this->_impl_._has_bits_[0] |= cached_has_bits;
   _this->_internal_metadata_.MergeFrom<::std::string>(
@@ -23469,8 +23655,8 @@ void CreateJoinRoomResponse::InternalSwap(CreateJoinRoomResponse* PROTOBUF_RESTR
   swap(_impl_._has_bits_[0], other->_impl_._has_bits_[0]);
   _impl_.members_.InternalSwap(&other->_impl_.members_);
   ::google::protobuf::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(CreateJoinRoomResponse, _impl_.owner_member_id_)
-      + sizeof(CreateJoinRoomResponse::_impl_.owner_member_id_)
+      PROTOBUF_FIELD_OFFSET(CreateJoinRoomResponse, _impl_.min_compat_)
+      + sizeof(CreateJoinRoomResponse::_impl_.min_compat_)
       - PROTOBUF_FIELD_OFFSET(CreateJoinRoomResponse, _impl_.room_data_)>(
           reinterpret_cast<char*>(&_impl_.room_data_),
           reinterpret_cast<char*>(&other->_impl_.room_data_));

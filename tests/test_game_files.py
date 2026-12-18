@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import os
 import struct
 import tempfile
 import unittest
@@ -50,6 +51,23 @@ class LayeredFilesTests(unittest.TestCase):
         self.assertEqual(game_files.find(self.update, 'sce_module/libc.prx', lower=self.base),
                          self.base / 'sce_module/libc.prx')
         self.assertIsNone(game_files.find(self.update, 'missing.bin', lower=self.base))
+
+    def test_the_base_reads_once_when_it_names_the_same_folder(self):
+        self.assertEqual(game_files.layers(self.update, lower=self.update / '.'),
+                         [self.update])
+        self.assertEqual(game_files.layers(self.update, lower=self.base),
+                         [self.update, self.base])
+
+    def test_app0_lower_is_read_through_env_compat(self):
+        with mock.patch.dict(os.environ, {'EXMBO_APP0_LOWER': str(self.base)}):
+            self.assertEqual(game_files.layers(self.update), [self.update, self.base])
+        # An empty EXMBO_* value is unset, so the legacy spelling still applies.
+        with mock.patch.dict(os.environ, {'EXMBO_APP0_LOWER': '',
+                                          'SANCTUARY_APP0_LOWER': str(self.base)}):
+            self.assertEqual(game_files.layers(self.update), [self.update, self.base])
+        with mock.patch.dict(os.environ, {'EXMBO_APP0_LOWER': '',
+                                          'SANCTUARY_APP0_LOWER': ''}):
+            self.assertEqual(game_files.layers(self.update), [self.update])
 
     def test_sce_module_lists_both_layers_update_first(self):
         write(self.update / 'sce_module/libSceFios2.prx')

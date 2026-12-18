@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Focused checks for the opt-in diagnostics writer. Used by build.sh --test and the
 // Phase 0/1 evidence run in .agent-work/online; not part of the shipped game paths.
+#include "runtime_desync_check.h"
+#include "runtime_rollback_diag.h"
+#include "p2p_split_log.h"
 #include "sanctuary_net_diag.h"
 
 #include <atomic>
@@ -23,8 +26,16 @@
 #include <windows.h>
 #endif
 
+#ifdef _WIN32
+// The product links runtime_net_online.c; this standalone fixture does not, and the smart-delay
+// reference is non-weak on Windows (PE weak symbols are unreliable). The class is inactive here.
+extern "C" int runtime_net_online_suggested_frames(void) { return 0; }
+#endif
+
 extern "C" int runtime_rollback_diag_install(unsigned char* image, size_t size,
                                               const char* serial);
+extern "C" int runtime_rollback_diag_install_site(unsigned char* image, size_t size,
+                                                   unsigned char* stub, size_t stub_size);
 extern "C" void runtime_rollback_diag_shutdown(void);
 #ifdef RD_TESTING
 extern "C" {
@@ -35,6 +46,16 @@ void runtime_rollback_diag_test_add_title(
     const uint8_t execute_hash[32], const uint8_t update_hash[32],
     const uint8_t slot_hash[32], const uint8_t execute_body_hash[32],
     const uint8_t update_body_hash[32], const uint8_t tick_ref_hash[32]);
+void runtime_rollback_diag_test_set_mapped(int (*fn)(uintptr_t, uint64_t));
+int64_t runtime_rollback_diag_test_state_hash(const void* flow, size_t flow_size,
+                                              const void* app, size_t app_size);
+void runtime_rollback_diag_test_set_state_every(uint32_t every);
+uint32_t runtime_rollback_diag_test_read_chunk(void);
+void runtime_rollback_diag_test_set_reader(int64_t (*fn)(uintptr_t, void*, uint64_t));
+#ifndef _WIN32
+void runtime_rollback_diag_test_set_page_protection(int (*fn)(uintptr_t));
+int runtime_rollback_diag_test_writable(uintptr_t address, uint64_t size);
+#endif
 }
 #endif
 
@@ -75,6 +96,60 @@ void DumpStats(const SanctuaryNetDiagStats& stats) {
 void EstablishPeer(uint32_t addr = 0x0100007f, uint16_t port = 0x8f89) {
     sanctuary_net_diag_peer_event("signaling", "p2p_established", addr, port,
                                   "\"state\":\"active\"");
+}
+
+// A net-diag leaf that is a symlink must be refused by name and write nothing (the reduced
+// "volume" mode is only for a no-ACL volume; a link could point anywhere). On Windows the same
+// mode covers the no-ACL-volume refusal, whose reason token is checked by the docs/review, not
+// by this POSIX run.
+int RefusedDir() {
+    const char* dir = std::getenv("EXMBO_USER_DIR");
+    if (!dir || !*dir) {
+        return Fail("EXMBO_USER_DIR is required");
+    }
+    if (sanctuary_net_diag_start(dir, "NetDiagRefused", "TEST00000", "online")) {
+        return Fail("diagnostics started into a refused net-diag leaf");
+    }
+    if (sanctuary_net_diag_enabled()) {
+        return Fail("the writer reports enabled after a refusal");
+    }
+    if (sanctuary_net_diag_protection()[0]) {
+        return Fail("a protection mode was reported after a refusal");
+    }
+    std::printf("refused-dir-ok\n");
+    return 0;
+}
+
+// The console refusal line must never print a success token (R3/R2 Med 2026-12-15): the
+// mapping turns an unset/"ok"/"owner"/"volume" reason into a refusal token and leaves real
+// refusal tokens alone.
+int RefusalTokens() {
+    struct Case {
+        const char* in;
+        const char* want;
+    };
+    const Case cases[] = {
+        {nullptr, "refused"},
+        {"", "refused"},
+        {"ok", "create-failed"},
+        {"owner", "create-failed"},
+        {"volume", "create-failed"},
+        {"not-owner-only", "not-owner-only"},
+        {"unsupported-filesystem", "unsupported-filesystem"},
+        {"no-persistent-acls", "no-persistent-acls"},
+        {"symlink", "symlink"},
+        {"open-failed", "open-failed"},
+    };
+    for (const Case& c : cases) {
+        const char* got = sanctuary_net_diag_test_refusal_token(c.in);
+        if (!got || std::strcmp(got, c.want) != 0) {
+            std::fprintf(stderr, "refusal-token: %s -> %s (want %s)\n",
+                         c.in ? c.in : "(null)", got ? got : "(null)", c.want);
+            return Fail("the refusal-token mapping is wrong");
+        }
+    }
+    std::printf("refusal-token-ok\n");
+    return 0;
 }
 
 int OffCheck() {
@@ -238,6 +313,12 @@ int RunSession(const char* argv0) {
     return 0;
 }
 
+#ifdef _WIN32
+// The product links runtime_net_online.c; this standalone fixture does not, and the smart-delay
+// reference is non-weak on Windows (PE weak symbols are unreliable). The class is inactive here.
+extern "C" int runtime_net_online_suggested_frames(void) { return 0; }
+#endif
+
 extern "C" int runtime_rollback_diag_install(unsigned char* image, size_t size,
                                               const char* serial);
 
@@ -287,6 +368,8 @@ int InputRecords() {
     frame.recv_age_us = 900;
     frame.consume_us = 3;
     frame.recv_delta = 1;
+    frame.slot_mask = 3;
+    frame.state_hash = 0x10203040;
     sanctuary_net_diag_input_frame(&frame);
 
     // The battle-start window keeps full detail on, so both frames are written.
@@ -328,7 +411,7 @@ int InputRecords() {
     const std::string text = NewestJsonl(dir);
     const char* required[] = {
         "\"cat\":\"input\",\"name\":\"frame\"",
-        "\"a\":[0,1,2,9001,120,119,118,2,1200,8,4100,900,3,1,0,0]",
+        "\"a\":[0,1,2,9001,120,119,118,2,1200,8,4100,900,3,1,0,0,3,270544960]",
         "\"dt\":1",
         "\"hook_unavailable\"",
         "\"reason\":\"vtable\"",
@@ -446,15 +529,27 @@ int PageProtection(const void* address) {
 }
 #endif
 
+size_t FakePageSize() {
+#ifdef _WIN32
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    return info.dwPageSize ? size_t(info.dwPageSize) : 4096;
+#else
+    const long page = sysconf(_SC_PAGESIZE);
+    return page > 0 ? size_t(page) : 4096;
+#endif
+}
+
 FakeImage MakeFakeImageSized(size_t image_size) {
     FakeImage image;
+    const size_t page = FakePageSize();
+    const size_t image_pages = (image_size + page - 1) & ~(page - 1);
 #ifdef _WIN32
-    image.mapped = image_size;
+    image.mapped = image_pages + page;   // trailing page: direct-call stub
     image.data = static_cast<unsigned char*>(
-        VirtualAlloc(nullptr, image_size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+        VirtualAlloc(nullptr, image.mapped, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
 #else
-    const size_t page = size_t(sysconf(_SC_PAGESIZE));
-    image.mapped = (image_size + page - 1) & ~(page - 1);
+    image.mapped = image_pages + page;   // trailing page: direct-call stub
     // Executable so the hook's call-through to the synthetic original slot works.
     image.data = static_cast<unsigned char*>(mmap(nullptr, image.mapped,
                                                   PROT_READ | PROT_WRITE | PROT_EXEC,
@@ -483,6 +578,48 @@ FakeImage MakeFakeImageSized(size_t image_size) {
 }
 
 FakeImage MakeFakeImage() { return MakeFakeImageSized(kFakeImageSize); }
+
+/* The executable page after the image, the same reservation probe.c makes. */
+unsigned char* FakeStub(const FakeImage& image, size_t image_size) {
+    const size_t page = FakePageSize();
+    return image.data ? image.data + ((image_size + page - 1) & ~(page - 1)) : nullptr;
+}
+
+/* Execute/Update ret/inc stubs plus the real receive adapter's direct call at 0x3804af. */
+FakeImage MakeFakeImageForSite() {
+    FakeImage image = MakeFakeImage();
+    if (!image.data) {
+        return image;
+    }
+    std::memset(image.data + kExecOff, 0x90, 0x20);
+    image.data[kExecOff] = 0xc3;
+    const unsigned char update_stub[] = {0x48, 0x8b, 0x47, 0x10, 0x83, 0x80,
+                                         0x24, 0x40, 0x00, 0x00, 0x01, 0xc3};
+    std::memcpy(image.data + kUpdOff, update_stub, sizeof(update_stub));
+    constexpr size_t kSite = 0x3804af;
+    image.data[kSite] = 0xe8;
+    const int32_t rel = int32_t(int64_t(kUpdOff) - int64_t(kSite + 5));
+    std::memcpy(image.data + kSite + 1, &rel, sizeof(rel));
+    return image;
+}
+
+#ifdef RD_TESTING
+uintptr_t g_test_flow = 0, g_test_app = 0;
+int TestStateMapped(uintptr_t address, uint64_t size) {
+    return (address >= g_test_flow && address + size <= g_test_flow + 0x13400) ||
+           (address >= g_test_app && address + size <= g_test_app + 0x40000);
+}
+size_t g_test_read_max = 0;
+int64_t TestReadRecord(uintptr_t address, void* dst, uint64_t size) {
+    if (size > g_test_read_max) g_test_read_max = size;
+    std::memcpy(dst, reinterpret_cast<const void*>(address), size);
+    return int64_t(size);
+}
+int64_t TestReadFail(uintptr_t, void*, uint64_t) { return -1; }
+#ifndef _WIN32
+int TestNoPageProtection(uintptr_t) { return -1; }
+#endif
+#endif
 
 void FreeFakeImage(FakeImage& image) {
     if (!image.data) {
@@ -1149,6 +1286,8 @@ int HookExecuteUpdate() {
     sanctuary_net_diag_peer_sample(0x0100007f, 0x8f89, 60, 6000, 59, 5900, 1.5, 1, 4000, 1000);
 
     std::vector<unsigned char> self(0x4100, 0);
+    std::vector<unsigned char> self_a(0x4100, 0);
+    std::vector<unsigned char> self_b(0x4100, 0);
     std::vector<unsigned char> input(0x4100, 0);
     std::vector<unsigned char> slot_input(0x4100, 0);
     std::vector<unsigned char> cursor(8, 0);
@@ -1184,12 +1323,12 @@ int HookExecuteUpdate() {
     const std::string text = NewestJsonl(std::getenv("EXMBO_USER_DIR"));
     const size_t name = text.find("\"name\":\"frame\"");
     const size_t arr = name == std::string::npos ? std::string::npos : text.find("\"a\":[", name);
-    long long v[16] = {0};
+    long long v[18] = {0};
     if (arr == std::string::npos ||
         std::sscanf(text.c_str() + arr,
-                    "\"a\":[%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld]",
+                    "\"a\":[%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld]",
                     &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &v[9],
-                    &v[10], &v[11], &v[12], &v[13], &v[14], &v[15]) != 16) {
+                    &v[10], &v[11], &v[12], &v[13], &v[14], &v[15], &v[16], &v[17]) != 18) {
         return Fail("the Execute/Update hooks produced no parseable frame");
     }
     if (v[4] != 123 || v[5] != 41 || v[6] != 100 || v[7] != 2 || v[13] != 1) {
@@ -1200,6 +1339,333 @@ int HookExecuteUpdate() {
     }
     std::printf("hook-execute-update-ok gen=%lld recv_delta=%lld d=%lld gen_us=%lld\n",
                 v[4], v[13], v[2], v[9]);
+    return 0;
+}
+
+/* FINDINGS #7 root cause: the receive adapter calls Update directly at 0x3804af, so the
+ * 0x122de18 vtable hook never runs (s18-s27 hook_calls: update=0).  Without the receive leg
+ * the row must say "unknown", not 1/1 (partial/stall): status -1, recv_stall -1, serial_recv
+ * and consume_us -1.  The per-slot mask still works from the consume hook. */
+int HookUnknownRecv() {
+    if (const int rc = StartForRollback("NetDiagUnknownRecv")) {
+        return rc;
+    }
+    FakeImage image = MakeFakeImageForSite();
+    if (!image.data) {
+        return Fail("cannot allocate the fake image");
+    }
+    RegisterFakeTitle(image.data);
+    if (runtime_rollback_diag_install(image.data, kFakeImageSize, "TEST18683") != 1) {
+        FreeFakeImage(image);
+        return Fail("the synthetic title did not install");
+    }
+    // Deliberately no install_site: the direct receive call is not redirected.
+    EstablishPeer();
+    sanctuary_net_diag_peer_sample(0x0100007f, 0x8f89, 60, 6000, 59, 5900, 1.5, 1, 4000, 1000);
+
+    std::vector<unsigned char> self(0x4100, 0);
+    std::vector<unsigned char> self_a(0x4100, 0);
+    std::vector<unsigned char> self_b(0x4100, 0);
+    std::vector<unsigned char> input(0x4100, 0);
+    std::vector<unsigned char> slot_input(0x4100, 0);
+    std::vector<unsigned char> cursor(8, 0);
+    const uint32_t generated_serial = 123;
+    std::memcpy(input.data(), &generated_serial, sizeof(generated_serial));
+    cursor[0] = 100;
+    const uintptr_t players = uintptr_t(input.data() + 0x100);
+    StoreQ(input.data() + 0x4028, players);
+    StoreQ(input.data() + 0x4030, players + 8);
+    StoreQ(slot_input.data() + 0x4028, players);
+    StoreQ(slot_input.data() + 0x4030, players + 8);
+    StoreQ(self.data() + 0x08, uintptr_t(slot_input.data()));
+    StoreQ(slot_input.data() + 0x08, uintptr_t(cursor.data()));
+    StoreQ(self.data() + 0x10, uintptr_t(input.data()));
+    StoreQ(self.data() + 0x4028, players);
+    StoreQ(self.data() + 0x4030, players + 8);
+    // Player slot 1 was never filled for serial 100: the 8-byte ring block is all 0xff.
+    std::memset(slot_input.data() + 0x800 + 0x1c + 100 * 8, 0xff, 8);
+    StoreQ(image.data + 0x24a9b08, 1);
+
+    using ExecFn = void (*)(void*);
+    using SlotFn = void* (*)(void*, uint32_t);
+    auto exec = reinterpret_cast<ExecFn>(LoadQ(image.data + kVtExec));
+    auto slot = reinterpret_cast<SlotFn>(LoadQ(image.data + kVtA));
+    exec(self.data());
+    (void)slot(self.data(), 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    sanctuary_net_diag_shutdown();
+    runtime_rollback_diag_shutdown();
+    FreeFakeImage(image);
+
+    const std::string text = NewestJsonl(std::getenv("EXMBO_USER_DIR"));
+    const size_t name = text.find("\"name\":\"frame\"");
+    const size_t arr = name == std::string::npos ? std::string::npos : text.find("\"a\":[", name);
+    long long v[18] = {0};
+    if (arr == std::string::npos ||
+        std::sscanf(text.c_str() + arr,
+                    "\"a\":[%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld]",
+                    &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &v[9],
+                    &v[10], &v[11], &v[12], &v[13], &v[14], &v[15], &v[16], &v[17]) != 18) {
+        return Fail("the no-receive frame was not parseable");
+    }
+    if (v[4] != 123 || v[5] != -1 || v[12] != -1 || v[13] != -1 || v[14] != -1 ||
+        v[15] != -1 || v[16] != 2 || v[17] != -1) {
+        return Fail("a missing receive hook was reported as partial/stall instead of unknown");
+    }
+    std::printf("hook-unknown-recv-ok gen=%lld recv=%lld stall=%lld status=%lld mask=%lld\n",
+                v[4], v[5], v[14], v[15], v[16]);
+    return 0;
+}
+
+/* The direct call site is redirected to the stub; Update then sets have_recv, so the row has
+ * serial_recv/consume_us/recv_delta, status 0 and recv_stall 0.  The sampled state hash matches
+ * the oracle's pointer-normalised light hash and changes when the battle object changes. */
+int HookRecvSite() {
+    if (const int rc = StartForRollback("NetDiagRecvSite")) {
+        return rc;
+    }
+    FakeImage image = MakeFakeImageForSite();
+    if (!image.data) {
+        return Fail("cannot allocate the fake image");
+    }
+    RegisterFakeTitle(image.data);
+    if (runtime_rollback_diag_install(image.data, kFakeImageSize, "TEST18683") != 1) {
+        FreeFakeImage(image);
+        return Fail("the synthetic title did not install");
+    }
+    runtime_rollback_diag_test_set_state_every(1);
+    unsigned char* stub = FakeStub(image, kFakeImageSize);
+    if (!stub ||
+        runtime_rollback_diag_install_site(image.data, kFakeImageSize, stub, FakePageSize()) != 1) {
+        FreeFakeImage(image);
+        return Fail("the direct receive call site did not install");
+    }
+    int32_t rel = 0;
+    std::memcpy(&rel, image.data + 0x3804af + 1, sizeof(rel));
+    if (image.data + 0x3804af + 5 + rel != stub || stub[0] != 0x48 || stub[1] != 0xb8) {
+        FreeFakeImage(image);
+        return Fail("the receive call site does not point at the stub");
+    }
+
+    std::vector<unsigned char> flow(0x13400, 0);
+    std::vector<unsigned char> app(0x40000, 0);
+    for (size_t i = 0; i < flow.size(); ++i) flow[i] = static_cast<unsigned char>(i * 13u + 7u);
+    for (size_t i = 0; i < app.size(); ++i) app[i] = static_cast<unsigned char>(i * 29u + 3u);
+    g_test_flow = uintptr_t(flow.data());
+    g_test_app = uintptr_t(app.data());
+    runtime_rollback_diag_test_set_mapped(TestStateMapped);
+    StoreQ(image.data + 0x1e4d1f8, g_test_flow);
+    StoreQ(flow.data() + 0x132b0, g_test_app);
+    const int64_t expect = runtime_rollback_diag_test_state_hash(
+        flow.data(), flow.size(), app.data(), app.size());
+    if (expect < 0) {
+        FreeFakeImage(image);
+        return Fail("the test state hash failed");
+    }
+
+    // R3: the chunk must fit runtime_host_read_some's <=4096 pipe fallback, and a recording
+    // reader must see multiple chunks of at most 4096 bytes for these objects.
+    if (runtime_rollback_diag_test_read_chunk() > 4096) {
+        FreeFakeImage(image);
+        return Fail("the state hash chunk can skip the fault-safe pipe fallback");
+    }
+    g_test_read_max = 0;
+    runtime_rollback_diag_test_set_reader(TestReadRecord);
+    const int64_t recorded = runtime_rollback_diag_test_state_hash(
+        flow.data(), flow.size(), app.data(), app.size());
+    runtime_rollback_diag_test_set_reader(nullptr);
+    if (recorded != expect || g_test_read_max == 0 || g_test_read_max > 4096) {
+        FreeFakeImage(image);
+        return Fail("the state hash did not read in <=4096-byte chunks");
+    }
+
+    // Cross-peer comparability: the same state at a different guest layout must hash the same,
+    // or tonight's Linux<->Windows state_hash comparison is noise.  Guest-range pointer words
+    // are normalised to zero; that is what the game's objects hold.
+    StoreQ(flow.data() + 0x132b0, 0x2000ec0000ull + 0x1000);
+    const int64_t peer_a = runtime_rollback_diag_test_state_hash(
+        flow.data(), flow.size(), app.data(), app.size());
+    StoreQ(flow.data() + 0x132b0, 0x2000ec0000ull + 0x9000);
+    const int64_t peer_b = runtime_rollback_diag_test_state_hash(
+        flow.data(), flow.size(), app.data(), app.size());
+    StoreQ(flow.data() + 0x132b0, g_test_app);
+    if (peer_a < 0 || peer_a != peer_b) {
+        FreeFakeImage(image);
+        return Fail("the state hash changes with a guest pointer's layout");
+    }
+
+    EstablishPeer();
+    sanctuary_net_diag_peer_sample(0x0100007f, 0x8f89, 60, 6000, 59, 5900, 1.5, 1, 4000, 1000);
+    sanctuary_net_diag_input_net_recv(80);
+
+    std::vector<unsigned char> self(0x4100, 0);
+    std::vector<unsigned char> self_a(0x4100, 0);
+    std::vector<unsigned char> self_b(0x4100, 0);
+    std::vector<unsigned char> input(0x4100, 0);
+    std::vector<unsigned char> slot_input(0x4100, 0);
+    std::vector<unsigned char> cursor(8, 0);
+    uint32_t generated_serial = 123;
+    const uint32_t received_serial = 40;
+    std::memcpy(input.data(), &generated_serial, sizeof(generated_serial));
+    std::memcpy(input.data() + 0x4024, &received_serial, sizeof(received_serial));
+    cursor[0] = 100;
+    const uintptr_t players = uintptr_t(input.data() + 0x100);
+    StoreQ(input.data() + 0x4028, players);
+    StoreQ(input.data() + 0x4030, players + 8);
+    StoreQ(slot_input.data() + 0x4028, players);
+    StoreQ(slot_input.data() + 0x4030, players + 8);
+    StoreQ(self.data() + 0x08, uintptr_t(slot_input.data()));
+    StoreQ(slot_input.data() + 0x08, uintptr_t(cursor.data()));
+    StoreQ(self.data() + 0x10, uintptr_t(input.data()));
+    StoreQ(self.data() + 0x4028, players);
+    StoreQ(self.data() + 0x4030, players + 8);
+    std::memset(slot_input.data() + 0x800 + 0x1c + 100 * 8, 0xff, 8);
+    StoreQ(image.data + 0x24a9b08, 1);
+
+    using ExecFn = void (*)(void*);
+    using UpdFn = void (*)(void*, void*, void*);
+    using SlotFn = void* (*)(void*, uint32_t);
+    auto exec = reinterpret_cast<ExecFn>(LoadQ(image.data + kVtExec));
+    auto slot = reinterpret_cast<SlotFn>(LoadQ(image.data + kVtA));
+    auto upd = reinterpret_cast<UpdFn>(stub);
+    exec(self.data());
+    upd(self.data(), nullptr, nullptr);
+    (void)slot(self.data(), 0);
+
+    // Second sample: a different serial and one changed app byte must change the hash.
+    app[0x1000] ^= 0xff;
+    const int64_t changed = runtime_rollback_diag_test_state_hash(
+        flow.data(), flow.size(), app.data(), app.size());
+    if (changed == expect) {
+        FreeFakeImage(image);
+        return Fail("the state hash ignored a changed battle object");
+    }
+    generated_serial = 124;
+    std::memcpy(input.data(), &generated_serial, sizeof(generated_serial));
+    cursor[0] = 101;
+    StoreQ(image.data + 0x24a9b08, 2);
+    exec(self.data());
+    (void)slot(self.data(), 0);
+
+    // N4: a failed fault-safe read makes the sample unknown, not a partially hashed state.
+    runtime_rollback_diag_test_set_reader(TestReadFail);
+    generated_serial = 125;
+    std::memcpy(input.data(), &generated_serial, sizeof(generated_serial));
+    cursor[0] = 102;
+    StoreQ(image.data + 0x24a9b08, 3);
+    exec(self.data());
+    (void)slot(self.data(), 0);
+    runtime_rollback_diag_test_set_reader(nullptr);
+
+    // N1: shutdown must leave the live text call site alone (no PROT_EXEC-dropping write).
+    int32_t site_before = 0;
+    std::memcpy(&site_before, image.data + 0x3804af + 1, sizeof(site_before));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    sanctuary_net_diag_shutdown();
+    runtime_rollback_diag_shutdown();
+    int32_t site_after = 0;
+    std::memcpy(&site_after, image.data + 0x3804af + 1, sizeof(site_after));
+    if (site_after != site_before) {
+        FreeFakeImage(image);
+        return Fail("shutdown restored the live text call site");
+    }
+    FreeFakeImage(image);
+
+    const std::string text = NewestJsonl(std::getenv("EXMBO_USER_DIR"));
+    long long rows[4][18] = {};
+    int nrows = 0;
+    size_t pos = 0;
+    while (nrows < 4) {
+        const size_t nm = text.find("\"name\":\"frame\"", pos);
+        if (nm == std::string::npos) {
+            break;
+        }
+        const size_t ar = text.find("\"a\":[", nm);
+        if (ar == std::string::npos ||
+            std::sscanf(text.c_str() + ar,
+                        "\"a\":[%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld]",
+                        &rows[nrows][0], &rows[nrows][1], &rows[nrows][2], &rows[nrows][3],
+                        &rows[nrows][4], &rows[nrows][5], &rows[nrows][6], &rows[nrows][7],
+                        &rows[nrows][8], &rows[nrows][9], &rows[nrows][10], &rows[nrows][11],
+                        &rows[nrows][12], &rows[nrows][13], &rows[nrows][14], &rows[nrows][15],
+                        &rows[nrows][16], &rows[nrows][17]) != 18) {
+            break;
+        }
+        ++nrows;
+        pos = ar + 5;
+    }
+    if (nrows < 3) {
+        return Fail("the receive-site frames were not parseable");
+    }
+    const long long* v = rows[0];
+    const long long* w = rows[1];
+    const long long* x = rows[2];
+    if (v[4] != 123 || v[5] != 41 || v[6] != 100 || v[12] < 0 || v[13] != 1 || v[14] != 0 ||
+        v[15] != 0 || v[16] != 2 || v[17] != expect) {
+        return Fail("the direct receive site did not produce a complete frame");
+    }
+    if (w[4] != 124 || w[17] != changed || w[17] == expect) {
+        return Fail("the second state-hash sample did not follow the object change");
+    }
+    if (x[4] != 125 || x[15] != 0 || x[17] != -1) {
+        return Fail("a failed fault-safe read did not make the state hash unknown");
+    }
+    std::printf("hook-recv-site-ok recv=%lld consume_us=%lld delta=%lld hash=%lld\n", v[5],
+                v[12], v[13], v[17]);
+    return 0;
+}
+
+/* N2/N3: a wrong call target and an unavailable /proc/self/maps both leave the site untouched
+ * and the hook off; after the lookup recovers the same image installs. */
+int HookRecvSiteFail() {
+    if (const int rc = StartForRollback("NetDiagRecvSiteFail")) {
+        return rc;
+    }
+    FakeImage image = MakeFakeImageForSite();
+    if (!image.data) {
+        return Fail("cannot allocate the fake image");
+    }
+    RegisterFakeTitle(image.data);
+    if (runtime_rollback_diag_install(image.data, kFakeImageSize, "TEST18683") != 1) {
+        FreeFakeImage(image);
+        return Fail("the synthetic title did not install");
+    }
+    unsigned char* stub = FakeStub(image, kFakeImageSize);
+    constexpr size_t kSite = 0x3804af;
+    const int32_t good = int32_t(int64_t(kUpdOff) - int64_t(kSite + 5));
+    int32_t bad = int32_t(int64_t(kExecOff) - int64_t(kSite + 5));
+    std::memcpy(image.data + kSite + 1, &bad, sizeof(bad));
+    if (runtime_rollback_diag_install_site(image.data, kFakeImageSize, stub, FakePageSize()) != 0) {
+        FreeFakeImage(image);
+        return Fail("a wrong call target installed the site hook");
+    }
+    int32_t after = 0;
+    std::memcpy(&after, image.data + kSite + 1, sizeof(after));
+    if (after != bad) {
+        FreeFakeImage(image);
+        return Fail("the refused install modified the call site");
+    }
+#ifndef _WIN32
+    std::memcpy(image.data + kSite + 1, &good, sizeof(good));
+    runtime_rollback_diag_test_set_page_protection(TestNoPageProtection);
+    if (runtime_rollback_diag_install_site(image.data, kFakeImageSize, stub, FakePageSize()) != 0) {
+        FreeFakeImage(image);
+        return Fail("the site installed without a protection lookup");
+    }
+    std::memcpy(&after, image.data + kSite + 1, sizeof(after));
+    if (after != good) {
+        FreeFakeImage(image);
+        return Fail("the failed protection lookup modified the call site");
+    }
+    runtime_rollback_diag_test_set_page_protection(nullptr);
+    if (runtime_rollback_diag_install_site(image.data, kFakeImageSize, stub, FakePageSize()) != 1) {
+        FreeFakeImage(image);
+        return Fail("the site hook did not install after the lookup recovered");
+    }
+#endif
+    runtime_rollback_diag_shutdown();
+    FreeFakeImage(image);
+    std::printf("hook-recv-site-fail-ok\n");
     return 0;
 }
 
@@ -2296,12 +2762,341 @@ int Bench() {
 
 } // namespace
 
+#ifdef RD_TESTING
+// The smart-delay store checks page write permission before the one aligned store. Exercise the
+// parser on a real writable page, a read-only page and an unmapped address.
+static int GuestWritableMapped(uintptr_t address, uint64_t size) {
+    (void)size;
+    return address >= 0x1000; // the fixture's low page stands in for "unmapped"
+}
+
+static int GuestWritable() {
+    static unsigned char buffer[64] = {};
+    runtime_rollback_diag_test_set_mapped(GuestWritableMapped);
+    if (runtime_rollback_diag_test_writable((uintptr_t)buffer, sizeof(buffer)) != 1) {
+        return 1;
+    }
+#ifndef _WIN32
+    const long page = sysconf(_SC_PAGESIZE);
+    void* ro = mmap(nullptr, static_cast<size_t>(page), PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS,
+                    -1, 0);
+    if (ro == MAP_FAILED) {
+        return 2;
+    }
+    const int writable = runtime_rollback_diag_test_writable((uintptr_t)ro, 8);
+    munmap(ro, static_cast<size_t>(page));
+    if (writable != 0) {
+        return 3;
+    }
+#endif
+    if (runtime_rollback_diag_test_writable(0x10, 4) != 0) {
+        return 4;
+    }
+    std::printf("guest-writable-ok\n");
+    return 0;
+}
+#endif
+/* R3 N1: the recorded real call pattern. Both instances of the 133719-n2 run report
+ * execute: N, update: 0, slot_a: N, slot_b: N, so the desync check must sample from the
+ * objects the slot hooks see; requiring the Update self made it inert. This drives Execute and
+ * both slot hooks for 600 consumed frames, never calls Update, and asserts the sample and
+ * state_hash cadences. */
+int DesyncHooks() {
+    if (const int rc = StartForRollback("DesyncHooks")) {
+        return rc;
+    }
+    FakeImage image = MakeFakeImage();
+    if (!image.data) {
+        return Fail("cannot allocate the fake image");
+    }
+    std::memset(image.data + kExecOff, 0x90, 0x20);
+    image.data[kExecOff] = 0xc3; // ret
+    RegisterFakeTitle(image.data);
+    if (runtime_rollback_diag_install(image.data, kFakeImageSize, "TEST18683") != 1) {
+        FreeFakeImage(image);
+        return Fail("the synthetic title did not install");
+    }
+    runtime_desync_test_set_force_digest(1);
+    runtime_rollback_diag_test_set_state_every(60);
+    EstablishPeer();
+    sanctuary_net_diag_peer_sample(0x0100007f, 0x8f89, 60, 6000, 59, 5900, 1.5, 1, 4000, 1000);
+
+    std::vector<unsigned char> self(0x4100, 0);
+    std::vector<unsigned char> self_a(0x4100, 0);
+    std::vector<unsigned char> self_b(0x4100, 0);
+    std::vector<unsigned char> input(0x4100, 0);
+    // The two GetKeyBlockSlot input objects: +0x08 is the consumed-cursor pointer, +0x10 the
+    // generated-serial pointer (the two fields the check reads).
+    std::vector<unsigned char> slot_a(0x4100, 0);
+    std::vector<unsigned char> slot_b(0x4100, 0);
+    std::vector<unsigned char> cursor_a(8, 0);
+    std::vector<unsigned char> cursor_b(8, 0);
+    std::vector<unsigned char> gen_a(8, 0);
+    std::vector<unsigned char> gen_b(8, 0);
+    const uintptr_t players = uintptr_t(input.data() + 0x100);
+    StoreQ(self.data() + 0x10, uintptr_t(input.data()));
+    StoreQ(self.data() + 0x4028, players);
+    StoreQ(self.data() + 0x4030, players + 8);
+    // GetKeyBlockSlot's self+0x08 is the slot's input object; that object holds the cursor and
+    // generated-serial pointers at +0x08/+0x10 (the same shape HookUnknownRecv models).
+    StoreQ(self_a.data() + 0x08, uintptr_t(slot_a.data()));
+    StoreQ(self_b.data() + 0x08, uintptr_t(slot_b.data()));
+    StoreQ(slot_a.data() + 0x08, uintptr_t(cursor_a.data()));
+    StoreQ(slot_a.data() + 0x10, uintptr_t(gen_a.data()));
+    StoreQ(slot_b.data() + 0x08, uintptr_t(cursor_b.data()));
+    StoreQ(slot_b.data() + 0x10, uintptr_t(gen_b.data()));
+
+    using ExecFn = void (*)(void*);
+    using SlotFn = void* (*)(void*, uint32_t);
+    auto exec = reinterpret_cast<ExecFn>(LoadQ(image.data + kVtExec));
+    auto slot_a_fn = reinterpret_cast<SlotFn>(LoadQ(image.data + kVtA));
+    auto slot_b_fn = reinterpret_cast<SlotFn>(LoadQ(image.data + kVtB));
+
+    constexpr int kFrames = 600;
+    for (int i = 0; i < kFrames; ++i) {
+        const uint32_t generated = uint32_t(i) + 4; // Execute is ahead of the consumed cursor by D
+        std::memcpy(input.data(), &generated, sizeof(generated));
+        std::memcpy(gen_a.data(), &generated, sizeof(generated));
+        std::memcpy(gen_b.data(), &generated, sizeof(generated));
+        cursor_a[0] = static_cast<unsigned char>(i & 0xff);
+        cursor_b[0] = static_cast<unsigned char>(i & 0xff);
+        exec(self.data());
+        (void)slot_a_fn(self_a.data(), 0);
+        (void)slot_b_fn(self_b.data(), 0);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const uint32_t state_samples = runtime_rollback_diag_test_state_samples();
+    const int coverage = runtime_desync_test_impl_coverage();
+    sanctuary_net_diag_shutdown();
+    FreeFakeImage(image);
+
+    const std::string text = NewestJsonl(std::getenv("EXMBO_USER_DIR"));
+    const std::string cat = "\"cat\":\"desync\"";
+    const std::string sample_row = "\"cat\":\"desync\",\"name\":\"sample\"";
+    int samples = 0;
+    for (size_t at = text.find(cat); at != std::string::npos; at = text.find(cat, at + 1)) {
+        if (text.compare(at, sample_row.size(), sample_row) == 0) ++samples;
+    }
+    const bool refused = text.find("\"cat\":\"desync\",\"name\":\"refused\"") != std::string::npos;
+    if (refused) {
+        return Fail("the real call pattern (no Update hook) refused the desync samples");
+    }
+    // Frame 0 starts the session (the sample at index 0 is not emitted), so 600 frames at 60
+    // give indices 60..540: nine rows.
+    if (samples != 9) {
+        std::printf("desync-hooks: expected 9 desync/sample rows for 600 frames at 60, got %d\n",
+                    samples);
+        return 1;
+    }
+    if (text.find("\"name\":\"sample\",\"frame\":540") == std::string::npos) {
+        return Fail("the last desync/sample row is not at consumed frame 540");
+    }
+    if (text.find("\"name\":\"sample\",\"frame\":256") != std::string::npos ||
+        text.find("\"name\":\"sample\",\"frame\":0,") != std::string::npos) {
+        return Fail("the desync/sample cadence is not the linear consumed serial");
+    }
+    // R3 C4: the sampler's label is the linear consumed serial. In this drive the cursor byte
+    // is index & 0xff and serial_gen is index + 4, so a label of 540 is neither (544, 28).
+    const int32_t state_label = runtime_rollback_diag_test_last_state_serial();
+    if (state_label != 540) {
+        std::printf("desync-hooks: state_hash label %d is not the linear serial 540\n",
+                    state_label);
+        return 1;
+    }
+    if (state_label % 60 != 0) {
+        return Fail("the state_hash label is not the linear consumed serial cadence");
+    }
+    if (state_samples != 10) {
+        std::printf("desync-hooks: expected 10 state_hash samples for 600 frames at 60, got %u\n",
+                    state_samples);
+        return 1;
+    }
+    if (coverage != 2) {
+        std::printf("desync-hooks: expected the two slot-hook input objects, got %d\n", coverage);
+        return 1;
+    }
+    std::printf("desync-hooks-ok samples=%d state=%u impls=%d\n", samples, state_samples,
+                coverage);
+    return 0;
+}
+// Split/route rows through the real writer: the transport's field builder
+// (P2PSplitLog::FormatFields) and sanctuary_net_diag_peer_event must produce rows a tester can
+// read, carrying the battle frame and aliases only - never the endpoint, the member id or a key.
+int SplitRows() {
+    const char* dir = std::getenv("EXMBO_USER_DIR");
+    if (!dir || !*dir) {
+        return Fail("EXMBO_USER_DIR is required");
+    }
+    if (!sanctuary_net_diag_start(dir, "NetDiagSplitRows", "CUSA00000", "online")) {
+        return Fail("diagnostics did not start");
+    }
+    // A frame must not report a battle frame before the game produced one.
+    if (sanctuary_net_diag_battle_frame() != -1) {
+        return Fail("battle frame is not -1 before the first input frame");
+    }
+    SanctuaryNetDiagInputFrame frame{};
+    frame.serial_gen = 500;
+    frame.d_frames = 4;
+    frame.serial_con = 240;
+    frame.players = 4;
+    frame.impl = 0;
+    frame.player = 2;
+    if (sanctuary_net_diag_local_seat() != -1) {
+        return Fail("local seat is not -1 before the first input frame");
+    }
+    sanctuary_net_diag_input_frame(&frame);
+    if (sanctuary_net_diag_local_seat() != 2) {
+        return Fail("the local seat is not the player argument of the input frame");
+    }
+    if (sanctuary_net_diag_battle_frame() != 496) {
+        return Fail("the battle frame is not the linear consumed serial (serial_gen - d_frames)");
+    }
+
+    // The real source: the split log's own state machine decides, FormatFields builds the row.
+    P2PSplitLog::Peer peer{};
+    P2PSplitLog::Observed seed{};
+    seed.present = true;
+    seed.battle_active = true;
+    seed.silence_ms = 16;
+    (void)P2PSplitLog::Observe(peer, seed, 1000, 496);
+    seed.route = 1;
+    seed.relay = 9;
+    P2PSplitLog::Result routed = P2PSplitLog::Observe(peer, seed, 2000, 496);
+    seed.silence_ms = 1600;
+    P2PSplitLog::Result out = P2PSplitLog::Observe(peer, seed, 3000, 496);
+    seed.silence_ms = 16;
+    P2PSplitLog::Result back = P2PSplitLog::Observe(peer, seed, 4000, 496);
+    if (routed.count != 1 || out.count != 2 || back.count != 2) {
+        return Fail("the split log did not produce the expected episodes");
+    }
+
+    const std::string member_alias = sanctuary_net_diag_alias("member", 7);
+    const std::string relay_alias = sanctuary_net_diag_alias("member", 9);
+    const uint32_t peer_addr = 0x0100007f; // 127.0.0.1
+    const uint16_t peer_port = 0x8f89;
+    const auto emit = [&](const char* name, const P2PSplitLog::Event& event) {
+        const std::string fields =
+            P2PSplitLog::FormatFields(event, member_alias, relay_alias);
+        sanctuary_net_diag_peer_event("p2p", name, peer_addr, peer_port, fields.c_str());
+    };
+    // The addendum rows (R2 condition): the battle-start roster and a relay expiry, through the
+    // same builders the transport and the matching2 glue call, with the same privacy canaries.
+    const std::string roster = member_alias + "," + relay_alias + "," +
+                               sanctuary_net_diag_alias("member", 8) + "," +
+                               sanctuary_net_diag_alias("member", 6);
+    sanctuary_net_diag_event(
+        "p2p", "battle_roster",
+        P2PSplitLog::FormatBattleRoster(1, 2, 4, true, member_alias, roster, 496).c_str());
+    sanctuary_net_diag_event(
+        "signaling", "relay_expired",
+        P2PSplitLog::FormatRelayExpired("grant", member_alias, relay_alias, member_alias).c_str());
+    emit("route", routed.events[0]);
+    emit("blackout", out.events[0]);
+    emit("split", out.events[1]);
+    emit("blackout", back.events[0]);
+    emit("split", back.events[1]);
+    // The desync row family through the same writer and the real receive path (fresh R2
+    // condition): one local sample, one remote sample with a different hash, so the product
+    // decides "mismatch" and sanctuary_net_diag_peer_event has to alias the endpoint.
+    runtime_desync_test_reset();
+    runtime_desync_test_enable();
+    runtime_desync_test_add_sample(120, 0x11223344u);
+    {
+        uint8_t body[EXMBO_DESYNC_BODY_SIZE];
+        std::memset(body, 0, sizeof(body));
+        const uint16_t seq = 1, frame_lo = 120, kinds = EXMBO_DESYNC_KIND_V1;
+        const uint8_t layout = EXMBO_DESYNC_LAYOUT_VER, title = 0;
+        const uint32_t hash = 0xdeadbeefu;
+        std::memcpy(body + 0, &seq, 2);
+        std::memcpy(body + 2, &frame_lo, 2);
+        std::memcpy(body + 4, &kinds, 2);
+        std::memcpy(body + 6, &layout, 1);
+        std::memcpy(body + 7, &title, 1);
+        std::memcpy(body + 8, &hash, 4);
+        (void)runtime_desync_rx(7, peer_addr, peer_port, body, sizeof(body));
+    }
+    // The writer's own alias for that endpoint, read while diagnostics are still enabled (the
+    // alias accessor is a no-op once they stop).
+    const std::string desync_peer = sanctuary_net_diag_alias(
+        "peer", (static_cast<uint64_t>(peer_addr) << 16) | peer_port);
+    sanctuary_net_diag_shutdown();
+
+    const std::string text = NewestJsonl(dir);
+    if (text.empty()) {
+        return Fail("no diagnostics file was written");
+    }
+    if (text.find("\"cat\":\"p2p\",\"name\":\"route\"") == std::string::npos ||
+        text.find("\"cat\":\"p2p\",\"name\":\"blackout\"") == std::string::npos ||
+        text.find("\"cat\":\"p2p\",\"name\":\"split\"") == std::string::npos) {
+        return Fail("the split/route rows did not reach the file");
+    }
+    if (text.find("\"member\":\"" + member_alias + "\"") == std::string::npos) {
+        return Fail("the member alias is missing from the rows");
+    }
+    if (text.find("\"relay\":\"" + relay_alias + "\"") == std::string::npos) {
+        return Fail("the relay alias is missing from the relayed rows");
+    }
+    if (text.find("\"frame\":496") == std::string::npos) {
+        return Fail("the battle frame is missing from the rows");
+    }
+    if (text.find("\"name\":\"battle_roster\"") == std::string::npos ||
+        text.find("\"pos_matches_pad\":0") == std::string::npos ||
+        text.find("\"members\":4") == std::string::npos ||
+        text.find("\"self_pos\":2") == std::string::npos ||
+        text.find("\"order\":\"server\"") == std::string::npos) {
+        return Fail("the battle-start roster row is missing or does not name seat vs order");
+    }
+    if (text.find("\"name\":\"relay_expired\"") == std::string::npos ||
+        text.find("\"kind\":\"grant\"") == std::string::npos) {
+        return Fail("the relay-expiry row is missing");
+    }
+    if (text.find("\"kind\":\"blackout\"") == std::string::npos ||
+        text.find("\"state\":\"end\"") == std::string::npos ||
+        text.find("\"length_ms\":2600") == std::string::npos) {
+        return Fail("the split row does not name its episode, state and length");
+    }
+    // The desync row family (fresh R2 condition): the row exists and its peer is the writer's
+    // salted alias of the endpoint, not the endpoint itself.
+    if (text.find("\"cat\":\"desync\",\"name\":\"mismatch\"") == std::string::npos) {
+        return Fail("the desync mismatch row did not reach the file");
+    }
+    if (desync_peer.empty() ||
+        text.find("\"cat\":\"desync\",\"name\":\"mismatch\",\"peer\":\"" + desync_peer + "\"") ==
+            std::string::npos) {
+        return Fail("the desync row does not carry the aliased peer");
+    }
+    // Privacy canaries: the endpoint, the raw member ids and any key material must be absent.
+    if (text.find("7f000001") != std::string::npos || text.find("7F000001") != std::string::npos ||
+        text.find("8f89") != std::string::npos || text.find("8F89") != std::string::npos) {
+        return Fail("a raw endpoint reached the file");
+    }
+    if (text.find("\"member\":\"7\"") != std::string::npos ||
+        text.find("\"relay\":\"9\"") != std::string::npos) {
+        return Fail("a raw member id reached the file");
+    }
+    if (text.find("\"addr\"") != std::string::npos || text.find("\"port\"") != std::string::npos ||
+        text.find("\"key\"") != std::string::npos) {
+        return Fail("an address/port/key field exists in a split row");
+    }
+    if (sanctuary_net_diag_battle_frame() != -1 || sanctuary_net_diag_local_seat() != -1) {
+        return Fail("the battle frame/seat did not reset when diagnostics stopped");
+    }
+    std::printf("split-rows-ok rows=8\n");
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) {
         return Bench();
     }
     if (argc > 1 && std::strcmp(argv[1], "--off-check") == 0) {
         return OffCheck();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--refused-dir") == 0) {
+        return RefusedDir();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--refusal-token") == 0) {
+        return RefusalTokens();
     }
     if (argc > 1 && std::strcmp(argv[1], "--saturate") == 0) {
         return Saturate();
@@ -2376,6 +3171,18 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "--hook-execute-update") == 0) {
         return HookExecuteUpdate();
     }
+    if (argc > 1 && std::strcmp(argv[1], "--desync-hooks") == 0) {
+        return DesyncHooks();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--hook-unknown-recv") == 0) {
+        return HookUnknownRecv();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--hook-recv-site") == 0) {
+        return HookRecvSite();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--hook-recv-site-fail") == 0) {
+        return HookRecvSiteFail();
+    }
     if (argc > 1 && std::strcmp(argv[1], "--input-capture-hour-cap") == 0) {
         return InputCaptureHourCap();
     }
@@ -2387,6 +3194,12 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::strcmp(argv[1], "--input-stall-recovery") == 0) {
         return InputStallRecovery();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--guest-writable") == 0) {
+        return GuestWritable();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--split-rows") == 0) {
+        return SplitRows();
     }
 #endif
     return RunSession(argc > 0 ? argv[0] : "net-diag-test");

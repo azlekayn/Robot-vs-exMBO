@@ -829,7 +829,7 @@ mod tests {
         path.is_file().then_some(path)
     }
 
-    /// Golden `1f3caf58…` from the real dump: read it, rebuild the header through the shared
+    /// Golden `b1aa7709…` from the real dump: read it, rebuild the header through the shared
     /// writer, and keep the rest byte for byte. Skipped when the local output is absent.
     #[test]
     fn the_real_linked_image_round_trips_through_the_header_writer() {
@@ -840,12 +840,12 @@ mod tests {
         let data = std::fs::read(&path).unwrap();
         assert_eq!(
             hex(&Sha256::digest(&data)),
-            "1f3caf589fbdc3681f8f426d5cefcf010523ed604439f94fcc11aa61ba19d9e4"
+            "b1aa77094b572004ef2b7e9ac285fa5debe4964dcd032852cf99370dd686c426"
         );
         let layout = read_layout(&data, "boot-linked.bin").unwrap();
         assert_eq!(layout.magic, MAGIC6);
         assert_eq!(layout.version(), 6);
-        assert_eq!(layout.size, 44_716_368);
+        assert_eq!(layout.size, 44_728_320);
         assert_eq!(layout.entry, 128);
         assert_eq!(layout.nsegments, 12);
         assert_eq!(layout.nrelocs, 334_854);
@@ -885,9 +885,11 @@ mod tests {
         assert_eq!(&data[..header_end], &rebuilt[..]);
         rebuilt.extend_from_slice(&data[header_end..]);
         assert_eq!(&rebuilt, &data);
+        // The rewrite must be byte-identical (asserted just above), so this is the same digest
+        // as the as-read one: it guards against a writer that changes the image behind it.
         assert_eq!(
             hex(&Sha256::digest(&rebuilt)),
-            "1f3caf589fbdc3681f8f426d5cefcf010523ed604439f94fcc11aa61ba19d9e4"
+            "b1aa77094b572004ef2b7e9ac285fa5debe4964dcd032852cf99370dd686c426"
         );
     }
 }

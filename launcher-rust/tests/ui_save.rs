@@ -261,13 +261,14 @@ fn a_python_settings_file_saves_unchanged_but_for_the_key_set() {
         serde_json::from_slice(&fs::read(dir.path().join("settings.json")).unwrap()).unwrap();
     let mut back = back.as_object().unwrap().clone();
     let mut original = original.as_object().unwrap().clone();
-    // Same keys in the same order: nothing new, nothing gone. `net_diagnostics` is a
-    // launcher-only default with no Python counterpart, so the first save adds it.
+    // Same keys in the same order: nothing new, nothing gone. `net_diagnostics` is the one
+    // launcher-only default with no Python counterpart, so the first save adds it. `smart_delay`
+    // is no longer a setting: a fresh file has no such key and one is not written.
     assert!(back
         .keys()
         .filter(|key| key.as_str() != "net_diagnostics")
         .eq(original.keys()));
-    for unwritten in ["launcher_effects", "controls_device"] {
+    for unwritten in ["launcher_effects", "controls_device", "smart_delay"] {
         assert!(!back.contains_key(unwritten), "{unwritten}");
     }
     assert_eq!(back.remove("close_on_play"), Some(json!(false)));
@@ -292,7 +293,8 @@ fn a_seeded_key_saves_to_the_ini_and_leaves_settings_json_alone() {
     save(&mut state);
     assert!(state.modal.is_none());
     // The Python file has no launcher-only `net_diagnostics` key; if this save rewrites the
-    // settings file, that one default is the only addition.
+    // settings file, that one default is the only addition. (`smart_delay` is no longer a setting
+    // and is neither written nor removed.)
     let after = fs::read_to_string(&config).unwrap();
     let after = after.replace("  \"net_diagnostics\": true,\n", "");
     assert_eq!(after, before.trim_end_matches('\n'));

@@ -155,6 +155,19 @@ __asm__(".text\n.globl enter_on_stack\nenter_on_stack:\n"
         " mov %rbp,%rsp\n pop %rbp\n ret\n");
 #endif
 static ABI void guest_exit(void) { puts("Runtime: process finalizer callback reached"); }
+/* A guest address inside a linked module, when it is not the main image: "module N+0x...". Returns
+ * 1 when it wrote a description. The linked modules are mapped by the loader; their names are not
+ * kept in this table, so the index and the offset are what the report can name. */
+static int describe_linked_module(uintptr_t address, char *out, size_t size) {
+    for (uint64_t m = 0; m < module_count; ++m) {
+        const uintptr_t start = (uintptr_t)image + modules[m].base;
+        if (modules[m].size && address >= start && address - start < modules[m].size) {
+            snprintf(out, size, "guest module %" PRIu64 " +0x%" PRIxPTR, m, address - start);
+            return 1;
+        }
+    }
+    return 0;
+}
 #ifdef _WIN32
 static void describe_address(char *out, size_t size, uintptr_t address) {
     HMODULE module=NULL;
@@ -166,6 +179,7 @@ static void describe_address(char *out, size_t size, uintptr_t address) {
             snprintf(out+n,size-n," While emulating site 0x%" PRIx64 " (%s)",isa_table->sites[site].offset,isa_kind_name(isa_table->sites[site].kind));
         return;
     }
+    if (image && describe_linked_module(address,out,size)) return;
     if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCSTR)address,&module) && module) {
         GetModuleFileNameA(module,name,sizeof(name));
         const char *base=strrchr(name,'\\');
@@ -315,27 +329,61 @@ static LONG fatal_exception(EXCEPTION_POINTERS *info) {
     const CONTEXT *c=info->ContextRecord;
     char where[MAX_PATH+64];
     describe_address(where,sizeof(where),(uintptr_t)c->Rip);
+    /* The first line names the exception code, the faulting address and the module+offset; the
+     * frames go through the shared crash formatter, which only copies and writes (no stdio lock
+     * the faulting thread may still hold). */
+    char header[MAX_PATH+256];
+    const char *kind;
     if (record->ExceptionCode==EXCEPTION_STACK_OVERFLOW)
-        fprintf(stderr,"Crash: stack overflow at %s (thread %lu)\n",where,GetCurrentThreadId());
+        kind="Crash: stack overflow";
     else if (record->ExceptionCode==EXCEPTION_ACCESS_VIOLATION && record->NumberParameters>=2)
-        fprintf(stderr,"Fault: %s access to %p at %s (thread %lu)\n",
-                record->ExceptionInformation[0]==1 ? "write" : record->ExceptionInformation[0]==8 ? "execute" : "read",
-                (void *)record->ExceptionInformation[1],where,GetCurrentThreadId());
+        kind=record->ExceptionInformation[0]==1 ? "Fault: write access" :
+             record->ExceptionInformation[0]==8 ? "Fault: execute access" : "Fault: read access";
     else
-        fprintf(stderr,"Fault: exception 0x%08lx at %s (thread %lu)\n",record->ExceptionCode,where,GetCurrentThreadId());
-    fprintf(stderr,"  rax=%016llx rbx=%016llx rcx=%016llx rdx=%016llx\n  rsi=%016llx rdi=%016llx rbp=%016llx rsp=%016llx\n",
-            c->Rax,c->Rbx,c->Rcx,c->Rdx,c->Rsi,c->Rdi,c->Rbp,c->Rsp);
-    if (gpu_enabled) exmbogpu_dump_guest_writes(info);
+        kind="Fault: exception";
+    if (record->ExceptionCode==EXCEPTION_STACK_OVERFLOW) {
+        snprintf(header,sizeof(header),"Crash: stack overflow at %s (thread %lu [%s])\n",
+                 where,GetCurrentThreadId(),exmbo_crash_get_thread_name());
+    } else if (record->ExceptionCode==EXCEPTION_ACCESS_VIOLATION && record->NumberParameters>=2) {
+        snprintf(header,sizeof(header),"Fault: %s to 0x%llx at %s (thread %lu [%s], exception 0x%08lx)\n",
+                 kind+7,(unsigned long long)record->ExceptionInformation[1],where,
+                 GetCurrentThreadId(),exmbo_crash_get_thread_name(),record->ExceptionCode);
+    } else {
+        snprintf(header,sizeof(header),"Fault: exception 0x%08lx at %s (thread %lu [%s])\n",
+                 record->ExceptionCode,where,GetCurrentThreadId(),exmbo_crash_get_thread_name());
+    }
+    const char *frames[24];
+    char frame_text[24][MAX_PATH+96];
+    unsigned frame_count=0;
     /* rbp chain (guest and host code keep frame pointers). */
     uintptr_t rbp=(uintptr_t)c->Rbp;
-    for (int depth=0; depth<24 && rbp; ++depth) {
+    for (int depth=0; depth<24 && rbp && frame_count<24; ++depth) {
         uintptr_t frame[2];
         SIZE_T got=0;
         if (!ReadProcessMemory(GetCurrentProcess(),(void *)rbp,frame,sizeof(frame),&got) || got!=sizeof(frame) || frame[0]<=rbp) break;
-        describe_address(where,sizeof(where),frame[1]);
-        fprintf(stderr,"  #%d %s\n",depth,where);
+        describe_address(frame_text[frame_count],sizeof(frame_text[frame_count]),frame[1]);
+        frames[frame_count]=frame_text[frame_count];
+        ++frame_count;
         rbp=frame[0];
     }
+    /* A driver frame may not keep rbp: fall back to the unwinder's view of the handler stack. */
+    if (frame_count==0) {
+        void *raw[24];
+        USHORT n=RtlCaptureStackBackTrace(1,24,raw,NULL);
+        for (USHORT i=0;i<n && frame_count<24;++i) {
+            describe_address(frame_text[frame_count],sizeof(frame_text[frame_count]),(uintptr_t)raw[i]);
+            frames[frame_count]=frame_text[frame_count];
+            ++frame_count;
+        }
+    }
+    exmbo_crash_report_frames(header,frames,frame_count);
+    char registers[256];
+    snprintf(registers,sizeof(registers),
+             "  rax=%016llx rbx=%016llx rcx=%016llx rdx=%016llx\n"
+             "  rsi=%016llx rdi=%016llx rbp=%016llx rsp=%016llx\n",
+             c->Rax,c->Rbx,c->Rcx,c->Rdx,c->Rsi,c->Rdi,c->Rbp,c->Rsp);
+    exmbo_crash_write_text(registers);
+    if (gpu_enabled) exmbogpu_dump_guest_writes(info);
     if (isa_table) isa_rewrite_report(isa_table,stderr);
     fflush(NULL);
     /* A stack overflow is reported with its NTSTATUS value, so run.py can map it and the crash
@@ -574,15 +622,24 @@ static void fault(int sig, siginfo_t *info, void *context) {
     if (site >= 0)
         snprintf(emulating, sizeof(emulating), " While emulating site 0x%" PRIx64 " (%s)",
                  isa_table->sites[site].offset, isa_kind_name(isa_table->sites[site].kind));
+    char linked[96] = "";
+    if (!(site >= 0 || rip - (uintptr_t)image < 0x10000000) && image)
+        describe_linked_module(rip, linked, sizeof(linked));
+    const char *thread_name = exmbo_crash_get_thread_name();
     if (site >= 0 || rip - (uintptr_t)image < 0x10000000)
-        snprintf(line, sizeof(line), "Guest fault (signal %d) at guest offset 0x%lx, address %p%s\n",
-                 sig, (unsigned long)(rip - (uintptr_t)image), info->si_addr, emulating);
+        snprintf(line, sizeof(line), "Guest fault (signal %d) at guest offset 0x%lx, address %p%s (thread %lu [%s])\n",
+                 sig, (unsigned long)(rip - (uintptr_t)image), info->si_addr, emulating,
+                 (unsigned long)gettid(), thread_name);
+    else if (linked[0] != '\0')
+        snprintf(line, sizeof(line), "Guest fault (signal %d) in %s at address %p (thread %lu [%s])\n",
+                 sig, linked, info->si_addr, (unsigned long)gettid(), thread_name);
     else if (dladdr((void *)rip, &where) && where.dli_fname)
-        snprintf(line, sizeof(line), "Host fault (signal %d) in %s+0x%lx (%s), address %p\n", sig, where.dli_fname,
-                 (unsigned long)(rip - (uintptr_t)where.dli_fbase), where.dli_sname ? where.dli_sname : "?", info->si_addr);
+        snprintf(line, sizeof(line), "Host fault (signal %d) in %s+0x%lx (%s), address %p (thread %lu [%s])\n", sig, where.dli_fname,
+                 (unsigned long)(rip - (uintptr_t)where.dli_fbase), where.dli_sname ? where.dli_sname : "?", info->si_addr,
+                 (unsigned long)gettid(), thread_name);
     else
-        snprintf(line, sizeof(line), "Fault (signal %d) at RIP %p, address %p\n", sig, (void *)rip, info->si_addr);
-    { ssize_t written_=write(2, line, strlen(line)); (void)written_; }
+        snprintf(line, sizeof(line), "Fault (signal %d) at RIP %p, address %p (thread %lu [%s])\n", sig, (void *)rip, info->si_addr,
+                 (unsigned long)gettid(), thread_name);
     if (gpu_enabled) exmbogpu_dump_guest_writes(context);
 #ifndef _WIN32
     call_trace_report();
@@ -592,22 +649,30 @@ static void fault(int sig, siginfo_t *info, void *context) {
     { const char *w = getenv("EXMBO_FAULT_WAIT");
       if (w && w[0] == '1') {
           prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
-          snprintf(line, sizeof(line), "Fault wait: attach with gdb -p %d\n", (int)getpid());
-          { ssize_t w_=write(2, line, strlen(line)); (void)w_; }
+          char wait_line[96];
+          snprintf(wait_line, sizeof(wait_line), "Fault wait: attach with gdb -p %d\n", (int)getpid());
+          { ssize_t w_=write(2, wait_line, strlen(wait_line)); (void)w_; }
           for (;;) pause();
       } }
 #endif
-    /* Host call chain (frames with unwind info; guest frames end it). */
+    /* Host call chain (frames with unwind info; guest frames end it). The shared formatter writes
+     * them with copies only, so the report needs no stdio lock the faulting thread may hold. */
     void *frames[32];
     int depth = backtrace(frames, 32);
-    for (int i = 2; i < depth; ++i) {
+    const char *frame_text[32];
+    char frame_store[32][320];
+    unsigned frame_count = 0;
+    for (int i = 2; i < depth && frame_count < 32; ++i) {
         if (dladdr(frames[i], &where) && where.dli_fname)
-            snprintf(line, sizeof(line), "  #%d %s+0x%lx (%s)\n", i, where.dli_fname,
+            snprintf(frame_store[frame_count], sizeof(frame_store[frame_count]),
+                     "%s+0x%lx (%s)", where.dli_fname,
                      (unsigned long)((uintptr_t)frames[i] - (uintptr_t)where.dli_fbase), where.dli_sname ? where.dli_sname : "?");
         else
-            snprintf(line, sizeof(line), "  #%d %p\n", i, frames[i]);
-        ssize_t written_=write(2, line, strlen(line)); (void)written_;
+            snprintf(frame_store[frame_count], sizeof(frame_store[frame_count]), "%p", frames[i]);
+        frame_text[frame_count] = frame_store[frame_count];
+        ++frame_count;
     }
+    exmbo_crash_report_frames(line, frame_text, frame_count);
     if (isa_table) { isa_rewrite_report(isa_table, stderr); fflush(stderr); }
     _exit(128 + sig);
 }
@@ -787,6 +852,7 @@ int main(int argc, char **argv) {
     exmbo_crash_install();
     exmbo_install_terminate_handler();
     exmbo_crash_thread_guard();
+    exmbo_crash_set_thread_name("main");
 #ifndef _WIN32
     /* EXMBO_DEBUGGABLE=1 (development): any process of this user may read this one's memory
      * (tools that inspect the game's data while it runs). */
@@ -1064,12 +1130,21 @@ int main(int argc, char **argv) {
         sfo_value(sfo,"ATTRIBUTE",NULL,0,&attributes);
         uint64_t sdk=0;
         if (procparam) memcpy(&sdk,image+procparam+16,8); /* procparam: size, magic, count, sdk_version */
-        /* Opt-in online diagnostics (EXMBO_NET_DIAGNOSTICS=1). Off: no file, no thread. */
+        /* Online diagnostics. run.py sets EXMBO_NET_DIAGNOSTICS=1 by default; =0 turns it off.
+         * Off: no file, no thread. */
         {
             const char *lan=getenv("EXMBO_LAN");
             const char *mode=runtime_net_online_enabled() ? "online" : (lan && lan[0]=='1' ? "lan" : "offline");
-            if (sanctuary_net_diag_start(user_dir ? user_dir : "user",title,serial,mode))
-                printf("Net diag: recording under %s/net-diag\n",user_dir ? user_dir : "user");
+            if (sanctuary_net_diag_start(user_dir ? user_dir : "user",title,serial,mode)) {
+                const char *protection=sanctuary_net_diag_protection();
+                if (protection && !strcmp(protection,"volume"))
+                    printf("Net diag: recording under %s/net-diag (acl=volume: this volume keeps no "
+                           "per-file ACLs, so the folder has the volume's default access)\n",
+                           user_dir ? user_dir : "user");
+                else
+                    printf("Net diag: recording under %s/net-diag (acl=%s)\n",
+                           user_dir ? user_dir : "user", protection && protection[0] ? protection : "owner");
+            }
         }
         SanctuaryGpuConfig gpu={title,serial,user_dir ? user_dir : "user",(uint32_t)sdk,attributes,1920,1080};
         gpu_enabled=1; /* page tracking starts while the rasterizer registers guest memory */
@@ -1171,7 +1246,12 @@ int main(int argc, char **argv) {
         runtime_set_report_hook(isa_report_hook);
         protect(stubs, stub_area, 5);
     }
-    if (runtime_menu_pointer_install(image, size, hook_page, page_size)) protect(hook_page, page_size, 5);
+    const int menu_hooks = runtime_menu_pointer_install(image, size, hook_page, page_size);
+    /* The receive adapter calls Update directly, so the vtable hook alone never fires; redirect
+     * that call into the same executable page (bytes 64..79, outside the two menu stubs). */
+    const int recv_site_hook =
+        runtime_rollback_diag_install_site(image, size, hook_page + 64, page_size - 64);
+    if (menu_hooks || recv_site_hook) protect(hook_page, page_size, 5);
     protect(traps, round_page((import_count + 1) * 32), 5);
     protect(image, round_page(size), 0);
     int executable_entry = 0;

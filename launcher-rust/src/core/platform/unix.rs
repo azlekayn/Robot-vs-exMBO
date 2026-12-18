@@ -119,6 +119,17 @@ impl Job {
         Job { pgid: 0 }
     }
 
+    /// No job object on Unix: the child is already in its own process group, and the orderly
+    /// signal path stops it. SIGKILL remains uncatchable (nothing portable to arm here).
+    pub fn attach_kill_on_close(child: &Child) -> Option<Job> {
+        Some(Job::attach(child))
+    }
+
+    /// Nothing to arm on Unix.
+    pub fn set_kill_on_close(&mut self, _kill: bool) -> bool {
+        true
+    }
+
     /// SIGTERM to the group, then SIGKILL after three seconds.
     pub fn terminate(&mut self) {
         if self.pgid <= 0 {

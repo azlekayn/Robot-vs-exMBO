@@ -2,7 +2,7 @@
 //!
 //! The internal rename (`SANCTUARY_*` → `EXMBO_*`) lives here: the constants are the new names,
 //! and [`get`]/[`get_os`]/[`is_set`] apply the same precedence rules as every other layer
-//! (see `RENAME-PLAN.md`):
+//! (see `docs/env-compat.md`):
 //!
 //! * an empty `EXMBO_*` value is unset, so a non-empty legacy value still applies;
 //! * `LAN` is off when either spelling says `0`;

@@ -24,6 +24,12 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    env:
+      # Release builds never take the verified-cache fallback: the live snapshot must verify,
+      # so an unavailable, clamped or drifted snapshot fails the release before the container
+      # apt-fetches from it. Local/Deck builds may fall back to a cache of previously
+      # verified indices when the host is down and the build image is already current.
+      EXMBO_SNAPSHOT_VERIFY: online
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -45,7 +51,7 @@ jobs:
         run: sudo -E bash packaging/deck/launcher.sh
       - name: Build the portable 2.38 runtime (same bytes as Deck)
         # No host-toolchain escape here: this must be the portable 2.38 path.
-        run: sudo -E bash build-portable.sh --require-launcher
+        run: sudo -E bash build-portable.sh --release --require-launcher
       - name: Policy suites (strict release mode)
         # After the build the image, stage and patchelf exist. Release mode turns any skipped
         # fixture check into a failure, so this gate cannot pass silently.
@@ -58,13 +64,17 @@ jobs:
       - name: Build AppImage from the portable runtime
         env:
           EXMBO_APPIMAGE_PORTABLE: '1'
+          # The release plugin guard: packaging/linux/build.sh fails without a staged SaveServ
+          # library when this is 1. The tag workflow must fail closed like the manual release,
+          # not bypass the guard (R3 #2 / R2 Med).
+          EXMBO_RELEASE: '1'
         run: sudo -E bash packaging/linux/build.sh
       - name: Smoke test
-        run: sudo bash packaging/linux/smoke-test.sh dist/Robot-vs-exMBO-linux-x86_64.AppImage
+        run: sudo bash packaging/linux/smoke-test.sh dist/Robot-vs-exMBO-x86_64.AppImage
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: Robot-vs-exMBO-linux-x86_64.AppImage
-          path: dist/Robot-vs-exMBO-linux-x86_64.AppImage
+          name: Robot-vs-exMBO-x86_64.AppImage
+          path: dist/Robot-vs-exMBO-x86_64.AppImage
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Robot-vs-exMBO-linux-x86_64.tar.gz
@@ -110,6 +120,10 @@ jobs:
           source "$HOME/.cargo/env" 2>/dev/null || export PATH="$HOME/.cargo/bin:$PATH"
           (cd launcher-rust && rustup target add x86_64-pc-windows-gnu)
       - name: Package
+        # The release plugin guard: packaging/windows/package.sh fails without a staged SaveServ
+        # library when this is 1 (the tag workflow must fail closed, not bypass it).
+        env:
+          EXMBO_RELEASE: '1'
         run: |
           source "$HOME/.cargo/env" 2>/dev/null || export PATH="$HOME/.cargo/bin:$PATH"
           bash packaging/windows/package.sh
@@ -134,10 +148,10 @@ jobs:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "$TAG" --notes "" || gh release view "$TAG" >/dev/null
-          (cd dist && sha256sum Robot-vs-exMBO-linux-x86_64.AppImage > Robot-vs-exMBO-linux-x86_64.AppImage.sha256 \
+          (cd dist && sha256sum Robot-vs-exMBO-x86_64.AppImage > Robot-vs-exMBO-x86_64.AppImage.sha256 \
               && sha256sum Robot-vs-exMBO-linux-x86_64.tar.gz > Robot-vs-exMBO-linux-x86_64.tar.gz.sha256 \
               && sha256sum Robot-vs-exMBO-windows.zip > Robot-vs-exMBO-windows.zip.sha256)
           gh release upload "$TAG" \
-            dist/Robot-vs-exMBO-linux-x86_64.AppImage dist/Robot-vs-exMBO-linux-x86_64.AppImage.sha256 \
+            dist/Robot-vs-exMBO-x86_64.AppImage dist/Robot-vs-exMBO-x86_64.AppImage.sha256 \
             dist/Robot-vs-exMBO-linux-x86_64.tar.gz dist/Robot-vs-exMBO-linux-x86_64.tar.gz.sha256 \
             dist/Robot-vs-exMBO-windows.zip dist/Robot-vs-exMBO-windows.zip.sha256 --clobber

@@ -1,6 +1,6 @@
 //! Atomic, no-follow migrations from the pre-rename names.
 //!
-//! The same rules as `scripts/migrate.py` (RENAME-PLAN.md):
+//! The same rules as `scripts/migrate.py` (docs/env-compat.md):
 //!
 //! * the copy is made beside the destination, fsynced and renamed into place;
 //! * a symlinked legacy file/folder is refused (inside a data folder, symlinks are skipped);

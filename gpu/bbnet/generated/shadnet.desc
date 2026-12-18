@@ -1,0 +1,454 @@
+
+íe
+shadnet.protoshadnet"¥
+LoginRequest
+npid (	Rnpid
+password (	Rpassword
+token (	Rtoken
+title_id (	RtitleId
+
+title_name (	R	titleName%
+appear_offline (RappearOffline*
+udp_token_capable (RudpTokenCapable!
+resume_token (RresumeToken
+compat_bits	 (R
+compatBits"@
+SetAppearOfflineRequest%
+appear_offline (RappearOffline"3
+SetClientVersionRequest
+version (	Rversion"b
+NotifyClientRejected
+reason (Rreason
+message (	Rmessage
+version (	Rversion"B
+ServerFeaturesReply+
+matching2_enabled (Rmatching2Enabled"U
+FriendEntry
+npid (	Rnpid
+online (Ronline
+presence (Rpresence"™
+
+LoginReply
+
+avatar_url (	R	avatarUrl
+
+min_compat (R	minCompat
+user_id (RuserId.
+friends (2.shadnet.FriendEntryRfriends0
+friend_requests_sent (	RfriendRequestsSent8
+friend_requests_received (	RfriendRequestsReceived
+blocked (	Rblocked"R
+GetTokenReply
+token (	Rtoken
+user_id (RuserId
+npid (	Rnpid"™
+RegistrationRequest
+npid (	Rnpid
+password (	Rpassword
+
+avatar_url (	R	avatarUrl
+email (	Remail
+
+secret_key (	R	secretKey"*
+FriendCommandRequest
+npid (	Rnpid"0
+NotifyFriendQuery
+	from_npid (	RfromNpid"=
+NotifyFriendNew
+npid (	Rnpid
+online (Ronline"&
+NotifyFriendLost
+npid (	Rnpid"^
+NotifyFriendStatus
+npid (	Rnpid
+online (Ronline
+	timestamp (R	timestamp"·
+	BoardInfo
+	rankLimit (R	rankLimit
+
+updateMode (R
+updateMode
+sortMode (RsortMode&
+uploadNumLimit (RuploadNumLimit(
+uploadSizeLimit (RuploadSizeLimit"†
+RecordScoreRequest
+boardId (RboardId
+pcId (RpcId
+score (Rscore
+comment (	Rcomment
+data (Rdata"`
+RecordScoreGameDataRequest
+boardId (RboardId
+pcId (RpcId
+score (Rscore"[
+GetScoreGameDataRequest
+boardId (RboardId
+npId (	RnpId
+pcId (RpcId"°
+GetScoreRangeRequest
+boardId (RboardId
+	startRank (R	startRank
+numRanks (RnumRanks 
+withComment (RwithComment"
+withGameInfo (RwithGameInfo"7
+ScoreNpIdPcId
+npid (	Rnpid
+pcId (RpcId"£
+GetScoreNpIdRequest
+boardId (RboardId,
+npids (2.shadnet.ScoreNpIdPcIdRnpids 
+withComment (RwithComment"
+withGameInfo (RwithGameInfo"¬
+GetScoreFriendsRequest
+boardId (RboardId 
+includeSelf (RincludeSelf
+max (Rmax 
+withComment (RwithComment"
+withGameInfo (RwithGameInfo"F
+ScoreAccountIdPcId
+	accountId (R	accountId
+pcId (RpcId"©
+GetScoreAccountIdRequest
+boardId (RboardId-
+ids (2.shadnet.ScoreAccountIdPcIdRids 
+withComment (RwithComment"
+withGameInfo (RwithGameInfo"p
+"GetScoreGameDataByAccountIdRequest
+boardId (RboardId
+	accountId (R	accountId
+pcId (RpcId"Á
+ScoreRankData
+npId (	RnpId
+pcId (RpcId
+rank (Rrank
+score (Rscore 
+hasGameData (RhasGameData
+
+recordDate (R
+recordDate
+	accountId (R	accountId"
+	ScoreInfo
+data (Rdata"ä
+GetScoreResponse4
+	rankArray (2.shadnet.ScoreRankDataR	rankArray"
+commentArray (	RcommentArray0
+	infoArray (2.shadnet.ScoreInfoR	infoArray"
+lastSortDate (RlastSortDate 
+totalRecord (RtotalRecord"‰
+MatchingBinAttr
+attr_id (RattrId
+data (Rdata
+update_date (R
+updateDate(
+update_member_id (RupdateMemberId"I
+MatchingIntAttr
+attr_id (RattrId
+
+attr_value (R	attrValue"À
+MatchingRoomGroup
+group_id (RgroupId
+
+has_passwd (R	hasPasswd
+	has_label (RhasLabel
+label (Rlabel
+
+slot_count (R	slotCount
+num_members (R
+numMembers"Š
+MatchingRoomGroupConfig
+
+slot_count (R	slotCount
+	has_label (RhasLabel
+label (Rlabel
+
+has_passwd (R	hasPasswd"©
+MatchingRoomDataInternal!
+public_slots (RpublicSlots#
+private_slots (RprivateSlots*
+open_public_slots (RopenPublicSlots,
+open_private_slots (RopenPrivateSlots
+max_slot (RmaxSlot
+	server_id (RserverId
+world_id (RworldId
+lobby_id (RlobbyId
+room_id	 (RroomId(
+passwd_slot_mask
+ (RpasswdSlotMask(
+joined_slot_mask (RjoinedSlotMask2
+groups (2.shadnet.MatchingRoomGroupRgroups
+flags (RflagsF
+bin_attrs_internal (2.shadnet.MatchingBinAttrRbinAttrsInternal"ë
+MatchingRoomMemberData
+npid (	Rnpid
+	member_id (RmemberId
+team_id (RteamId
+is_owner (RisOwner0
+group (2.shadnet.MatchingRoomGroupRgroupF
+bin_attrs_internal (2.shadnet.MatchingBinAttrRbinAttrsInternal
+	join_date (RjoinDate
+nat_type (RnatType
+	flag_attr	 (RflagAttr
+addr
+ (	Raddr
+port (Rport
+group_id (RgroupId
+
+account_id (R	accountId
+platform (Rplatform
+compat_bits (R
+compatBits"½
+MatchingRoomMemberDataExternal
+npid (	Rnpid
+	member_id (RmemberId
+
+account_id (R	accountId
+platform (Rplatform
+	join_date (RjoinDate
+role (Rrole"ä
+MatchingRoomDataExternal
+max_slot (RmaxSlot
+cur_members (R
+curMembers
+flags (Rflags
+	server_id (RserverId
+world_id (RworldId
+lobby_id (RlobbyId
+room_id (RroomId(
+passwd_slot_mask (RpasswdSlotMask(
+joined_slot_mask	 (RjoinedSlotMask!
+public_slots
+ (RpublicSlots#
+private_slots (RprivateSlots*
+open_public_slots (RopenPublicSlots,
+open_private_slots (RopenPrivateSlots2
+groups (2.shadnet.MatchingRoomGroupRgroupsS
+external_search_int_attrs (2.shadnet.MatchingIntAttrRexternalSearchIntAttrsS
+external_search_bin_attrs (2.shadnet.MatchingBinAttrRexternalSearchBinAttrsF
+external_bin_attrs (2.shadnet.MatchingBinAttrRexternalBinAttrs
+
+owner_npid (	R	ownerNpid(
+owner_account_id (RownerAccountId%
+owner_platform (RownerPlatform"ü
+CreateJoinRoomResponse>
+	room_data (2!.shadnet.MatchingRoomDataInternalRroomData9
+members (2.shadnet.MatchingRoomMemberDataRmembers 
+me_member_id (R
+meMemberId&
+owner_member_id (RownerMemberId
+
+min_compat (R	minCompat",
+ContextStartRequest
+ctx_id (RctxId"+
+ContextStopRequest
+ctx_id (RctxId"¢
+CreateRoomRequest
+req_id (RreqId
+	max_slots (RmaxSlots
+team_id (RteamId
+world_id (RworldId
+lobby_id (RlobbyId
+flags (Rflags,
+group_config_count (RgroupConfigCount,
+allowed_user_count (RallowedUserCount,
+blocked_user_count	 (RblockedUserCount5
+internal_bin_attr_count
+ (RinternalBinAttrCountS
+external_search_int_attrs (2.shadnet.MatchingIntAttrRexternalSearchIntAttrsS
+external_search_bin_attrs (2.shadnet.MatchingBinAttrRexternalSearchBinAttrsF
+external_bin_attrs (2.shadnet.MatchingBinAttrRexternalBinAttrsB
+member_bin_attrs (2.shadnet.MatchingBinAttrRmemberBinAttrs7
+join_group_label_present (RjoinGroupLabelPresent2
+room_password_present (RroomPasswordPresent
+sig_type (RsigType
+sig_flag (RsigFlag&
+sig_main_member (RsigMainMemberF
+internal_bin_attrs (2.shadnet.MatchingBinAttrRinternalBinAttrs=
+user_id_kind (2.shadnet.MatchingUserIdKindR
+userIdKind,
+allowed_online_ids (	RallowedOnlineIds,
+blocked_online_ids (	RblockedOnlineIds.
+allowed_account_ids (RallowedAccountIds.
+blocked_account_ids (RblockedAccountIdsE
+group_configs (2 .shadnet.MatchingRoomGroupConfigRgroupConfigs#
+room_password (RroomPassword/
+has_passwd_slot_mask (RhasPasswdSlotMask(
+passwd_slot_mask (RpasswdSlotMask(
+join_group_label (RjoinGroupLabel"õ
+JoinRoomRequest
+room_id (RroomId
+req_id (RreqId
+team_id (RteamId
+
+join_flags (R	joinFlags,
+blocked_user_count (RblockedUserCountB
+member_bin_attrs (2.shadnet.MatchingBinAttrRmemberBinAttrs2
+room_password_present (RroomPasswordPresent7
+join_group_label_present (RjoinGroupLabelPresent=
+user_id_kind	 (2.shadnet.MatchingUserIdKindR
+userIdKind,
+blocked_online_ids
+ (	RblockedOnlineIds.
+blocked_account_ids (RblockedAccountIds"B
+LeaveRoomRequest
+room_id (RroomId
+req_id (RreqId"?
+RequestSignalingInfosRequest
+target_npid (	R
+targetNpid"“
+SetRoomDataInternalRequest
+req_id (RreqId
+room_id (RroomId
+flag_filter (R
+flagFilter
+	flag_attr (RflagAttr5
+	bin_attrs (2.shadnet.MatchingBinAttrRbinAttrs&
+has_passwd_mask (RhasPasswdMask(
+passwd_slot_mask (RpasswdSlotMask"’
+SetRoomDataExternalRequest
+req_id (RreqId
+room_id (RroomIdB
+search_int_attrs (2.shadnet.MatchingIntAttrRsearchIntAttrsB
+search_bin_attrs (2.shadnet.MatchingBinAttrRsearchBinAttrs<
+ext_bin_attrs (2.shadnet.MatchingBinAttrRextBinAttrs"œ
+KickoutRoomMemberRequest
+room_id (RroomId
+req_id (RreqId(
+target_member_id (RtargetMemberId&
+block_kick_flag (RblockKickFlag"©
+CreateRoomReply
+room_id (RroomId
+	server_id (RserverId
+world_id (RworldId
+lobby_id (RlobbyId
+	member_id (RmemberId
+	max_slots (RmaxSlots
+flags (Rflags
+cur_members (R
+curMembers9
+details	 (2.shadnet.CreateJoinRoomResponseRdetails"Ô
+JoinRoomReply
+room_id (RroomId
+	member_id (RmemberId
+	max_slots (RmaxSlots
+flags (Rflags
+cur_members (R
+curMembers9
+details (2.shadnet.CreateJoinRoomResponseRdetails"a
+MatchingIntSearchFilter
+op (Rop
+attr_id (RattrId
+
+attr_value (R	attrValue"V
+MatchingBinSearchFilter
+op (Rop
+attr_id (RattrId
+data (Rdata"€
+SearchRoomRequest
+world_id (RworldId
+lobby_id (RlobbyId,
+range_filter_start (RrangeFilterStart(
+range_filter_max (RrangeFilterMax
+flag_filter (R
+flagFilter
+	flag_attr (RflagAttrA
+int_filters (2 .shadnet.MatchingIntSearchFilterR
+intFiltersA
+bin_filters (2 .shadnet.MatchingBinSearchFilterR
+binFilters
+attr_ids	 (RattrIds"¯
+SearchRoomReply7
+rooms (2!.shadnet.MatchingRoomDataExternalRrooms
+range_start (R
+rangeStart
+range_total (R
+rangeTotal!
+range_result (RrangeResult"V
+GetRoomDataExternalListRequest
+room_ids (RroomIds
+attr_ids (RattrIds"W
+GetRoomDataExternalListReply7
+rooms (2!.shadnet.MatchingRoomDataExternalRrooms"?
+$GetRoomMemberDataExternalListRequest
+room_id (RroomId"g
+"GetRoomMemberDataExternalListReplyA
+members (2'.shadnet.MatchingRoomMemberDataExternalRmembers"¡
+MatchingUserInfo
+npid (	Rnpid
+
+account_id (R	accountId
+platform (Rplatform>
+user_bin_attrs (2.shadnet.MatchingBinAttrRuserBinAttrs"q
+SetUserInfoRequest
+	server_id (RserverId>
+user_bin_attrs (2.shadnet.MatchingBinAttrRuserBinAttrs"
+SetUserInfoReply"a
+GetUserInfoListRequest
+npids (	Rnpids
+attr_ids (RattrIds
+option (Roption"G
+GetUserInfoListReply/
+users (2.shadnet.MatchingUserInfoRusers"ê
+MatchingWorld
+world_id (RworldId
+lobbies_num (R
+lobbiesNum*
+max_lobby_members (RmaxLobbyMembers*
+lobby_members_num (RlobbyMembersNum
+	rooms_num (RroomsNum(
+room_members_num (RroomMembersNum"6
+GetWorldInfoListRequest
+	server_id (RserverId"G
+GetWorldInfoListReply.
+worlds (2.shadnet.MatchingWorldRworlds"¥
+RequestSignalingInfosReply
+target_npid (	R
+targetNpid
+	target_ip (	RtargetIp
+target_port (R
+targetPort(
+target_member_id (RtargetMemberId")
+LeaveRoomReply
+room_id (RroomId"3
+SetRoomDataInternalReply
+room_id (RroomId"3
+SetRoomDataExternalReply
+room_id (RroomId"1
+KickoutRoomMemberReply
+room_id (RroomId"ž
+SendRoomMessageRequest
+room_id (RroomId
+	cast_type (RcastType$
+dst_member_ids (RdstMemberIds
+msg (Rmsg
+option (Roption"/
+SendRoomMessageReply
+room_id (RroomId"ï
+NotifyRoomEvent
+ctx_id (RctxId
+room_id (RroomId
+event (Revent
+event_cause (R
+eventCause
+
+error_code (R	errorCode7
+member (2.shadnet.MatchingRoomMemberDataRmember5
+	bin_attrs (2.shadnet.MatchingBinAttrRbinAttrs
+flags (Rflags&
+has_passwd_mask	 (RhasPasswdMask(
+passwd_slot_mask
+ (RpasswdSlotMask"¶
+NotifyRoomMessage
+ctx_id (RctxId
+room_id (RroomId"
+src_member_id (RsrcMemberId
+event (Revent
+	cast_type (RcastType$
+dst_member_ids (RdstMemberIds
+src_npid (	RsrcNpid$
+src_account_id (RsrcAccountId!
+src_platform	 (RsrcPlatform
+msg
+ (Rmsg*U
+MatchingUserIdKind
+MATCHING_USER_ID_ONLINE_ID 
+MATCHING_USER_ID_ACCOUNT_IDBHbproto3

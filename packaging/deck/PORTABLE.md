@@ -102,8 +102,10 @@ staged ELF.
 - The build context is filtered by `.containerignore`; the build container gets only its own
   scratch directory, `--cap-drop=ALL`, `no-new-privileges`, and `--network=none` by default.
 - Linux AppImage: run `packaging/deck/launcher.sh`, then
-  `build-portable.sh --require-launcher`, then `packaging/linux/build.sh` with
-  `EXMBO_APPIMAGE_PORTABLE=1` (the CI default). It packages the same 2.38 set.
+  `build-portable.sh --release --require-launcher` (a release build; `--release` or a set
+  `EXMBO_RELEASE_TAG` keeps the Ubuntu snapshot check online-only), then
+  `packaging/linux/build.sh` with `EXMBO_APPIMAGE_PORTABLE=1` (the CI default). It packages the
+  same 2.38 set.
 
 ## Legacy artifacts not retrofitted
 

@@ -8,6 +8,14 @@ contains hashes and short fingerprints only, never game bytes or game text.
 Release mode rejects every package name containing `sanctuary`; after the internal rename no
 name is allow-listed (`release_name_rules` in `game-asset-manifest.json` has an empty `allow`).
 
+## Bump on every release (3 lines)
+
+1. `version.txt` — the release the launcher bar and the log read (for example `0.8.0-rc13`); never `-dev`.
+2. `launcher-rust/Cargo.toml` — keep the crate version as the source-build fallback; it may lag the release and is not the release identity.
+3. The release tag (`v0.8.0-rc13`) and `EXMBO_RELEASE_TAG` — must name the same release as `version.txt`.
+
+The shared gate's `ui_navigation::the_repository_version_txt_is_a_release_the_bar_can_show` fails on `-dev` or a tag that disagrees with `version.txt`. It runs in the cargo test stage; no extra gate mode.
+
 ## Use
 
 ```sh

@@ -31,16 +31,21 @@ tag_env=()
 # Some("") and the update check and crash-report link become empty URLs.
 [[ -n ${EXMBO_RELEASES_PAGE:-} ]] && tag_env+=(-e "EXMBO_RELEASES_PAGE=$EXMBO_RELEASES_PAGE")
 [[ -n ${EXMBO_RELEASES_API:-} ]] && tag_env+=(-e "EXMBO_RELEASES_API=$EXMBO_RELEASES_API")
-podman run --rm --security-opt label=disable \
+: "${EXMBO_CARGO_REGISTRY:?EXMBO_CARGO_REGISTRY is required for the offline launcher build}"
+podman run --rm --security-opt label=disable --security-opt no-new-privileges --network=none \
+    --userns=keep-id --user "$(id -u):$(id -g)" --cap-drop=ALL \
+    --cpus="${EXMBO_BUILD_CPUS:-2}" \
+    --memory="${EXMBO_BUILD_MEMORY:-8g}" --memory-swap="${EXMBO_BUILD_MEMORY:-8g}" \
+    --ulimit core=0 \
     -v "$PWD:/src:ro" -w /src/launcher-rust \
-    -v "$cargo_home:/cargo" -v "$LAUNCHER_OUT:/target" \
+    -v "$cargo_home:/cargo" -v "$LAUNCHER_OUT:/target" -v "$TMPDIR:/tmp" \
+    -v "$EXMBO_CARGO_REGISTRY:/cargo/registry:ro" \
     -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/target -e TMPDIR=/tmp \
+    -e CARGO_NET_OFFLINE=true -e RUSTUP_TOOLCHAIN=1.100.1 \
     -e RUSTFLAGS="$rustflags" \
     "${tag_env[@]}" \
-    "docker.io/library/rust:1-bookworm@$RUST_BOOKWORM_DIGEST" \
-    sh -c 'apt-get update \
-        && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libudev-dev pkg-config \
-        && exec cargo build --release --locked --bin exmbo-launcher'
+    "${EXMBO_LAUNCHER_IMAGE:-localhost/exmbo-rust-udev:1}" \
+    sh -c 'exec cargo build --release --locked --offline --bin exmbo-launcher'
 launcher=$LAUNCHER_OUT/release/exmbo-launcher
 # Fail closed on any host path, case-insensitively. The helper rejects a missing, unreadable or
 # empty binary and treats a scan error as a failure.

@@ -7,6 +7,7 @@
  * the same 9-byte instruction with another displacement. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "crash_handler.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -266,6 +267,8 @@ static void set_host_name(const char *name) {
     char host[16]={0};
     memcpy(host,name,strnlen(name,sizeof(host)-1));
     pthread_setname_np(pthread_self(),host);
+    /* The fault report reads this without a lock (crash_handler.c). */
+    exmbo_crash_set_thread_name(host);
 }
 #ifdef _WIN32
 #define exit_setjmp(t) sanctuary_setjmp((t)->exit_jump)

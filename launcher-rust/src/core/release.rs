@@ -461,6 +461,26 @@ mod tests {
     }
 
     #[test]
+    fn the_renamed_appimage_is_still_found() {
+        // rc13 names it Robot-vs-exMBO-x86_64.AppImage (no "-linux-"); the rule is the suffix, so
+        // an installed old name updates to it.
+        let body = json!([entry(
+            "v0.8.0-rc13",
+            true,
+            "2026-12-14T00:00:00Z",
+            &[
+                "Robot-vs-exMBO-x86_64.AppImage",
+                "Robot-vs-exMBO-x86_64.AppImage.sha256",
+            ]
+        )]);
+        let list = parse_releases(&body, false).unwrap();
+        assert_eq!(
+            list[0].url,
+            "https://github.com/project/Robot-vs-exMBO-x86_64.AppImage"
+        );
+    }
+
+    #[test]
     fn a_stable_under_a_build_tag_follows_the_api() {
         let parsed = ReleaseId::parse("windows-v2.6.0-hotfix1", false).unwrap();
         assert_eq!(parsed.channel, Channel::Release);

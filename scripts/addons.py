@@ -10,8 +10,9 @@ entitlement label inside the title id it belongs to. The port reads the same lay
   GitHub #13, the launcher's own folder on Windows);
 - `Games/PS4/addcont` in the port folder, and in the current directory.
 
-One addcont folder can hold several title ids: the EU (CUSA18683) and US (CUSA18758) releases of
-this game are the same content, and a title's param.sfo may link another title id as a service
+One addcont folder can hold several title ids: the EU (CUSA18683), US (CUSA18758) and Asia
+(CUSA15006) releases of this game are the same content, and a title's param.sfo may link another
+title id as a service
 (`SERVICE_ID_ADDCONT_ADD_n`). The game's own title id is returned first; the rest follow, so an
 add-on installed for the other release is still found.
 """
@@ -19,7 +20,7 @@ from pathlib import Path
 import json
 import re
 
-# The title-id shape both releases and the launcher use (CUSA18683, CUSA18758).
+# The title-id shape the releases and the launcher use (CUSA18683, CUSA18758, CUSA15006).
 TITLE_ID = re.compile(r'^[A-Z]{4}[0-9]{5}$')
 
 

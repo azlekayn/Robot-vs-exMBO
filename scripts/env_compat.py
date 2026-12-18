@@ -11,7 +11,7 @@ them keeps working. The rules are the same in every layer (C, Rust, Python and t
 * a security path (secret folder, room code, mods/plugins folder) must come from one spelling
   only: two different non-empty values are refused instead of silently choosing one.
 
-RENAME-PLAN.md is the table of every variable and its class.
+`docs/env-compat.md` lists the variable classes; `src/env_compat_names.h` has every name.
 """
 import sys
 

@@ -96,6 +96,8 @@ int runtime_lan_nat_info(uint32_t *mapped, int32_t *nat_type);
 int runtime_net_online_enabled(void);
 int runtime_net_online_active(void);
 int runtime_net_online_user_authenticated(int32_t user_id);
+/* Advisory input lookahead (4..20 frames) from the module's connection class; 0 when absent. */
+int runtime_net_online_suggested_frames(void);
 int runtime_net_online_symbol(const char *symbol);
 uintptr_t runtime_net_online_resolve(const char *name);
 void runtime_net_configure(const char *app0, const char *serial, const char *title, const char *version);
@@ -242,6 +244,8 @@ uint64_t runtime_memory_flexible_available(void);
 unsigned char *runtime_image_base(void);
 /* Phase 2 input timing (runtime_rollback_diag.c). See runtime_rollback_diag.h. */
 int runtime_rollback_diag_install(unsigned char *image, size_t size, const char *serial);
+int runtime_rollback_diag_install_site(unsigned char *image, size_t size,
+                                       unsigned char *stub, size_t stub_size);
 void runtime_rollback_diag_pad_sample(int player, int connected);
 void runtime_rollback_diag_shutdown(void);
 #endif

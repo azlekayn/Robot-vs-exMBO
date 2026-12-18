@@ -7565,8 +7565,10 @@ class  PROTOBUF_FUTURE_ADD_EARLY_WARN_UNUSED LoginRequest final : public ::googl
     kTokenFieldNumber = 3,
     kTitleIdFieldNumber = 4,
     kTitleNameFieldNumber = 5,
+    kResumeTokenFieldNumber = 8,
     kAppearOfflineFieldNumber = 6,
     kUdpTokenCapableFieldNumber = 7,
+    kCompatBitsFieldNumber = 9,
   };
   // string npid = 1;
   void clear_npid() ;
@@ -7643,6 +7645,21 @@ class  PROTOBUF_FUTURE_ADD_EARLY_WARN_UNUSED LoginRequest final : public ::googl
   ::std::string* PROTOBUF_NONNULL _internal_mutable_title_name();
 
   public:
+  // bytes resume_token = 8;
+  void clear_resume_token() ;
+  [[nodiscard]] const ::std::string& resume_token() const;
+  template <typename Arg_ = const ::std::string&, typename... Args_>
+  void set_resume_token(Arg_&& arg, Args_... args);
+  ::std::string* PROTOBUF_NONNULL mutable_resume_token();
+  [[nodiscard]] ::std::string* PROTOBUF_NULLABLE release_resume_token();
+  void set_allocated_resume_token(::std::string* PROTOBUF_NULLABLE value);
+
+  private:
+  const ::std::string& _internal_resume_token() const;
+  PROTOBUF_ALWAYS_INLINE void _internal_set_resume_token(const ::std::string& value);
+  ::std::string* PROTOBUF_NONNULL _internal_mutable_resume_token();
+
+  public:
   // bool appear_offline = 6;
   void clear_appear_offline() ;
   [[nodiscard]] bool appear_offline() const;
@@ -7663,12 +7680,22 @@ class  PROTOBUF_FUTURE_ADD_EARLY_WARN_UNUSED LoginRequest final : public ::googl
   void _internal_set_udp_token_capable(bool value);
 
   public:
+  // uint32 compat_bits = 9;
+  void clear_compat_bits() ;
+  [[nodiscard]] ::uint32_t compat_bits() const;
+  void set_compat_bits(::uint32_t value);
+
+  private:
+  ::uint32_t _internal_compat_bits() const;
+  void _internal_set_compat_bits(::uint32_t value);
+
+  public:
   // @@protoc_insertion_point(class_scope:shadnet.LoginRequest)
  private:
   class _Internal;
   using ParseTableT_ =
-      ::google::protobuf::internal::TcParseTable<3, 7,
-                          0, 64,
+      ::google::protobuf::internal::TcParseTable<4, 9,
+                          0, 72,
                           2>;
   static constexpr ParseTableT_ InternalGenerateParseTable_(
       const ::google::protobuf::internal::ClassData* PROTOBUF_NONNULL class_data);
@@ -7701,8 +7728,10 @@ class  PROTOBUF_FUTURE_ADD_EARLY_WARN_UNUSED LoginRequest final : public ::googl
     ::google::protobuf::internal::ArenaStringPtr token_;
     ::google::protobuf::internal::ArenaStringPtr title_id_;
     ::google::protobuf::internal::ArenaStringPtr title_name_;
+    ::google::protobuf::internal::ArenaStringPtr resume_token_;
     bool appear_offline_;
     bool udp_token_capable_;
+    ::uint32_t compat_bits_;
     PROTOBUF_TSAN_DECLARE_MEMBER
   };
   union { Impl_ _impl_; };
@@ -12942,6 +12971,7 @@ class  PROTOBUF_FUTURE_ADD_EARLY_WARN_UNUSED MatchingRoomMemberData final : publ
     kAccountIdFieldNumber = 13,
     kGroupIdFieldNumber = 12,
     kPlatformFieldNumber = 14,
+    kCompatBitsFieldNumber = 15,
   };
   // repeated .shadnet.MatchingBinAttr bin_attrs_internal = 6;
   [[nodiscard]] int bin_attrs_internal_size() const;
@@ -13108,11 +13138,21 @@ class  PROTOBUF_FUTURE_ADD_EARLY_WARN_UNUSED MatchingRoomMemberData final : publ
   void _internal_set_platform(::uint32_t value);
 
   public:
+  // uint32 compat_bits = 15;
+  void clear_compat_bits() ;
+  [[nodiscard]] ::uint32_t compat_bits() const;
+  void set_compat_bits(::uint32_t value);
+
+  private:
+  ::uint32_t _internal_compat_bits() const;
+  void _internal_set_compat_bits(::uint32_t value);
+
+  public:
   // @@protoc_insertion_point(class_scope:shadnet.MatchingRoomMemberData)
  private:
   class _Internal;
   using ParseTableT_ =
-      ::google::protobuf::internal::TcParseTable<4, 14,
+      ::google::protobuf::internal::TcParseTable<4, 15,
                           2, 55,
                           2>;
   static constexpr ParseTableT_ InternalGenerateParseTable_(
@@ -13155,6 +13195,7 @@ class  PROTOBUF_FUTURE_ADD_EARLY_WARN_UNUSED MatchingRoomMemberData final : publ
     ::uint64_t account_id_;
     ::uint32_t group_id_;
     ::uint32_t platform_;
+    ::uint32_t compat_bits_;
     PROTOBUF_TSAN_DECLARE_MEMBER
   };
   union { Impl_ _impl_; };
@@ -14128,6 +14169,7 @@ class  PROTOBUF_FUTURE_ADD_EARLY_WARN_UNUSED LoginReply final : public ::google:
     kBlockedFieldNumber = 6,
     kAvatarUrlFieldNumber = 1,
     kUserIdFieldNumber = 2,
+    kMinCompatFieldNumber = 8,
   };
   // repeated .shadnet.FriendEntry friends = 3;
   [[nodiscard]] int friends_size() const;
@@ -14252,11 +14294,21 @@ class  PROTOBUF_FUTURE_ADD_EARLY_WARN_UNUSED LoginReply final : public ::google:
   void _internal_set_user_id(::uint64_t value);
 
   public:
+  // uint32 min_compat = 8;
+  void clear_min_compat() ;
+  [[nodiscard]] ::uint32_t min_compat() const;
+  void set_min_compat(::uint32_t value);
+
+  private:
+  ::uint32_t _internal_min_compat() const;
+  void _internal_set_min_compat(::uint32_t value);
+
+  public:
   // @@protoc_insertion_point(class_scope:shadnet.LoginReply)
  private:
   class _Internal;
   using ParseTableT_ =
-      ::google::protobuf::internal::TcParseTable<3, 6,
+      ::google::protobuf::internal::TcParseTable<3, 7,
                           1, 88,
                           2>;
   static constexpr ParseTableT_ InternalGenerateParseTable_(
@@ -14291,6 +14343,7 @@ class  PROTOBUF_FUTURE_ADD_EARLY_WARN_UNUSED LoginReply final : public ::google:
     ::google::protobuf::RepeatedPtrField<::std::string> blocked_;
     ::google::protobuf::internal::ArenaStringPtr avatar_url_;
     ::uint64_t user_id_;
+    ::uint32_t min_compat_;
     PROTOBUF_TSAN_DECLARE_MEMBER
   };
   union { Impl_ _impl_; };
@@ -17516,6 +17569,7 @@ class  PROTOBUF_FUTURE_ADD_EARLY_WARN_UNUSED CreateJoinRoomResponse final : publ
     kRoomDataFieldNumber = 1,
     kMeMemberIdFieldNumber = 3,
     kOwnerMemberIdFieldNumber = 4,
+    kMinCompatFieldNumber = 5,
   };
   // repeated .shadnet.MatchingRoomMemberData members = 2;
   [[nodiscard]] int members_size() const;
@@ -17572,11 +17626,21 @@ class  PROTOBUF_FUTURE_ADD_EARLY_WARN_UNUSED CreateJoinRoomResponse final : publ
   void _internal_set_owner_member_id(::uint32_t value);
 
   public:
+  // uint32 min_compat = 5;
+  void clear_min_compat() ;
+  [[nodiscard]] ::uint32_t min_compat() const;
+  void set_min_compat(::uint32_t value);
+
+  private:
+  ::uint32_t _internal_min_compat() const;
+  void _internal_set_min_compat(::uint32_t value);
+
+  public:
   // @@protoc_insertion_point(class_scope:shadnet.CreateJoinRoomResponse)
  private:
   class _Internal;
   using ParseTableT_ =
-      ::google::protobuf::internal::TcParseTable<2, 4,
+      ::google::protobuf::internal::TcParseTable<3, 5,
                           2, 0,
                           2>;
   static constexpr ParseTableT_ InternalGenerateParseTable_(
@@ -17609,6 +17673,7 @@ class  PROTOBUF_FUTURE_ADD_EARLY_WARN_UNUSED CreateJoinRoomResponse final : publ
     ::shadnet::MatchingRoomDataInternal* PROTOBUF_NULLABLE room_data_;
     ::uint32_t me_member_id_;
     ::uint32_t owner_member_id_;
+    ::uint32_t min_compat_;
     PROTOBUF_TSAN_DECLARE_MEMBER
   };
   union { Impl_ _impl_; };
@@ -18497,7 +18562,7 @@ inline void LoginRequest::set_allocated_title_name(::std::string* PROTOBUF_NULLA
 inline void LoginRequest::clear_appear_offline() {
   ::google::protobuf::internal::TSanWrite(&_impl_);
   _impl_.appear_offline_ = false;
-  ClearHasBit(_impl_._has_bits_[0], 0x00000020U);
+  ClearHasBit(_impl_._has_bits_[0], 0x00000040U);
 }
 inline bool LoginRequest::appear_offline() const {
   // @@protoc_insertion_point(field_get:shadnet.LoginRequest.appear_offline)
@@ -18505,7 +18570,7 @@ inline bool LoginRequest::appear_offline() const {
 }
 inline void LoginRequest::set_appear_offline(bool value) {
   _internal_set_appear_offline(value);
-  SetHasBit(_impl_._has_bits_[0], 0x00000020U);
+  SetHasBit(_impl_._has_bits_[0], 0x00000040U);
   // @@protoc_insertion_point(field_set:shadnet.LoginRequest.appear_offline)
 }
 inline bool LoginRequest::_internal_appear_offline() const {
@@ -18521,7 +18586,7 @@ inline void LoginRequest::_internal_set_appear_offline(bool value) {
 inline void LoginRequest::clear_udp_token_capable() {
   ::google::protobuf::internal::TSanWrite(&_impl_);
   _impl_.udp_token_capable_ = false;
-  ClearHasBit(_impl_._has_bits_[0], 0x00000040U);
+  ClearHasBit(_impl_._has_bits_[0], 0x00000080U);
 }
 inline bool LoginRequest::udp_token_capable() const {
   // @@protoc_insertion_point(field_get:shadnet.LoginRequest.udp_token_capable)
@@ -18529,7 +18594,7 @@ inline bool LoginRequest::udp_token_capable() const {
 }
 inline void LoginRequest::set_udp_token_capable(bool value) {
   _internal_set_udp_token_capable(value);
-  SetHasBit(_impl_._has_bits_[0], 0x00000040U);
+  SetHasBit(_impl_._has_bits_[0], 0x00000080U);
   // @@protoc_insertion_point(field_set:shadnet.LoginRequest.udp_token_capable)
 }
 inline bool LoginRequest::_internal_udp_token_capable() const {
@@ -18539,6 +18604,94 @@ inline bool LoginRequest::_internal_udp_token_capable() const {
 inline void LoginRequest::_internal_set_udp_token_capable(bool value) {
   ::google::protobuf::internal::TSanWrite(&_impl_);
   _impl_.udp_token_capable_ = value;
+}
+
+// bytes resume_token = 8;
+inline void LoginRequest::clear_resume_token() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.resume_token_.ClearToEmpty();
+  ClearHasBit(_impl_._has_bits_[0], 0x00000020U);
+}
+inline const ::std::string& LoginRequest::resume_token() const
+    ABSL_ATTRIBUTE_LIFETIME_BOUND {
+  // @@protoc_insertion_point(field_get:shadnet.LoginRequest.resume_token)
+  return _internal_resume_token();
+}
+template <typename Arg_, typename... Args_>
+PROTOBUF_ALWAYS_INLINE void LoginRequest::set_resume_token(Arg_&& arg, Args_... args) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  SetHasBit(_impl_._has_bits_[0], 0x00000020U);
+  _impl_.resume_token_.SetBytes(static_cast<Arg_&&>(arg), args..., GetArena());
+  // @@protoc_insertion_point(field_set:shadnet.LoginRequest.resume_token)
+}
+inline ::std::string* PROTOBUF_NONNULL LoginRequest::mutable_resume_token()
+    ABSL_ATTRIBUTE_LIFETIME_BOUND {
+  SetHasBit(_impl_._has_bits_[0], 0x00000020U);
+  ::std::string* _s = _internal_mutable_resume_token();
+  // @@protoc_insertion_point(field_mutable:shadnet.LoginRequest.resume_token)
+  return _s;
+}
+inline const ::std::string& LoginRequest::_internal_resume_token() const {
+  ::google::protobuf::internal::TSanRead(&_impl_);
+  return _impl_.resume_token_.Get();
+}
+inline void LoginRequest::_internal_set_resume_token(const ::std::string& value) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.resume_token_.Set(value, GetArena());
+}
+inline ::std::string* PROTOBUF_NONNULL LoginRequest::_internal_mutable_resume_token() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  return _impl_.resume_token_.Mutable( GetArena());
+}
+inline ::std::string* PROTOBUF_NULLABLE LoginRequest::release_resume_token() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  // @@protoc_insertion_point(field_release:shadnet.LoginRequest.resume_token)
+  if (!CheckHasBit(_impl_._has_bits_[0], 0x00000020U)) {
+    return nullptr;
+  }
+  ClearHasBit(_impl_._has_bits_[0], 0x00000020U);
+  auto* released = _impl_.resume_token_.Release();
+  if (::google::protobuf::internal::DebugHardenForceCopyDefaultString()) {
+    _impl_.resume_token_.Set("", GetArena());
+  }
+  return released;
+}
+inline void LoginRequest::set_allocated_resume_token(::std::string* PROTOBUF_NULLABLE value) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  if (value != nullptr) {
+    SetHasBit(_impl_._has_bits_[0], 0x00000020U);
+  } else {
+    ClearHasBit(_impl_._has_bits_[0], 0x00000020U);
+  }
+  _impl_.resume_token_.SetAllocated(value, GetArena());
+  if (::google::protobuf::internal::DebugHardenForceCopyDefaultString() && _impl_.resume_token_.IsDefault()) {
+    _impl_.resume_token_.Set("", GetArena());
+  }
+  // @@protoc_insertion_point(field_set_allocated:shadnet.LoginRequest.resume_token)
+}
+
+// uint32 compat_bits = 9;
+inline void LoginRequest::clear_compat_bits() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.compat_bits_ = 0u;
+  ClearHasBit(_impl_._has_bits_[0], 0x00000100U);
+}
+inline ::uint32_t LoginRequest::compat_bits() const {
+  // @@protoc_insertion_point(field_get:shadnet.LoginRequest.compat_bits)
+  return _internal_compat_bits();
+}
+inline void LoginRequest::set_compat_bits(::uint32_t value) {
+  _internal_set_compat_bits(value);
+  SetHasBit(_impl_._has_bits_[0], 0x00000100U);
+  // @@protoc_insertion_point(field_set:shadnet.LoginRequest.compat_bits)
+}
+inline ::uint32_t LoginRequest::_internal_compat_bits() const {
+  ::google::protobuf::internal::TSanRead(&_impl_);
+  return _impl_.compat_bits_;
+}
+inline void LoginRequest::_internal_set_compat_bits(::uint32_t value) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.compat_bits_ = value;
 }
 
 // -------------------------------------------------------------------
@@ -19043,6 +19196,30 @@ inline void LoginReply::set_allocated_avatar_url(::std::string* PROTOBUF_NULLABL
     _impl_.avatar_url_.Set("", GetArena());
   }
   // @@protoc_insertion_point(field_set_allocated:shadnet.LoginReply.avatar_url)
+}
+
+// uint32 min_compat = 8;
+inline void LoginReply::clear_min_compat() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.min_compat_ = 0u;
+  ClearHasBit(_impl_._has_bits_[0], 0x00000040U);
+}
+inline ::uint32_t LoginReply::min_compat() const {
+  // @@protoc_insertion_point(field_get:shadnet.LoginReply.min_compat)
+  return _internal_min_compat();
+}
+inline void LoginReply::set_min_compat(::uint32_t value) {
+  _internal_set_min_compat(value);
+  SetHasBit(_impl_._has_bits_[0], 0x00000040U);
+  // @@protoc_insertion_point(field_set:shadnet.LoginReply.min_compat)
+}
+inline ::uint32_t LoginReply::_internal_min_compat() const {
+  ::google::protobuf::internal::TSanRead(&_impl_);
+  return _impl_.min_compat_;
+}
+inline void LoginReply::_internal_set_min_compat(::uint32_t value) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.min_compat_ = value;
 }
 
 // uint64 user_id = 2;
@@ -23443,6 +23620,30 @@ inline void MatchingRoomMemberData::_internal_set_platform(::uint32_t value) {
   _impl_.platform_ = value;
 }
 
+// uint32 compat_bits = 15;
+inline void MatchingRoomMemberData::clear_compat_bits() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.compat_bits_ = 0u;
+  ClearHasBit(_impl_._has_bits_[0], 0x00004000U);
+}
+inline ::uint32_t MatchingRoomMemberData::compat_bits() const {
+  // @@protoc_insertion_point(field_get:shadnet.MatchingRoomMemberData.compat_bits)
+  return _internal_compat_bits();
+}
+inline void MatchingRoomMemberData::set_compat_bits(::uint32_t value) {
+  _internal_set_compat_bits(value);
+  SetHasBit(_impl_._has_bits_[0], 0x00004000U);
+  // @@protoc_insertion_point(field_set:shadnet.MatchingRoomMemberData.compat_bits)
+}
+inline ::uint32_t MatchingRoomMemberData::_internal_compat_bits() const {
+  ::google::protobuf::internal::TSanRead(&_impl_);
+  return _impl_.compat_bits_;
+}
+inline void MatchingRoomMemberData::_internal_set_compat_bits(::uint32_t value) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.compat_bits_ = value;
+}
+
 // -------------------------------------------------------------------
 
 // MatchingRoomMemberDataExternal
@@ -24482,6 +24683,30 @@ inline ::uint32_t CreateJoinRoomResponse::_internal_owner_member_id() const {
 inline void CreateJoinRoomResponse::_internal_set_owner_member_id(::uint32_t value) {
   ::google::protobuf::internal::TSanWrite(&_impl_);
   _impl_.owner_member_id_ = value;
+}
+
+// uint32 min_compat = 5;
+inline void CreateJoinRoomResponse::clear_min_compat() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.min_compat_ = 0u;
+  ClearHasBit(_impl_._has_bits_[0], 0x00000010U);
+}
+inline ::uint32_t CreateJoinRoomResponse::min_compat() const {
+  // @@protoc_insertion_point(field_get:shadnet.CreateJoinRoomResponse.min_compat)
+  return _internal_min_compat();
+}
+inline void CreateJoinRoomResponse::set_min_compat(::uint32_t value) {
+  _internal_set_min_compat(value);
+  SetHasBit(_impl_._has_bits_[0], 0x00000010U);
+  // @@protoc_insertion_point(field_set:shadnet.CreateJoinRoomResponse.min_compat)
+}
+inline ::uint32_t CreateJoinRoomResponse::_internal_min_compat() const {
+  ::google::protobuf::internal::TSanRead(&_impl_);
+  return _impl_.min_compat_;
+}
+inline void CreateJoinRoomResponse::_internal_set_min_compat(::uint32_t value) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.min_compat_ = value;
 }
 
 // -------------------------------------------------------------------

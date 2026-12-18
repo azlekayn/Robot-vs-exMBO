@@ -16,7 +16,8 @@ EXMBO_NET_DIAGNOSTICS=1 ./run.sh   # on even if the saved toggle is off
 ```
 
 The game writes `user/net-diag/<UTC timestamp>.jsonl` (owner-only `0600`; the directory is
-`0700` on POSIX). Console output prints one `Net diag: recording under …` line. The flag is
+`0700` on POSIX). Console output prints one `Net diag: recording under …` line naming the
+protection (`acl=owner` or `acl=volume`, see below). The flag is
 read once at startup; `0` (or the toggle off) starts no file, no writer thread and no queue. At
 start the writer keeps the newest 8 sessions and at most 50 MB under `user/net-diag/`. One
 session stops at 20 MB: it gets one final `capped` record, later records are dropped (counted as
@@ -26,11 +27,56 @@ Only `user/net-diag` is forced owner-only. An existing ancestor such as `user/` 
 chmod'd; missing ancestors are created by the process umask. The JSONL itself is always
 `0600` on POSIX.
 
+### Protection on Windows: NTFS and the exFAT volume mode
+
+On Windows the leaf is created with an owner-only DACL at create time and verified on the open
+handle. The session record and the console line name the result in `acl`:
+
+| `acl` | meaning |
+|---|---|
+| `owner` | NTFS: the DACL was applied at create time and verified owner-only. The same rule save data uses. |
+| `volume` | A volume that stores no per-file ACLs (`exFAT`, `FAT32`, `FAT`, `FAT16`, `FAT12`), e.g. a memory stick or the Voltex PC's `D:` drive. The file is still a regular file (no reparse point) but its protection is the volume's default access: **anyone who can open the drive can read it**. This mode is diagnostics only; save data keeps refusing the volume. |
+
+The writer **refuses** (diagnostics off, nothing written) and names a fixed reason token on the
+console. The possible tokens are at least:
+
+| token | cause |
+|---|---|
+| `not-owner-only` | persistent ACLs, but the DACL is not the verified owner-only one |
+| `volume-unknown` | the volume's ACL support cannot be read |
+| `unsupported-filesystem` | no persistent ACLs and not a known no-ACL filesystem (e.g. a share) |
+| `not-regular` | a reparse point/junction or the wrong file type |
+| `wine-check` | the Wine path/mode check failed |
+| `not-disk` | the handle is not a disk file |
+| `acl-unreadable` | the ACL/owner query failed on an ACL-capable volume |
+| `acl-descriptor` | the owner-only security descriptor could not be built |
+| `open-failed` | the handle was opened but `_open_osfhandle`/`_fdopen` failed |
+| `create-failed` | the directory/file could not be created (the generic fallback) |
+
+`no-persistent-acls` is the save-data path's token for a no-ACL volume (diagnostics accepts the
+known no-ACL filesystems above, with the `volume` marker). A success token (`owner`/`volume`) is
+never printed as a refusal: the console maps it to `create-failed`. The line reads
+`Net diag: session directory refused (<reason>); diagnostics off (the run folder must be on
+NTFS, or on exFAT/FAT32 for the reduced, named protection)`, and the same for the session file.
+On POSIX the same line names `symlink`, `not-directory`, `chmod-failed` or `create-failed`.
+
+The `volume` mode never applies to save data: `EnsureDirectory`/`WriteFileAtomic` keep the
+owner-only-or-refuse rule, so no save file can land outside it.
+
+On POSIX the marker is `owner` when the `0600` file / `0700` leaf mode was applied and the leaf
+is not a symlink. A filesystem that does not store Unix modes (e.g. a vfat mount) accepts the
+chmod but the mount's masks decide the access, which is the same reduced situation as the
+Windows `volume` mode; the marker does not claim more than the chmod result there.
+
 ## What is recorded
 
 | record | content |
 |---|---|
-| `session` | schema, session start time, a random session id, pid, platform/arch, param.sfo title/serial, mode, SHA-256 of probe/GPU/net module, and the measured writer-side `hash_ms` |
+| `session` | schema, session start time, a random session id, pid, platform/arch, the protection mode `acl` (`owner` or `volume`, see above), param.sfo title/serial, mode, SHA-256 of probe/GPU/net module, and the measured writer-side `hash_ms` |
+
+New `session` keys are additive: `acl` was added without a schema-version bump, so a reader must
+ignore keys it does not know. The record type is the compatibility boundary, not the exact key
+set.
 | `event` | sign-in/out, matching context, room create/join/leave, room member join/leave, signaling P2P pending/established/teardown, `signaling/unresolved_endpoint` (a member whose UDP endpoint the matching server has not published yet, throttled to one record per 5 s with the number of warnings folded in), `matching/unauthorized` (a request rejected because the session is not signed in), `signaling/relay_selected` (an unreachable member is now carried through a room peer; fields are the room/member/relay aliases and `basis=rtt`), `signaling/relay_released` (the pair went direct, lost its relay, or the relay was disabled), `signaling/relay_delivery` (first relayed frame from a member arrived), `signaling/relay_traffic` (first outbound game datagram wrapped for a relayed pair), `signaling/relay_skip` (a blocked pair did not get a relay this pass; `reason` is `grace`, `no_report`, `no_link`, `no_candidate`, `zero_endpoint` or `rate`, with `wait_ms` and `candidates` counters, at most once per member per 10 s), `signaling/relay_configure` (the per-second transport snapshot: `epoch`, `accepted`, `reason` (`ok`/`epoch`/`bounds`) and member/rule/grant counts), `signaling/endpoint_published` / `signaling/endpoint_updated` (a member endpoint was first adopted or replaced: member alias, `source` (`server`/`offer`/`join`/`server_update`), `old_known`, `old_port`, `port`; no IP), `signaling/endpoint_expired` (a learned endpoint was dropped after the handshake budget; `learned_cleared`, `port`), `p2p/send_refused` (a game send was refused for lack of a usable endpoint; `reason` is `zero_endpoint` or `zero_address`, at most once per second), `p2p/internal_source_capped` (a sender went over the internal-plane per-source receive cap; `count` of datagrams dropped in the window, at most once per second), `p2p/internal_source_peak` (the largest number of internal-plane datagrams from one source in a 1 s window since the previous row, `peak`, with `sources` = entries in use; at most once per second and only when non-zero; numbers only), `signaling/source_drop` (an internal-plane datagram dropped by a source rule: `reason` is `stun_source`, `echo_source`, `echo_pong_source`, `handshake_source` or `control_source`, with the folded `count`, at most once per second per reason; never a payload or an online id), module load |
 | `p2p_peer` | once per second per UDP peer: tx/rx packets and wire bytes, packets/s, inter-arrival jitter EWMA, gaps (> 100 ms), matching2 handshake RTT when available |
 | `frame` | once per second: presented-frame min/avg/max/p99, stalls over 25 ms, and the raw samples |
@@ -44,8 +90,12 @@ chmod'd; missing ancestors are created by the process umask. The JSONL itself is
 | `input/hook` | one hook install record (`hooks=4`). |
 | `input/hook_unavailable` | one refusal record: `hook` and `reason` (`title`, `bytes`, `layout`, `vtable`) plus the checked offset, without any game bytes. |
 | `input/hook_calls` | numbers-only live counter event every 60 s, at each battle end and at session end: calls per hooked slot (`execute`, `update`, `slot_a`, `slot_b`), `inactive`/`below2` gate hits, frames enqueued/failed and written/dropped, and player/player-argument histograms. |
+| `input/smart_delay` | one adaptive-input-delay event: `state` is `bind` (the manager pointers were verified, with the current D and start frame), `start` (the class applied at the first battle frame: `old`/`new`/`class`), `raise` (the in-match fallback: `old`/`new`/`need`, `reason` `loss`/`hold`/`jitter` and its quiet-time and loss numbers), `class_late` (a class arrived after the gate had begun, so it was ignored), `disabled` (with its named `reason`) or `class_unavailable` (`reason` is `no-peers`, `samples`, `relay`, `stale`, `abi` or `no-module`). Numbers only; see [smart-delay.md](smart-delay.md). Bounded by construction: at most one `bind`/`start`, one `class_late` and one `class_unavailable` per battle (per-battle flags), and a `raise` only in `forced`, spaced to at most one per second. |
 | `battle` | approximate `start`/`end` from the established high-rate match peer: a sample at `EXMBO_NET_DIAG_MATCH_MIN_PPS` (default 10 pps) while at least one `signaling/p2p_established` peer is live opens a block; `EXMBO_NET_DIAG_BATTLE_IDLE_MS` (default 5000) without one, or session end, closes it. Fields carry `basis=match_peer`, the opening `pps` and `approx=true`; this is not a game-tick battle hook. |
 | `session_end` | final accounting: `records_written`, `lines_written`, `lines_dropped` (overflow + late rejects + writer failures), queue high-water/limits, flush count, frame total, input queued/written/dropped/cap-dropped/detail/captures/suppressed/end-captures/snippets, dropped battle controls, and `final_record_included=false` |
+
+The launcher always requests `auto` in rc13 (there is no Network-page switch); only
+`EXMBO_SMART_DELAY` in the environment can select `off` (diagnostic) or `forced`.
 
 No payload bytes, NPIDs, player names, room codes, raw addresses or absolute paths are
 written. Endpoint events name the peer by its salted alias and include at most the NAT-assigned
@@ -161,15 +211,172 @@ backstop for all records together. Four-player input doubles the detail rows, so
 
 ```
 a = [player, impl, d_frames, tick, serial_gen, serial_recv, serial_con, players,
-     pad_us, gen_us, send_age_us, recv_age_us, consume_us, recv_delta, recv_stall, status]
+     pad_us, gen_us, send_age_us, recv_age_us, consume_us, recv_delta, recv_stall, status,
+     slot_mask, state_hash]
 ```
 
-Negative values mean unknown/empty (the v2 JSON used `null`). `status` is `0` for ok and `1`
-for partial; the old constant `frame_source` field is gone. Each row has either an absolute
+Negative values mean unknown/empty (the v2 JSON used `null`). `status` is `0` for ok, `1` for
+partial (a known generate leg but no receive leg) and `-1` for unknown (the receive hook is not
+installed, so no claim is made); `recv_stall` is `-1` when the receive leg is unknown or offline.
+`slot_mask` has bit *p* set when input-ring slot *p* (0..3) still held the all-`0xff` sentinel for
+the consumed serial; it is `-1` when the consume hook could not read the ring. `state_hash` is a
+sampled, pointer-normalised fingerprint of the battle objects the replay oracle already hashes
+(CReplayManager, the battle-flow object and `CBattleApp`, with heap/direct-pool address words
+normalised to zero); it is written when the **full consumed serial**
+(`serial_gen - d_frames`) is a multiple of `EXMBO_NET_DIAG_STATE_HASH_EVERY` (default 60,
+`1` = every frame, `0` = off) and is `-1` on the other frames; the sample reads about 0.33 MiB
+of objects through the fault-safe guest reader in `<= 4 KiB` chunks (so the kernel's pipe
+fallback still applies if `process_vm_readv` is denied). The hash itself measured 52.6 us on the
+dev host and the ~82 checked reads add well under a millisecond, so 1 Hz is negligible.
+
+Two things a reader must not confuse. `serial_con` is the 8-bit ring cursor (the full serial mod
+256); the full consumed serial is `serial_gen - d_frames`, and that is the join key across peers
+(`serial_gen` alone is not, and neither is the cursor byte). And the `state_hash` **value** is
+the replay-oracle digest, whose battle-flow and CBattleApp objects carry per-peer init fields:
+it is *not* peer-comparable, so a difference between two peers' rows is not a desync. The
+peer state check is the `desync/*` family below. `state_hash` is for the replay determinism gate
+(same build and platform). The old constant `frame_source` field is gone. Each row has either an absolute
 `ts_ns` or `dt`, the nanosecond delta from the previous `input/frame` row in file order. The
 writer uses `dt` only for a row within one second of its predecessor and falls back to
 `ts_ns` at the start of a block or after a gap, so a trace can be reconstructed sequentially
 without losing the absolute anchor.
+
+### Desync check records (log-only)
+
+`desync/*` events are the log-only peer state-hash check. It is on by default in
+tester/private builds
+and off in a public build (`EXMBO_DESYNC_CHECK` exactly `1` or `0` overrides either way; any
+other value keeps the build default); it never changes the simulation, never exits and never
+writes input contents. One sample per 60 **linear consumed frames** (`serial_gen - d_frames`,
+not the 8-bit cursor, which repeats every 256 frames) is sent to the other room members on our
+own signaling plane (vport `0xFFFF`, SHAD subtype `0x25`; a 17-byte payload, 21 bytes on the
+wire with the vport header; **0x25 is reserved for this check** — classification keys on the SHAD
+magic plus 0x25 at any size, so a future genuine matching2 0x25 would be treated as a desync
+sample, or ignored when the check is off, instead of reaching matching2; no new matching2 subtype
+may use 0x25) and compared with the local sample for the same consumed frame. The
+fields are frame numbers, 32-bit hashes, kind masks, build tags, counters and booleans only:
+
+```
+event desync/mismatch  {frame, kinds, local, remote, peer, age_ms, input_shift, dup}
+event desync/sample    {frame, kinds, samples_tx, lost, unpaired, hash_us}     // ~1/s
+event desync/config    {kinds_local, kinds_remote, layout_local, layout_remote,
+                        title_local, title_remote, peer}                        // once per value
+event desync/summary   {frames, samples_tx, samples_rx, matched, mismatched, unpaired, lost,
+                        late, rejects, over_rate, tail_diff, dups, stale,
+                        input_shift_frames, hash_us_max, kinds, layout}        // at battle end
+event desync/refused   {reason, layout}    // image/manager/depot/input title/bytes/layout/vtable,
+                                           // roster (no room-member roster to send to, e.g. relay
+                                           // disabled); first row per distinct reason, not per session
+event desync/unpaired  {frame, unpaired, peer}                                 // <= 1/min per peer
+event desync/unchecked {reason, peer}                                          // relay-only pair, v1
+event desync/ambiguous {ambiguous}                                             // pointer rule diagnostic, once
+```
+
+`peer` is the existing salted endpoint alias. A mismatch row is rate-limited to one per second
+per peer and to 200 rows per match; `desync/config` is capped at 4 rows per peer and all other
+diagnostic rows at 32 per match, so neither can silence a real `mismatch`. `desync/sample` is the
+exception and is **not** row-capped: it is emitted locally once per 60 consumed frames (about one
+per second) and no remote peer can raise that rate; the session byte cap is its only bound. A
+different kind mask, `layout_ver` or title tag is `config`, never a desync. Samples that arrive in the first
+500 ms of a battle session (a stale packet from the previous battle during an instant rematch)
+are counted `stale` and never compared. The last ~30 samples before the battle flag drops are
+the WinLose tail and are logged `tail_diff`, not a verdict.
+
+`layout` is 2. The kinds are a written-field subset of the replay-manager header (vptr, valid,
+play, active, frame, count, count2), the depot count and the team id of each slot the depot
+actually holds (freed slots are never read), and the generated/consumed scalars of the input
+objects the two `GetKeyBlockSlot` hooks actually see (measured live: `update` fires 0 times in an
+online match, so the Update self is not used; one missing object is tolerated, hashed alone, and
+logged once as `desync/coverage`). The label `serial_gen - d_frames` holds only while the true
+lag is below 256 frames (the derivation is mod 256); a larger stall makes the label jump by more
+than a few frames, that sample is refused (`desync/refused {"reason":"lag"}`) and the label
+re-syncs, so a >4 s stall costs one sample, never a wrong comparison. A local pause longer than
+**8 consumed frames** (~0.13 s) therefore refuses one sample and shows in `lag_breaks` of the
+next summary: that is loss of coverage, not a desync signal (the acceptance run must not read it
+as one). The wider manager header, depot objects/effect classes, the input receive cursor and
+fighters are **not** covered yet; the check costs two passes (this digest and the older
+`state_hash`), about 4.4 KB plus 0.33 MiB per second, and `hash_us_max` is the instrument. v1
+does not carry the check through the relay, so a relay-only pair is logged `unchecked` and left
+uncompared.
+
+### Split and route records (log-only)
+
+The 2026-12-09 2v2 split could not be read from the logs because nothing recorded the three
+things a split is made of: the pair's route, a peer that stopped answering, and one seat's input
+stream that stopped advancing. These rows fix that. They are produced once per second from the
+transport's own per-peer snapshot, only while diagnostics are recording, and they cost nothing
+when it is off (one cached flag at the call site).
+
+```
+event p2p/route    {peer, member, route, relay, changes, frame}                // on change only
+event p2p/blackout {peer, member, route, relay, frame, start_frame, length_ms,
+                    delivered, missing, state}                                // start, then end
+event p2p/hole     {peer, member, route, relay, frame, start_frame, length_ms,
+                    delivered, missing, state}                                // the same shape
+event p2p/fatal    {peer, member, route, relay, frame, start_frame, length_ms,
+                    delivered, missing, state}                                // once per episode
+event p2p/split    {peer, member, route, relay, frame, start_frame, length_ms,
+                    delivered, missing, state, kind}                          // kind: blackout|hole|fatal
+event p2p/battle_roster {seat, seat_source, pos_matches_pad, members, self_pos,
+                    order, self, roster, frame}                               // once per battle start, 3+ members
+event signaling/relay_expired {kind, member, dst, relay}                      // a rule/grant TTL ran out
+event p2p/roster_missing {reason:"relay-disabled", frame}                     // no room roster to log against
+```
+
+* `route` is `direct` or `relay`; `relay` is the relay member's alias and is present only on a
+  relayed route. `changes` counts the pair's route changes in this session.
+* A **blackout** opens when a room peer sends nothing for **1 s** while a battle is running and
+  closes when its traffic resumes, with `length_ms` measured from the start and `start_frame` the
+  battle frame the episode opened at. `delivered`/`missing` are the ordered input channel's plain
+  ordinal counters for that endpoint at the report (`highest seen + 1 - delivered`), never a key.
+* A **hole** is the same episode on the ordered input plane: the seat's channel had a gap open
+  for **1 s** (the transport declares a stall at 250 ms and fatal at 3000 ms, so a one-frame late
+  key never becomes an episode).
+* A **split** row is the marker a reader should look for: the blackout, hole or fatal that lasted
+  at least **1 s**, reported once as `state:start` when it reaches that age and once as
+  `state:end` with its length. It exists so a tester's log has one obvious line at the incident
+  without removing the raw episodes (a reconnect and a permanent loss look the same otherwise).
+* `frame` is the game's linear consumed battle frame (`serial_gen - d_frames`, the same label the
+  desync check uses; -1 when unknown). `input_wait` rows carry the same `frame` field.
+* A peer that leaves the room (or whose per-peer row expires after 10 s of silence) closes its
+  open episodes, so a file never keeps `state:start` without an end.
+* The room roster the rows key on is the transport's member table (the same snapshot the relay
+  uses). With `EXMBO_P2P_RELAY=0` that table is empty, so an endpoint that has an ordered input
+  channel still counts as a peer (route `direct`, member alias of 0) and `p2p/roster_missing` says
+  once at battle start why there is no member order; the rows are never silently absent.
+* At most 16 rows are written per tick, and a closing row or split marker is always written before
+  a new episode's start, so the bound can never hide the end of an episode already in the file.
+* Identifiers only: the endpoint is the salted `peer` alias the writer already uses, the room
+  member is the salted `member` alias, and the only numbers are frames, durations and counters.
+  No address, port, endpoint, member id, room code, token or key byte is written.
+
+`p2p/battle_roster` is one row at battle start when the room has at least three members (a 1v1
+has no seat-order question). `seat` is the local pad index of the newest input record
+(`sanctuary_net_diag_local_seat`, -1 when unknown), `roster` is the room member list in the order
+the matching server listed it at the last create/join reply (`order:"id"` = the transport's sorted
+member ids when no server list is available), `self` is this cab's member alias and `self_pos` its
+position in that list. `pos_matches_pad` is 1 when the pad index equals that position, 0 when it
+does not, -1 when either is unknown. Nothing in the transport keys on the position - member ids
+are the identity - but the 2026-12-15 IB study found code that assumed "entry 0 is me" and
+mislabelled a seat in four-player matches, so the row is there to prove the assumption is not
+silently true here. In local co-op two pad indices belong to the same room member; the row then
+shows the last pad index the input hook recorded, and `pos_matches_pad` is only meaningful for a
+single-seat cab.
+
+`signaling/relay_expired` records a relay rule or grant that was dropped on expiry
+(`kind:"rule"|"grant"`, member/destination/relay aliases). Without it, a route change caused by an
+expiring grant would look like a session error in the file. The TTL itself is not reported: a grant
+is normally refreshed to 30 s but is retired after a 1 s grace once the source reports the direct
+link, so one number would be wrong for exactly the interesting case; the row's `ts_ns` is the
+ordering key. Every row in this family
+carries the writer's `ts_ns`, so a route change, a grant expiry and a session error can be ordered
+against each other.
+
+At a real split the log therefore shows, in file order, a `p2p/route` row if the pair changed
+path, a `p2p/blackout` or `p2p/hole` start with its battle frame, the `p2p/split` start for the
+same instant, the matching `input_wait`/`input/aggregate` rows for the seats that waited, and
+`desync/mismatch` rows if the peers also simulated different states. `desync/unchecked` still
+names a pair whose route is the relay: v1 of the state hash is not carried over the relay.
 
 `input/aggregate` top-level keys: `w` window_ms, `n` samples, `tg` triggers, `cp` captures,
 `sp` suppressed, `dt` detail frames, `rd` ring drops, `cd` cap drops, `lt` late rejects,

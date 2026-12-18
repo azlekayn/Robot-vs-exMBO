@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 
 use crate::env;
 use crate::error::{Error, Result};
+use crate::game_files;
 use crate::sfo;
 
 pub const STEP: &str = "game-profiles";
@@ -39,15 +40,22 @@ pub fn title_id(game: &Path) -> Option<String> {
 
 /// `game_profiles.module_path(game, name)`: `sce_module/<name>`, else the folder's root.
 pub fn module_path(game: &Path, name: &str) -> Option<PathBuf> {
-    let lower = env::get(env::APP0_LOWER).map(PathBuf::from);
-    module_path_with(game, name, lower.as_deref())
+    module_path_in(&game_files::layers(game), name)
 }
 
 /// [`module_path`] with the base passed explicitly.
 pub fn module_path_with(game: &Path, name: &str, lower: Option<&Path>) -> Option<PathBuf> {
+    module_path_in(&game_files::layers_with(game, lower), name)
+}
+
+/// Both spellings of a bundled module, searched in every layer (update first, then the base).
+fn module_path_in(layers: &[PathBuf], name: &str) -> Option<PathBuf> {
     for relative in [Path::new("sce_module").join(name), PathBuf::from(name)] {
-        if let Some(path) = crate::game_files::find_with(game, lower, relative) {
-            return Some(path);
+        for layer in layers {
+            let candidate = layer.join(&relative);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
     None
@@ -57,7 +65,9 @@ pub fn module_path_with(game: &Path, name: &str, lower: Option<&Path>) -> Option
 pub fn profile(game: &Path) -> Profile {
     let values = sfo::game_sfo(game);
     let (name, modules, profile_env) = match values.text("TITLE_ID").unwrap_or("") {
-        "CUSA18683" | "CUSA18758" => (Some(MBON_NAME), MBON_MODULES, MBON_ENV.to_vec()),
+        "CUSA18683" | "CUSA18758" | "CUSA15006" => {
+            (Some(MBON_NAME), MBON_MODULES, MBON_ENV.to_vec())
+        }
         _ => (None, DEFAULT_MODULES, Vec::new()),
     };
     Profile {
@@ -170,13 +180,19 @@ mod tests {
 
     #[test]
     fn known_title_keeps_only_shipped_modules() {
-        let dir = game("CUSA18758");
-        std::fs::write(dir.path().join("sce_module/libc.prx"), b"").unwrap();
-        std::fs::write(dir.path().join("libSceFios2.prx"), b"").unwrap();
-        let profile = profile(dir.path());
-        assert_eq!(profile.name, Some(MBON_NAME));
-        assert_eq!(profile.modules, vec!["libc.prx", "libSceFios2.prx"]);
-        assert_eq!(profile.env.len(), 4);
+        for title in ["CUSA18758", "CUSA18683", "CUSA15006"] {
+            let dir = game(title);
+            std::fs::write(dir.path().join("sce_module/libc.prx"), b"").unwrap();
+            std::fs::write(dir.path().join("libSceFios2.prx"), b"").unwrap();
+            let profile = profile(dir.path());
+            assert_eq!(profile.name, Some(MBON_NAME), "{title}");
+            assert_eq!(
+                profile.modules,
+                vec!["libc.prx", "libSceFios2.prx"],
+                "{title}"
+            );
+            assert_eq!(profile.env.len(), 4, "{title}");
+        }
     }
 
     #[test]

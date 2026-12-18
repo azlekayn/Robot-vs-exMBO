@@ -18,6 +18,7 @@
 #include "common/logging/log.h"
 #include "common/thread.h"
 #include "sanctuary_net_diag.h"
+#include "compat_gate.h"
 #include "shadnet.pb.h"
 
 #ifdef _WIN32
@@ -88,7 +89,8 @@ ShadNetClient::~ShadNetClient() {
 }
 
 void ShadNetClient::Start(const std::string& host, u16 port, const std::string& npid,
-                          const std::string& password, const std::string& token) {
+                          const std::string& password, const std::string& token,
+                          u64 resume_token) {
     // A previous session (if any) is fully stopped before the thread handles are reused.
     Stop();
     m_host = host;
@@ -96,6 +98,7 @@ void ShadNetClient::Start(const std::string& host, u16 port, const std::string& 
     m_npid = npid;
     m_password = password;
     m_token = token;
+    m_resume_token = resume_token;
     m_terminate = false;
     m_cancelled = false;
     // A client object is normally used for one session, but reset all session state so a
@@ -351,9 +354,21 @@ void ShadNetClient::ConnectThread() {
     // We understand Notification 12 and append the UDP binding token to every STUN ping, but
     // only advertise that when the token path is actually wired. If the server then sends no
     // Notification 12, HandleLoginReply asks it to use the legacy rules instead of never binding.
+    // The game plane this build frames (compat_gate.h). An older client sends nothing, which is
+    // how the server and the other players recognise it; a server whose minimum we do not meet
+    // refuses us instead of letting two wire formats meet in a room.
+    req.set_compat_bits(ShadNetCompat::kAll);
     m_login_declared_udp_capable = UdpTokenPathWired();
     m_udp_legacy_sent = false;
     req.set_udp_token_capable(m_login_declared_udp_capable);
+    // Proof of continuity for a room-seat resume: the token this process was issued last time.
+    // 8 raw bytes, native order, exactly like the STUN ping and Notification 12 carry it. A
+    // relaunched game has no token and therefore never presents one.
+    if (m_resume_token != 0) {
+        std::string resume;
+        for (int i = 0; i < 8; ++i) resume.push_back(static_cast<char>(m_resume_token >> (8 * i)));
+        req.set_resume_token(resume);
+    }
 
     const u64 id = m_pkt_counter.fetch_add(1);
     if (!SendAll(BuildPacket(CommandType::Login, id, MakeProtoPayload(req)))) {
@@ -900,6 +915,22 @@ void ShadNetClient::HandleLoginReply(const std::vector<u8>& payload) {
             shadnet::LoginReply pb;
             const std::string blob = ExtractBlob(payload, 1);
             if (!blob.empty() && pb.ParseFromString(blob)) {
+                // Mixed-version refusal at sign-in: a server that requires a game plane this build
+                // does not frame would give the guest a stream it cannot parse. Refuse online play
+                // with a message the player (and the launcher) can act on.
+                const ShadNetCompat::Verdict gate =
+                    ShadNetCompat::AtSignIn(ShadNetCompat::kAll, pb.min_compat());
+                if (gate != ShadNetCompat::Verdict::kOk) {
+                    res.error = ErrorType::InvalidInput;
+                    m_state = ShadNetState::FailureAuth;
+                    LOG_ERROR(ShadNet, "Refusing this server: {}", ShadNetCompat::Message(gate));
+                    std::printf("Online: %s\n", ShadNetCompat::Message(gate));
+                    std::fflush(stdout);
+                    SignalAuthenticated(false);
+                    Cancel();
+                    if (onLoginResult) onLoginResult(res);
+                    return;
+                }
                 res.avatarUrl = pb.avatar_url();
                 res.userId = pb.user_id();
                 for (const auto& f : pb.friends()) {

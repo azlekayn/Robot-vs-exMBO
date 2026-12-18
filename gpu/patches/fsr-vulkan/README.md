@@ -1,7 +1,8 @@
 # Local changes to gpu/third_party/fsr-vulkan
 
-The submodule points at upstream FireBurn/FSR-Vulkan (`c64f093`). `build.sh` applies the
-patches here to its working tree when they are not applied yet:
+The vendored tree at `gpu/third_party/fsr-vulkan` is upstream FireBurn/FSR-Vulkan (`c64f093`)
+with these changes already applied (no submodule, no build step applies them). The patches are
+kept as the diff against upstream for review and for the next vendor update:
 
 - `0001-...`: `EXMBO_FSR4_PROFILE` (GPU time per FSR 4 pass) and `EXMBO_FSR4_STATS` (driver
   statistics of each pass) in the FSR 4 v07 provider.

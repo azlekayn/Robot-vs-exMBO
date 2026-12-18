@@ -23,6 +23,19 @@ import game_profiles
 
 DEFAULT_MODULES = ('libc.prx', 'libSceFios2.prx')
 FS_LOAD = bytes.fromhex('64488b042500000000')  # mov rax, fs:[0]
+PS4_PAGE = 0x4000  # PS4 user-memory page size
+
+
+def page_segment(address, size, flags, page=PS4_PAGE):
+    """Keep every 16 KiB page the segment touches, including its last page padding.
+
+    The runtime protects segments with host 4 KiB pages; a global placed between p_memsz and
+    the end of its last PS4 page must inherit the segment's rights, not the read-only image
+    tail (CUSA15006 writes one at image+0x271ff00, past its RW p_memsz 0x271c5bc). Round the
+    absolute end, since segment starts are only guaranteed to be 4 KiB aligned.
+    """
+    end = (address + size + page - 1) & ~(page - 1)
+    return (address, end - address, flags)
 
 
 def canonical(identity, fallback=None):
@@ -134,7 +147,7 @@ def link(game, out, module_names=DEFAULT_MODULES, *, lower=None):
     if magic != b'G3PROBE2':
         raise ValueError('linker expects freshly prepared G3PROBE2')
     pos = 56
-    segments = [unpack('<3Q', raw, pos + i * 24) for i in range(ns)]
+    segments = [page_segment(*unpack('<3Q', raw, pos + i * 24)) for i in range(ns)]
     pos += ns * 24
     names = [span(raw, pos + i * 128, 128).split(b'\0', 1)[0].decode() for i in range(ni)]
     pos += ni * 128
@@ -175,7 +188,7 @@ def link(game, out, module_names=DEFAULT_MODULES, *, lower=None):
             if p['filesz'] > p['memsz']:
                 raise ValueError(f'{filename}: invalid segment size')
             image[base + p['vaddr']:base + p['vaddr'] + p['filesz']] = span(m['elf'], p['offset'], p['filesz'])
-            segments.append((base + p['vaddr'], p['memsz'], p['flags']))
+            segments.append(page_segment(base + p['vaddr'], p['memsz'], p['flags']))
         tls = next((p for p in m['ph'] if p['type'] == 7), None)
         module_id = 0
         if tls:
@@ -254,6 +267,8 @@ def link(game, out, module_names=DEFAULT_MODULES, *, lower=None):
     procparam = next(p for p in main['ph'] if p['type'] == 0x61000001)
     executable_unwind = unwind_sections(image, 0, main['ph'])
     module_rows = [tuple(t[field] for field in boot_linked.MODULE6_FIELDS) for t in table]
+    if len(image) % PS4_PAGE:
+        image.extend(bytes(PS4_PAGE - len(image) % PS4_PAGE))
     with (out / 'boot-linked.bin').open('wb') as f:
         # The executable's unwind tables, then each module's: the game's C++ runtime needs them
         # (sceKernelGetModuleInfoForUnwind) or the first exception it throws aborts the port.

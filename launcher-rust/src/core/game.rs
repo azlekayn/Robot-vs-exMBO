@@ -88,12 +88,27 @@ pub const TOOLKIT_PRX: &str = "sce_module/libSceNpToolkit2.prx";
 pub static REQUIRED_UPDATE_FILES: &[Requirement] =
     &[("eboot.bin", file_state), (PARAM_SFO, sfo_state)];
 
+/// The state of one required file, resolving a bundled module the way `run.py` does: `sce_module/`
+/// first, then the dump's root (`/app0/dlcldr.prx`, `scripts/game_profiles.py` `module_path`).
+/// The toolkit module (issue #4) is shipped at the root by some dumps, so the launcher and the
+/// port must agree on what is a complete dump (R3 2026-12-14).
+pub fn required_state(folder: &Path, name: &str, check: fn(&Path) -> FileState) -> FileState {
+    let state = check(&folder.join(name));
+    if state != FileState::Missing {
+        return state;
+    }
+    match name.rsplit_once('/') {
+        Some((_, base)) => check(&folder.join(base)),
+        None => state,
+    }
+}
+
 /// The required files that do not pass their check in the folder: an incomplete dump, a
 /// placeholder made by hand, a file this user may not read, a `param.sfo` that is not one.
 pub fn missing_game_files(folder: &Path, requirements: &[Requirement]) -> Vec<(String, FileState)> {
     requirements
         .iter()
-        .filter_map(|(name, check)| match check(&folder.join(name)) {
+        .filter_map(|(name, check)| match required_state(folder, name, *check) {
             FileState::Ok => None,
             state => Some(((*name).to_string(), state)),
         })
@@ -246,7 +261,7 @@ pub struct GameProfile {
 }
 
 static GAMES: &[GameProfile] = &[GameProfile {
-    ids: &["CUSA18683", "CUSA18758"],
+    ids: &["CUSA18683", "CUSA18758", "CUSA15006"],
     xml: "MBON.xml",
     app_version: "01.15",
     title: "Mobile Suit Gundam Extreme VS. Maxi Boost ON",
@@ -457,6 +472,20 @@ mod tests {
     }
 
     #[test]
+    fn the_toolkit_may_sit_at_the_dump_root() {
+        // Some dumps carry `/app0/libSceNpToolkit2.prx`; run.py links it there, so the launcher
+        // must not call that dump incomplete.
+        let dir = tempfile::tempdir().unwrap();
+        complete_dump(dir.path());
+        fs::rename(
+            dir.path().join(TOOLKIT_PRX),
+            dir.path().join("libSceNpToolkit2.prx"),
+        )
+        .unwrap();
+        assert!(missing_game_files(dir.path(), REQUIRED_GAME_FILES).is_empty());
+    }
+
+    #[test]
     fn an_empty_eboot_counts_as_missing() {
         let dir = tempfile::tempdir().unwrap();
         complete_dump(dir.path());
@@ -549,7 +578,7 @@ mod tests {
 
     #[test]
     fn profile_matches_by_id_or_title() {
-        for id in ["CUSA18683", "CUSA18758"] {
+        for id in ["CUSA18683", "CUSA18758", "CUSA15006"] {
             let by_id = game_profile(Some(id), None).unwrap();
             assert_eq!(by_id.xml, "MBON.xml");
             assert_eq!(by_id.app_version, "01.15");
