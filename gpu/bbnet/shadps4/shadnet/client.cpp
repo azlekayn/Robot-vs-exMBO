@@ -10,6 +10,7 @@
 #include <thread>
 
 #ifndef _WIN32
+#include <netinet/tcp.h>
 #include <poll.h>
 #endif
 
@@ -23,6 +24,7 @@
 
 #ifdef _WIN32
 #pragma comment(lib, "Ws2_32.lib")
+#include <mstcpip.h>
 #include "shadnet/winsock_ref.h"
 static void PlatformInit() {
     struct Lifetime {
@@ -35,6 +37,40 @@ static void PlatformInit() {
 #else
 static void PlatformInit() {}
 #endif
+
+// Refresh NAT/firewall state for the client-to-server TCP connection even while ShadNet is idle.
+// The game sends no periodic ShadNet traffic in menus or during a battle, and some NATs silently
+// drop idle TCP mappings after roughly ten minutes; the client only notices on its next request,
+// which tears down the NP session and can stall the battle. Kernel keepalive probes are answered
+// by the server's TCP stack, so no server change is required.
+static void EnableTcpKeepAlive(ShadSocketHandle sock) {
+    const int on = 1;
+    ::setsockopt(sock, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<const char*>(&on), sizeof(on));
+#ifdef _WIN32
+    tcp_keepalive ka{};
+    ka.onoff = 1;
+    ka.keepalivetime = 60'000; // idle before the first probe (ms)
+    ka.keepaliveinterval = 10'000; // between probes (ms)
+    DWORD bytes_returned = 0;
+    ::WSAIoctl(sock, SIO_KEEPALIVE_VALS, &ka, sizeof(ka), nullptr, 0, &bytes_returned, nullptr,
+               nullptr);
+#else
+    const unsigned int idle = 60;
+    const unsigned int interval = 10;
+    const unsigned int count = 3;
+#if defined(TCP_KEEPIDLE)
+    (void)::setsockopt(sock, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+#elif defined(TCP_KEEPALIVE)
+    (void)::setsockopt(sock, IPPROTO_TCP, TCP_KEEPALIVE, &idle, sizeof(idle));
+#endif
+#ifdef TCP_KEEPINTVL
+    (void)::setsockopt(sock, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval));
+#endif
+#ifdef TCP_KEEPCNT
+    (void)::setsockopt(sock, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count));
+#endif
+#endif
+}
 
 namespace ShadNet {
 
@@ -568,6 +604,7 @@ bool ShadNetClient::DoConnect() {
         m_addr_server.store(peer.sin_addr.s_addr);
 
     LOG_INFO(ShadNet, "TCP connected to {}:{}", m_host, m_port);
+    EnableTcpKeepAlive(sock);
 
     // Apply receive timeout for the ServerInfo handshake.
     // Cleared after success so ReaderThread's RecvN blocks indefinitely as intended.
