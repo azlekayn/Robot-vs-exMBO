@@ -357,7 +357,6 @@ public:
         ClearPeerEndpoints();
         CloseSplitEpisodes();
         ClearRelay();
-        InputResetAll();
         ProbeReset();
         diag_on.store(false, std::memory_order_release);
         {
@@ -549,8 +548,11 @@ public:
         }
         u32 observed_addr_nbo = 0;
         u16 observed_port_nbo = 0;
+        std::vector<std::pair<u32, u16>> input_endpoints;
         {
             std::lock_guard lock(rewrite_mutex);
+            CollectPeerInputEndpointsLocked(signaled_addr_nbo, signaled_port_nbo,
+                                            input_endpoints);
             const u64 key = RewriteKey(signaled_addr_nbo, signaled_port_nbo);
             const auto it = peer_rewrites.find(key);
             if (it != peer_rewrites.end()) {
@@ -559,10 +561,14 @@ public:
                 peer_rewrites.erase(it);
             }
         }
+        if (observed_addr_nbo != 0) {
+            input_endpoints.emplace_back(observed_addr_nbo, observed_port_nbo);
+        }
         RemoveKnownPeer(signaled_addr_nbo, signaled_port_nbo);
         if (observed_addr_nbo != 0) {
             RemoveKnownPeer(observed_addr_nbo, observed_port_nbo);
         }
+        ResetPeerInputEndpoints(input_endpoints);
     }
 
     // Drop every rewrite on room leave or transport stop. The key has no room identity, so this
@@ -573,6 +579,26 @@ public:
             peer_rewrites.clear();
         }
         ClearKnownPeers();
+        // A new room snapshot or room leave ends the previous session's ordered input
+        // streams; both sides must restart at ordinal 0.
+        InputResetAll();
+    }
+
+    // Drop the ordered input streams for one peer endpoint and its learned aliases. The
+    // channel keys carry no room/session identity: when a member rejoins or a client
+    // restarts, a fresh process sends ordinals from 0 while the other side still keeps the
+    // previous session's cursors. Resetting only the local process leaves one direction
+    // stuck (window full, then stall/fatal) until both sides start a stream at 0 again.
+    void ResetPeerInput(u32 addr_nbo, u16 port_nbo) {
+        if (addr_nbo == 0) {
+            return;
+        }
+        std::vector<std::pair<u32, u16>> endpoints;
+        {
+            std::lock_guard lock(rewrite_mutex);
+            CollectPeerInputEndpointsLocked(addr_nbo, port_nbo, endpoints);
+        }
+        ResetPeerInputEndpoints(endpoints);
     }
 
     // Keep a learned endpoint alive while the peer is still sending from it. The matching2
@@ -1284,6 +1310,61 @@ private:
         input_tx.clear();
         input_rx.clear();
         input_wait.clear();
+    }
+    // Collect every endpoint alias for one peer: its exact endpoint, a learned observed
+    // endpoint, and the signaled endpoint that redirects to the given observed endpoint.
+    // Caller holds rewrite_mutex.
+    void CollectPeerInputEndpointsLocked(u32 addr_nbo, u16 port_nbo,
+                                         std::vector<std::pair<u32, u16>>& out) const {
+        if (addr_nbo == 0) {
+            return;
+        }
+        out.emplace_back(addr_nbo, port_nbo);
+        const auto it = peer_rewrites.find(RewriteKey(addr_nbo, port_nbo));
+        if (it != peer_rewrites.end()) {
+            out.emplace_back(it->second.addr, it->second.port);
+        }
+        for (const auto& [key, value] : peer_rewrites) {
+            if (value.addr == addr_nbo && value.port == port_nbo) {
+                out.emplace_back(static_cast<u32>(key >> 16),
+                                 static_cast<u16>(key & 0xFFFFu));
+            }
+        }
+    }
+    void ResetPeerInputEndpoints(const std::vector<std::pair<u32, u16>>& endpoints) {
+        if (endpoints.empty()) {
+            return;
+        }
+        const auto matches = [&endpoints](const InputKey& key) {
+            for (const auto& [addr, port] : endpoints) {
+                if (key.addr == addr && key.port == port) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        std::lock_guard lock(input_mutex);
+        for (auto it = input_tx.begin(); it != input_tx.end();) {
+            if (matches(it->first)) {
+                it = input_tx.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto it = input_rx.begin(); it != input_rx.end();) {
+            if (matches(it->first)) {
+                it = input_rx.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto it = input_wait.begin(); it != input_wait.end();) {
+            if (matches(it->first)) {
+                it = input_wait.erase(it);
+            } else {
+                ++it;
+            }
+        }
     }
 
     mutable std::mutex input_mutex;
@@ -3716,6 +3797,10 @@ void P2PClearPeerEndpoint(u32 signaled_addr_nbo, u16 signaled_port_nbo) {
 void P2PClearPeerEndpoints() {
     P2PTransport::Instance().ClearPeerEndpoints();
     P2PTransport::Instance().ProbeReset();
+}
+
+void P2PResetPeerInput(u32 addr_nbo, u16 port_nbo) {
+    P2PTransport::Instance().ResetPeerInput(addr_nbo, port_nbo);
 }
 
 bool P2PObservedPeerEndpoint(u32 signaled_addr_nbo, u16 signaled_port_nbo, u32* out_addr_nbo,
