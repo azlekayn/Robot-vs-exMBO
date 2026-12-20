@@ -1655,11 +1655,13 @@ fn home_invite_code_joins_without_starting_a_server_or_the_game() {
         &mut state,
         Message::Server(server::ServerMessage::JoinEntered(invite)),
     );
-    // Typing only stores the text: nothing is parsed or applied yet.
+    // A complete public invite is saved as soon as it is entered, so PLAY and the next start keep
+    // the target without pressing "Use code" first.
     assert_eq!(state.store.text("online_mode"), "join");
-    assert!(state.store.text("room_code").is_empty());
-    assert!(state.store.text("online_server").is_empty());
+    assert_eq!(state.store.text("room_code"), "0BCDEFGHJKMN");
+    assert_eq!(state.store.text("online_server"), "93.184.216.34:31333");
     assert!(!state.server.process.started_by_us, "typing must not host");
+    assert!(state.game.is_idle(), "typing must not start the game");
 
     click(&mut state, "Use code");
     assert!(state.modal.is_none(), "a public invite applies directly");
@@ -1668,6 +1670,91 @@ fn home_invite_code_joins_without_starting_a_server_or_the_game() {
     assert_eq!(state.store.text("online_server"), "93.184.216.34:31333");
     assert!(!state.server.process.started_by_us, "the launcher did not host");
     assert!(state.game.is_idle(), "Use code never starts the game");
+}
+
+#[test]
+fn home_invite_partial_or_lan_input_waits_for_an_explicit_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    set_mode(&mut state, "join");
+    open(&mut state, Page::Home);
+
+    // A partial invite is not an error while it is being typed and changes nothing.
+    let _ = app::update(
+        &mut state,
+        Message::Server(server::ServerMessage::JoinEntered("B1CH-SR4J".into())),
+    );
+    assert!(state.modal.is_none());
+    assert!(state.store.text("room_code").is_empty());
+    assert!(state.store.text("online_server").is_empty());
+    assert!(!state.server.process.started_by_us);
+    assert!(state.game.is_idle());
+
+    // A private compact invite still needs the LAN warning before anything is saved.
+    let invite = "2V3B-KW4C-MX5E-0N00-GMF4"; // room 0BCDEFGHJKMN, 192.168.1.10
+    let _ = app::update(
+        &mut state,
+        Message::Server(server::ServerMessage::JoinEntered(invite.into())),
+    );
+    assert!(state.modal.is_none(), "typing must not open the LAN question");
+    assert!(state.store.text("room_code").is_empty());
+    assert!(state.store.text("online_server").is_empty());
+
+    click(&mut state, "Use code");
+    let modal = state.modal.as_ref().expect("the LAN warning");
+    assert!(modal.text.contains("192.168.1.10"), "{}", modal.text);
+    assert!(state.store.text("room_code").is_empty());
+    click(&mut state, "Yes");
+    assert_eq!(state.store.text("room_code"), "0BCDEFGHJKMN");
+    assert_eq!(state.store.text("online_server"), "192.168.1.10:31333");
+    assert!(state.game.is_idle());
+}
+
+#[test]
+fn typing_a_home_invite_saves_it_and_reopening_restores_the_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path());
+    set_mode(&mut state, "join");
+    open(&mut state, Page::Home);
+    let invite = encode_invite_code("0BCDEFGHJKMN", "93.184.216.34").unwrap();
+    let mut ui = Simulator::with_size(
+        Settings::default(),
+        Size::new(1280.0, 800.0),
+        app::view(&state),
+    );
+    ui.click(iced_test::selector::id(iced::widget::Id::from(
+        server::HOME_INVITE_FIELD,
+    )))
+    .expect("the invite field");
+    ui.typewrite(&invite);
+    for message in ui.into_messages() {
+        let _ = app::update(&mut state, message);
+    }
+    assert_eq!(state.store.text("room_code"), "0BCDEFGHJKMN");
+    assert_eq!(state.store.text("online_server"), "93.184.216.34:31333");
+    assert_eq!(state.store.text("online_mode"), "join");
+    assert!(state.modal.is_none());
+    assert!(!state.server.process.started_by_us);
+    assert!(state.game.is_idle());
+
+    // Closing the window persists the pending settings.
+    let _ = app::update(
+        &mut state,
+        Message::CloseRequested(iced::window::Id::unique()),
+    );
+    assert!(state.modal.is_none());
+    drop(state);
+
+    // Reopening shows the saved invite again and PLAY points at the saved server and lobby.
+    let reopened = common::state(dir.path());
+    assert_eq!(reopened.store.text("online_mode"), "join");
+    assert_eq!(reopened.store.text("room_code"), "0BCDEFGHJKMN");
+    assert_eq!(reopened.store.text("online_server"), "93.184.216.34:31333");
+    assert_eq!(reopened.server.join_input, invite);
+    assert!(shows(&reopened, &invite), "the Home field shows the saved invite");
+    let env = exmbo_launcher::ui::play::launch_environment(&reopened);
+    assert_eq!(env["EXMBO_SHADNET_SERVER"], "93.184.216.34:31333");
+    assert_eq!(env["EXMBO_SHADNET_TOKEN"], "0BCDEFGHJKMN");
 }
 
 #[test]
