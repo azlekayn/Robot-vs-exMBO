@@ -53,6 +53,11 @@ int exmbogpu_vibration_percent(void);
 /* The video decoder handed the game a picture: a cutscene is on screen (the presenter draws
  * black bars outside its 16:9 picture when the render resolution is not 16:9). */
 void exmbogpu_movie_picture(void);
+/* A battle's arrival phase started (the runtime saw the marker in the guest's own log). Opens a
+ * bounded 5 s texture-cache diagnostics burst: which images were created, which pool/alias paths
+ * dropped one after writing it back, and which readbacks were published, served or waited for.
+ * Cheap: one atomic store; the guest may be in the menus, so it never waits for the GPU. */
+void exmbogpu_note_battle_start(void);
 /* Saves the game's next frame to the screenshots folder, as F12 does. */
 void exmbogpu_request_screenshot(void);
 /* A short message in the lower right corner for a few seconds (a trophy unlock). */

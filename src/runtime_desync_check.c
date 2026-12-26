@@ -9,6 +9,7 @@
  * no allocation on the game thread.
  */
 #define _GNU_SOURCE
+#define EXMBO_HOST_BUILD /* host_export.h: this file defines them */
 #include "runtime_desync_check.h"
 
 #include <stdatomic.h>
@@ -44,7 +45,6 @@ enum {
     DS_DEPOT_COUNT_OFF = 0x2008,
     DS_DEPOT_STATE_OFF = 0x1008,
     DS_DEPOT_SLOTS = 512,
-    DS_INPUT_GEN_PTR = 0x10,
     DS_INPUT_CON_PTR = 0x08,
     DS_IMAGE_SIZE = 0x271c5bc,
 };
@@ -651,7 +651,7 @@ static void ds_begin_session_locked(uint64_t now) {
 /* ---- sampling ------------------------------------------------------------------------ */
 
 /* The v1 digest: the written replay-manager fields, the depot count and the team ids of the
- * slots the depot holds, and the input generated/consumed scalars. Every read goes through the
+ * slots the depot holds, and the input consumed scalars. Every read goes through the
  * fault-safe guest reader; a missing object refuses the sample with a named reason (never a
  * partial digest, never a guess). */
 static int ds_digest(int64_t index, uintptr_t impl_a, uintptr_t impl_b, uint32_t *out,
@@ -754,17 +754,8 @@ static int ds_digest(int64_t index, uintptr_t impl_a, uintptr_t impl_b, uint32_t
         if (!impl) continue;
         if (i == 1 && impls[1] == impls[0]) break; /* one input object: hash it once */
         ++impls_hashed;
-        uintptr_t gen = ds_read_ptr(impl + DS_INPUT_GEN_PTR);
-        if (!gen) {
-            *reason = "input_gen";
-            return 0;
-        }
-        uint32_t generated = 0;
-        if (!ds_read(gen, &generated, sizeof(generated))) {
-            *reason = "input_gen";
-            return 0;
-        }
-        h = ds_mix(h, generated);
+        /* Not the generated serial: it is the consumed frame plus this machine's own input delay,
+         * and the game raises that delay on one side only after a network hiccup (v3). */
         uintptr_t holder = ds_read_ptr(impl + DS_INPUT_CON_PTR);
         if (!holder) {
             *reason = "input_consumed";

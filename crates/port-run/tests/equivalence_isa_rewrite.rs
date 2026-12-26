@@ -36,6 +36,20 @@ fn fixture_code() -> Vec<u8> {
         "f3480fbcc1",         // tzcnt rax, rcx                JMP
         "0f38f108",
         "ebfe", // movbe [rax], ecx; jmp $       INT3
+        "f30f53c1",
+        "90", // rcpss xmm0, xmm1; nop           FP: JMP_RELOCATE
+        "c5fa52c1",
+        "90",           // vrsqrtss xmm0,xmm0,xmm1; nop    FP: JMP_RELOCATE
+        "c5f853548808", // vrcpps xmm2, [rax+rcx*4+8]      FP: JMP (SIB operand)
+        "0f523b",
+        "31c0", // rsqrtps xmm7, [rbx]; xor eax,eax  FP: JMP_RELOCATE
+        "f30f53c1",
+        "7402",
+        "31c0", // rcpss xmm0,xmm1; je +2; xor eax,eax  FP: JMP_RELOCATE, widened JCC8
+        "f30f53c1", // rcpss xmm0, xmm1              FP: JMP_CHAIN
+        "c5fa52c1", // vrsqrtss xmm0,xmm0,xmm1       FP: STUB_ONLY (no relocation of its own)
+        "7402",
+        "31c0", // je +2; xor eax,eax            (the successor the demoted site had copied)
         "c3",   // ret
     ]
     .iter()
@@ -47,25 +61,53 @@ fn fixture_code() -> Vec<u8> {
     .collect()
 }
 
-/// A G3PROBE5 image whose only executable segment is the fixture code at 0x1000.
+/// A `.eh_frame` with one CIE (zR, pcrel sdata4) and one FDE per (start, size) pair, the pointers
+/// relative to `address`, the section's own address in the image (as tests/test_isa_rewrite.py).
+fn eh_frame(ranges: &[(i32, i32)], address: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    let body = b"\x01zR\0\x01\x78\x10\x01\x1b\x0c\x07\x08";
+    out.extend_from_slice(&((body.len() + 4) as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(body);
+    for (start, size) in ranges {
+        let record = address as usize + out.len();
+        let mut body = Vec::new();
+        body.extend_from_slice(&(*start - (record as i32) - 8).to_le_bytes());
+        body.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&((body.len() + 4) as u32).to_le_bytes());
+        out.extend_from_slice(&((record as u32 + 4) - address as u32).to_le_bytes());
+        out.extend_from_slice(&body);
+    }
+    out.extend_from_slice(&[0u8; 4]); // the section's zero terminator
+    out
+}
+
+/// A G3PROBE6 image whose only executable segment is the fixture code at 0x1000 plus the .eh_frame
+/// that proves it is one function: without a function table every FP site is unproven, and exact
+/// FP is never claimed for such a table.
 fn fixture_boot_linked() -> Vec<u8> {
     let code = fixture_code();
     let image_start = 0x1000usize;
-    let size = (image_start + code.len()) as u64;
+    let frame = eh_frame(&[(image_start as i32, code.len() as i32)], (image_start + code.len()) as u64);
+    let size = (image_start + code.len() + frame.len()) as u64;
     let mut out = Vec::new();
-    out.extend_from_slice(b"G3PROBE5");
+    out.extend_from_slice(b"G3PROBE6");
     for value in [size, 0, 1, 0, 0, 0] {
         out.extend_from_slice(&value.to_le_bytes());
     }
     out.extend_from_slice(&0u64.to_le_bytes()); // procparam
     out.extend_from_slice(&[0u8; 32]); // tls
     out.extend_from_slice(&0u64.to_le_bytes()); // no modules
+    out.extend_from_slice(&(image_start as u64 + code.len() as u64).to_le_bytes()); // unwind offset
+    out.extend_from_slice(&0u64.to_le_bytes()); // unwind address
+    out.extend_from_slice(&(frame.len() as u64).to_le_bytes()); // unwind size
     out.extend_from_slice(&0u64.to_le_bytes()); // no bindings
     out.extend_from_slice(&(image_start as u64).to_le_bytes());
     out.extend_from_slice(&(code.len() as u64).to_le_bytes());
     out.extend_from_slice(&1u64.to_le_bytes()); // executable
     out.resize(out.len() + image_start, 0);
     out.extend_from_slice(&code);
+    out.extend_from_slice(&frame);
     out
 }
 
@@ -85,7 +127,9 @@ fn assert_case(case: &Case, have_python: bool, golden_path: &Path) -> (Outcome, 
     let path = golden_path;
     if updating_golden() || !path.is_file() {
         let mut golden = Golden::from_outcome("isa-rewrite", &case.name, &rust);
-        golden.note = "G3ISA1 table (site offsets, kinds, modes, relocated bytes)".to_string();
+        golden.note =
+            "G3ISA4 table (site offsets, kinds, modes, lanes, relocation fixups, relocated bytes)"
+                .to_string();
         golden.save(path).unwrap();
     }
     let golden = Golden::load(path).unwrap();
@@ -125,7 +169,9 @@ fn isa_rewrite_is_byte_identical_on_the_python_fixture_code() {
 fn real_dump_isa_rewrite_matches_python_and_the_golden() {
     let boot = repo().join("out/boot-linked.bin");
     if !boot.is_file() {
-        eprintln!("no out/boot-linked.bin: skipping isa-rewrite real-dump equivalence");
+        // Visible in the gate log: a `return` is a pass, so the log line is the only evidence that
+        // this equivalence did NOT run (review 5, finding 7).
+        eprintln!("SKIP: the isa-rewrite real-dump equivalence did not run: no {}", boot.display());
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -146,7 +192,15 @@ fn real_dump_isa_rewrite_matches_python_and_the_golden() {
         have_python,
         &repo().join("crates/port-run/tests/equivalence/golden/isa-rewrite-real.json"),
     );
-    assert!(rust
-        .stdout
-        .starts_with("ISA: 2834 sites (MOVBE 812, BMI1 1940"));
+    // The census line is part of the output (the Python side must produce the same bytes): every
+    // RCP/RSQRT encoding is accounted for, and the .eh_frame coverage is reported. The exact
+    // numbers are the dump's own; the golden above pins those for this release.
+    assert!(rust.stdout.starts_with("ISA: 4092 sites ("), "{}", rust.stdout);
+    let proof = rust.stdout.lines().nth(1).unwrap_or_default();
+    assert!(
+        proof.starts_with("ISA: proof: ") && proof.contains(" code + ") && proof.contains(" unproven; ")
+            && proof.contains(" FDEs cover "),
+        "{}",
+        rust.stdout
+    );
 }

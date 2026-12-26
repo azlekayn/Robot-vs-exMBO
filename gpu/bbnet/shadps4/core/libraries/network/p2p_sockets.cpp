@@ -943,6 +943,11 @@ private:
     struct InputRxSlot {
         P2PInputChannel::Receiver receiver{InputChannelConfig()};
         u16 peer_vport{0}; // the source vport last seen on this leg, for the NACK's header
+        // The room member and the relay that carried the last delivery on this channel, or 0/0
+        // for a direct one. A reverse request follows the route the data proved; a channel that
+        // was delivered direct never tries the relay, and a relayed one never tries direct first.
+        u16 peer_member{0};
+        u16 relay_member{0};
     };
     struct InputSendSlot {
         P2PInputChannel::Sender sender{InputChannelConfig()};
@@ -1036,6 +1041,85 @@ private:
         return true;
     }
 
+    // A relayed channel asks for its gap *through the relay*: the same 4-byte
+    // [ordinal][kFlagNack] body the direct path sends, inside the normal SRY1 frame, in the
+    // pair's existing reverse direction. No new grant is needed or wanted: the destination of
+    // that direction already installed the grant the relay checks, and the relay already
+    // forwards exactly one frame per frame under its own budgets. Only the send decision is new.
+    // Returns false when no relay route can be used right now; `refusal` says why.
+    bool SendRelayInputNack(u16 our_vport, u16 peer_vport, u16 ordinal, u32 peer_addr_nbo,
+                            u16 peer_port_nbo, u16 expected_relay,
+                            P2PRelayPolicy::DropReason* refusal) {
+        if (refusal != nullptr) {
+            *refusal = P2PRelayPolicy::DropReason::kNone;
+        }
+        P2PRelayTransport::SendPlan plan{};
+        {
+            std::lock_guard lock(relay_mutex);
+            if (!relay_core.PrepareControlSend(peer_addr_nbo, peer_port_nbo, RelayNowMs(),
+                                               &plan)) {
+                if (refusal != nullptr) {
+                    *refusal = plan.refusal;
+                }
+                return false;
+            }
+        }
+        if (expected_relay != 0 && plan.relay_member != expected_relay) {
+            // The route changed since the data arrived: the request follows the route the data
+            // proved or it is not sent at all (the next delivery updates the slot).
+            if (refusal != nullptr) {
+                *refusal = P2PRelayPolicy::DropReason::kRouteChanged;
+            }
+            return false;
+        }
+        std::vector<std::vector<u8>> bodies;
+        bodies.push_back(P2PInputWire::NackBody(ordinal));
+        if (SendRelayBodies(our_vport, peer_vport, bodies, plan.dst_member, plan.relay_member,
+                            plan.addr_nbo, plan.port_nbo) != 0) {
+            // The route was taken but the relay leg could not carry the frame: named, so the
+            // caller counts it as a request the relay route could not deliver (and still tries
+            // the direct datagram below), instead of an unexplained kNone.
+            if (refusal != nullptr) {
+                *refusal = P2PRelayPolicy::DropReason::kForwardSend;
+            }
+            return false;
+        }
+        ++relay_nacks_sent;
+        return true;
+    }
+
+    // The single place that decides direct vs relay for a reverse request. A relay route wins
+    // when the pair has one (a relay-only pair). A direct pair - or a pair whose relay route is
+    // not ready - keeps the direct datagram baseline: that is exactly the rc13 behaviour, so a
+    // path that used to recover direct still does, and nothing gets worse for it.
+    void SendInputNackFor(u32 addr_nbo, u16 port_nbo, u16 our_vport, u16 peer_vport,
+                          u16 ordinal, bool relay_channel, u16 relay_member) {
+        P2PRelayPolicy::DropReason refusal = P2PRelayPolicy::DropReason::kNone;
+        if (relay_channel &&
+            SendRelayInputNack(our_vport, peer_vport, ordinal, addr_nbo, port_nbo, relay_member,
+                               &refusal)) {
+            return;
+        }
+        if (!relay_channel) {
+            refusal = P2PRelayPolicy::DropReason::kNone; // direct baseline, nothing to explain
+        }
+        switch (refusal) {
+        case P2PRelayPolicy::DropReason::kRelayInactive:
+        case P2PRelayPolicy::DropReason::kDstNoEndpoint:
+        case P2PRelayPolicy::DropReason::kDstInactive:
+        case P2PRelayPolicy::DropReason::kBudget:
+        case P2PRelayPolicy::DropReason::kRouteChanged:
+        case P2PRelayPolicy::DropReason::kForwardSend:
+            // A relay rule exists for this pair and the reverse route could not be used: counted
+            // (the direct attempt below is a long shot), never silent.
+            ++relay_nack_unavailable;
+            break;
+        default:
+            break; // no rule / direct-active / endpoint not a member: the direct baseline
+        }
+        SendInputNack(addr_nbo, port_nbo, our_vport, peer_vport, ordinal);
+    }
+
     bool RetransmitForSlot(u32 addr_nbo, u16 port_nbo, u16 our_vport, u16 ordinal,
                            std::vector<u8>& body, bool& had_slot) {
         std::lock_guard lock(input_mutex);
@@ -1118,6 +1202,58 @@ private:
         }
     }
 
+    // A reverse request that arrived through the relay. The core has already authenticated the
+    // sender member (against the grant the destination installed) and the relay (against its
+    // learned endpoint); the reply is data in that same authorised direction, so it goes back
+    // through the same relay member. A reply that cannot use that exact route is counted and
+    // dropped - the receiver's own 10 ms timer retries - never sent direct to an endpoint known
+    // to be unreachable and never switched to a guessed relay.
+    void HandleRelayInputNack(const P2PRelayPolicy::Header& header,
+                              const P2PRelayPolicy::Delivery& delivery, u16 ordinal) {
+        // Keyed on the authenticated member, not on the datagram's source port: one member
+        // cannot multiply this budget by rotating ports (the relay's own budget bounds it too).
+        if (!nack_in_relay_rates.Take(header.src_member, NowMs(), kNackInPerSecond)) {
+            ++relay_nack_refused;
+            return;
+        }
+        std::vector<u8> body;
+        bool had_slot = false;
+        if (!RetransmitForSlot(delivery.src_addr_nbo, delivery.src_port_nbo, delivery.dest_vport,
+                               ordinal, body, had_slot)) {
+            if (had_slot) {
+                ++nack_history_miss;
+                ++relay_nack_history_miss;
+            } else {
+                ++nack_no_slot;
+            }
+            return;
+        }
+        P2PRelayTransport::SendPlan plan{};
+        bool planned = false;
+        {
+            std::lock_guard lock(relay_mutex);
+            planned = relay_core.PrepareSend(delivery.src_addr_nbo, delivery.src_port_nbo,
+                                             RelayNowMs(), &plan);
+        }
+        if (!planned || plan.dst_member != header.src_member ||
+            plan.relay_member != header.relay_member) {
+            // The reverse route changed or disappeared since the request was authenticated. The
+            // answer stays on the route the request came from; it is not re-routed.
+            ++relay_reply_refused;
+            if (!planned) {
+                NoteRelayDrop(header.src_member, plan.refusal);
+            }
+            return;
+        }
+        std::vector<std::vector<u8>> bodies;
+        bodies.push_back(P2PInputWire::Body(ordinal, 0, body.data(), body.size()));
+        if (SendRelayBodies(delivery.dest_vport, delivery.src_vport, bodies, plan.dst_member,
+                            plan.relay_member, plan.addr_nbo, plan.port_nbo) == 0) {
+            ++retransmits;
+            ++relay_retransmits;
+        }
+    }
+
     // The socket side of the shared admission transaction. The transport creates one per
     // received datagram while it holds registry_mutex; PushPrefix takes the socket's
     // receive_mutex, so the documented registry -> input -> receive order is preserved.
@@ -1150,7 +1286,8 @@ private:
     bool InputDeliver(const InputKey& key, u16 source_vport_nbo, const u8* payload,
                       std::size_t payload_size, P2PInputDelivery::Sink* sink,
                       std::vector<std::vector<u8>>& raw_out, std::vector<u16>& nacks,
-                      bool dest_socket, P2PInputChannel::Delivery* info) {
+                      bool dest_socket, P2PInputChannel::Delivery* info,
+                      u16 peer_member = 0, u16 relay_member = 0) {
         if (payload_size < kInputHeaderSize) {
             return false;
         }
@@ -1187,6 +1324,10 @@ private:
             it->second.receiver = P2PInputChannel::Receiver(InputChannelConfig());
         }
         it->second.peer_vport = source_vport_nbo;
+        // The route this delivery proved. A direct delivery clears it (0/0), so a channel never
+        // keeps asking through a relay it no longer uses.
+        it->second.peer_member = peer_member;
+        it->second.relay_member = relay_member;
         P2PInputChannel::Delivery delivery{};
         try {
             delivery = P2PInputDelivery::Deliver(
@@ -1238,6 +1379,8 @@ private:
             u16 our_vport;
             u16 peer_vport;
             u16 ordinal;
+            bool relay_channel;
+            u16 relay_member;
         };
         std::vector<PendingNack> nacks;
         {
@@ -1246,13 +1389,16 @@ private:
                 P2PInputChannel::Delivery d = slot.receiver.OnTick(now);
                 for (u16 missing : d.nack) {
                     nacks.push_back(PendingNack{key.addr, key.port, key.vport, slot.peer_vport,
-                                                missing});
+                                                missing, slot.peer_member != 0,
+                                                slot.relay_member});
                 }
                 P2PInputWait::Update(input_wait[key], slot.receiver.Waiting(), now);
             }
         }
         for (const PendingNack& n : nacks) {
-            SendInputNack(n.addr, n.port, n.our_vport, n.peer_vport, n.ordinal);
+            // One decision point: the route this channel's data proved (see SendInputNackFor).
+            SendInputNackFor(n.addr, n.port, n.our_vport, n.peer_vport, n.ordinal,
+                             n.relay_channel, n.relay_member);
         }
     }
     void InputResetVport(u16 vport_nbo) {
@@ -1284,6 +1430,7 @@ private:
         input_tx.clear();
         input_rx.clear();
         input_wait.clear();
+        nack_in_relay_rates.Clear();
     }
 
     mutable std::mutex input_mutex;
@@ -1319,6 +1466,19 @@ private:
     std::atomic<u64> nack_refused{0};
     std::atomic<u64> nack_no_slot{0};
     std::atomic<u64> nack_history_miss{0};
+    // Relay-carried reverse channel (the rc14 relay-only recovery). Counters only, exported once
+    // per second as `p2p/relay_nack` while any of them moves: a tester's log can then show
+    // whether the relay carried the request, the answer, or neither.
+    std::atomic<u64> relay_nacks_sent{0};      // requests carried by a relay
+    std::atomic<u64> relay_nack_unavailable{0}; // a relay rule exists but the route was unusable
+    std::atomic<u64> relay_nack_refused{0};    // answers refused by the member-keyed in-rate
+    std::atomic<u64> relay_nack_history_miss{0}; // request for an ordinal outside the history
+    std::atomic<u64> relay_retransmits{0};     // answers carried back through the relay
+    std::atomic<u64> relay_reply_refused{0};   // the reverse route changed or is gone
+    std::atomic<u64> nack_bad_body{0};         // a NACK body that was not exactly 4 bytes/kFlagNack
+    // Reverse requests authenticated by member (relay path): keyed by member id, never by an
+    // endpoint a member could rotate.
+    P2PRelayPolicy::RateTable<32> nack_in_relay_rates;
     // The receiver asks for up to nack_batch (32) missing ordinals every 10 ms; 800/s out and
     // 600 answers/s in let one two-second gap fill in a few round trips instead of one batch per
     // round trip. Both stay bounded per peer and the sender only answers from its history.
@@ -2243,6 +2403,48 @@ private:
         }
     }
 
+    // The relay-carried reverse channel as one row per second, only while something moved. The
+    // numbers say whether the relay carried the request (`sent`), the answer (`answered`), or
+    // neither (`unavailable`/`reply_refused`/`history_miss`/`bad_body`) - the difference between
+    // "the fix was never used" and "the fix was used and the route failed" in a field log.
+    std::chrono::steady_clock::time_point relay_nack_last_emit{};
+    std::array<u64, 7> relay_nack_emitted{};
+    void EmitRelayControl() {
+        const std::array<u64, 7> counts{
+            relay_nacks_sent.load(std::memory_order_relaxed),
+            relay_retransmits.load(std::memory_order_relaxed),
+            relay_nack_unavailable.load(std::memory_order_relaxed),
+            relay_nack_refused.load(std::memory_order_relaxed),
+            relay_nack_history_miss.load(std::memory_order_relaxed),
+            relay_reply_refused.load(std::memory_order_relaxed),
+            nack_bad_body.load(std::memory_order_relaxed)};
+        bool moved = false;
+        for (std::size_t i = 0; i < counts.size(); ++i) {
+            moved = moved || counts[i] != relay_nack_emitted[i];
+        }
+        if (!moved) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (relay_nack_last_emit.time_since_epoch().count() != 0 &&
+            now - relay_nack_last_emit < std::chrono::seconds(1)) {
+            return; // one row per second; a movement inside this window is emitted next call
+        }
+        relay_nack_last_emit = now;
+        relay_nack_emitted = counts;
+        if (!diag_on.load(std::memory_order_relaxed)) {
+            return;
+        }
+        std::string fields = "\"sent\":" + std::to_string(counts[0]) +
+                             ",\"answered\":" + std::to_string(counts[1]) +
+                             ",\"unavailable\":" + std::to_string(counts[2]) +
+                             ",\"refused\":" + std::to_string(counts[3]) +
+                             ",\"history_miss\":" + std::to_string(counts[4]) +
+                             ",\"reply_refused\":" + std::to_string(counts[5]) +
+                             ",\"bad_body\":" + std::to_string(counts[6]);
+        sanctuary_net_diag_event("p2p", "relay_nack", fields.c_str());
+    }
+
     void ReceiveMain() {
 #if defined(__linux__) || defined(_WIN32)
         std::vector<u8> buffer(65536);
@@ -2250,6 +2452,7 @@ private:
             InputTickAll();
             DiagEmit(std::chrono::steady_clock::now());
             EmitPeerHealth();
+            EmitRelayControl();
             ReportInternalPlanePeak(std::chrono::steady_clock::now());
             sockaddr_in from{};
             socklen_t from_len = sizeof(from);
@@ -2357,7 +2560,14 @@ private:
                 std::memcpy(&in_flags, payload + sizeof(in_ordinal), sizeof(in_flags));
             }
             if (framed && (in_flags & P2PInputChannel::kFlagNack) != 0) {
-                // A reverse request for our stream on this vport: re-send from the bounded history.
+                // A reverse request for our stream on this vport: re-send from the bounded
+                // history. The body must be exactly [ordinal][kFlagNack] - four bytes and no
+                // other flag - so a request can neither carry a payload nor be answered from a
+                // shape the sender did not mean.
+                if (!P2PInputWire::IsNackBody(payload, payload_size)) {
+                    ++nack_bad_body;
+                    continue;
+                }
                 HandleInputNack(from.sin_addr.s_addr, from.sin_port, dest_vport_nbo,
                                 source_vport_nbo, in_ordinal);
                 continue;
@@ -2386,8 +2596,9 @@ private:
                                  info.admission_reason);
             }
             for (u16 missing : nacks) {
-                SendInputNack(from.sin_addr.s_addr, from.sin_port, dest_vport_nbo,
-                              source_vport_nbo, missing);
+                SendInputNackFor(from.sin_addr.s_addr, from.sin_port, dest_vport_nbo,
+                                 source_vport_nbo, missing, /*relay_channel=*/false,
+                                 /*relay_member=*/0);
             }
             for (const std::vector<u8>& message : raw) {
                 try {
@@ -2690,11 +2901,18 @@ private:
                             sizeof(in_flags));
             }
             if (framed && (in_flags & P2PInputChannel::kFlagNack) != 0) {
-                // The reverse request goes straight to the origin; a relay-only pair may not be
-                // reachable this way (counted, documented), and the copies still cover one loss.
-                HandleInputNack(result.delivery.src_addr_nbo, result.delivery.src_port_nbo,
-                                result.delivery.dest_vport, result.delivery.src_vport,
-                                in_ordinal);
+                // A relayed reverse request. The core already refused any shape but the 4-byte
+                // NACK at the relay; this copy is checked again here because neither end trusts
+                // the other's validation. A malformed one is counted and dropped: never
+                // answered, never delivered to the guest, never used to move the cursor.
+                if (!P2PInputWire::IsNackBody(result.delivery.payload,
+                                              result.delivery.payload_size)) {
+                    ++nack_bad_body;
+                    sanctuary_net_diag_input_net_recv(static_cast<uint32_t>(size));
+                    return;
+                }
+                HandleRelayInputNack(header, result.delivery,
+                                     P2PInputWire::NackOrdinal(result.delivery.payload));
                 sanctuary_net_diag_input_net_recv(static_cast<uint32_t>(size));
                 return;
             }
@@ -2724,7 +2942,7 @@ private:
                                                result.delivery.dest_vport),
                     result.delivery.src_vport, result.delivery.payload,
                     result.delivery.payload_size, &sink, raw, nacks, /*dest_socket=*/true,
-                    &info);
+                    &info, header.src_member, header.relay_member);
                 if (!ordered) {
                     raw.emplace_back(result.delivery.payload,
                                      result.delivery.payload + result.delivery.payload_size);
@@ -2765,8 +2983,11 @@ private:
                 NoteInputRefused(header.src_member, info.admission_reason);
             }
             for (u16 missing : nacks) {
-                SendInputNack(result.delivery.src_addr_nbo, result.delivery.src_port_nbo,
-                              result.delivery.dest_vport, result.delivery.src_vport, missing);
+                // This channel was carried by the relay, so its requests go back the same way
+                // (SendInputNackFor keeps the direct datagram as the fallback).
+                SendInputNackFor(result.delivery.src_addr_nbo, result.delivery.src_port_nbo,
+                                 result.delivery.dest_vport, result.delivery.src_vport, missing,
+                                 /*relay_channel=*/true, header.relay_member);
             }
             // Relayed game traffic from a member is live evidence that its endpoint works; only
             // when at least one payload was accepted.

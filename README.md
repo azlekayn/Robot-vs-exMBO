@@ -223,10 +223,10 @@ US **CUSA18758** releases, each with update **1.15** laid over the **1.00** base
 | ✅ In-game port menu | F1, Insert, or Select+Start; tabs Game, Image, Sound, Controls, Performance, Overlay, plus a tab per loaded plugin |
 | ✅ Performance overlay | F10 cycles off / FPS / full |
 | ✅ Resolution patches | 720p, 900p, 1440p and 1800p, applied to the whole picture (3D scene, menus and HUD) |
-| ✅ Mouse on the menus | Hovering the main menu or a dialog selects the item through the game's own code; a click presses Cross, right-click goes back, the wheel moves sliders |
+| ✅ Mouse on the menus | Hovering the main menu or a dialog selects the item through the game's own code; a click presses the game's enter button (Cross, or Circle with *Menu confirmation* set to circle), right-click goes back, the wheel moves sliders |
 | ✅ Online play | The launcher adds invite-code lobbies to LAN Battle: one player hosts and shares the 20-character invite code, the other joins over the internet or the LAN, Windows or Linux. If two players cannot connect directly, that pair's traffic goes through another player in the room — the one with the best link to both, falling back to the host — so a 2v2 is not blocked by one unreachable pair. The Sony/publisher services (matchmaking, shops, rankings) stay offline |
 | 🧪 LAN Battle | The game's own LAN mode replaces PS4 Tournaments in ONLINE BATTLE (`patches/MBON.xml`). The launcher's LAN play switch (on by default) supplies a local PSN identity and answers the title service with the shipped `data/maxiboost_env.json` (`EXMBO_NP=lan`, `EXMBO_HTTP=local`), and the LAN TSS slot uses the same encoded blob. The game shows its offline "Server communication failed." notice once (MaxiboostPort reports the same); OK retries to the main menu. Verified this far: ONLINE BATTLE > LAN Battle opens and a room is created (1/16, Free teams). A full two-machine match is not verified |
-| ✅ Xbox button glyphs | Optional overlay for the game's 512×192 button atlas (Controls → Button icons); the game's files are not changed |
+| ✅ Xbox button glyphs | Optional overlay for the game's 512×192 button atlas (Controls → Button icons) on the EU and US dumps. `CUSA15006` (Asia) is on the same title list, expected but not yet seen on a real Asia install; the overlay draws only when the atlas matches its known size, format and CRC, so a different Asia atlas leaves the game's own icons in place. The game's files are not changed |
 | ✅ Trophies | The game's 36 trophies, with on-screen notices and a Trophies page in the launcher |
 | ✅ Steam Deck package | `packaging/deck/build.sh` builds `dist/Robot-vs-exMBO.AppImage`; the launcher goes in when `packaging/deck/launcher.sh` has built it |
 
@@ -247,7 +247,6 @@ Known gaps:
   (matchmaking, shops, rankings) remain out of reach.
 - Effects and particles drawn through the compute path show as red triangles.
 - Model pop-in at the start of a match.
-- No BGM: the game never writes its BGM port, so the audio runtime has nothing to play.
 - `libSceCes` string conversion is stubbed and reports an argument error instead of writing a
   possibly wrong string.
 - 4K is not available: the 4K render target overflows the GPU address library.
@@ -255,6 +254,18 @@ Known gaps:
   with the shared runtime, but they are not profiled or tested.
 - The port has been driven through the title, menus and matches; the rest of the game has not been
   validated end to end.
+
+## Your own music
+
+The game can import your own MP3 files as background music, as it does from a USB stick on the PS4:
+
+1. Put the MP3s (up to 300, no subfolders) in the launcher's **Game > Folders > Music folder**. Left
+   empty, that is the `music` folder in the launcher's data folder; **Open** creates it.
+2. In the game, open the BGM import screen and confirm. The game copies the files to its own data, so
+   they take the space twice. Your folder is only read.
+3. Choose the imported tracks in the game's BGM settings.
+
+Remove imported tracks with the game's own delete option, not by deleting its files.
 
 ## Getting your game ready
 
@@ -453,12 +464,31 @@ MBON has no mouse control of its own (`EXMBO_MOUSE_FREE=1`), so the system curso
 you play with a controller or the keyboard; moving the mouse brings it back, and the next key or pad
 button hides it again. The port's menu always has its own cursor.
 
-With the port's menu closed, the left mouse button is Cross (confirm) and the right one is Circle
-(back), wherever the pointer is; those two buttons are not also mapped to other game buttons, so a
-click that focuses the window presses nothing. On a main-menu item or a dialog row, hovering makes
-the item the game's selection at once and a click confirms it; the right button goes back or lowers
-a slider, and the wheel changes a slider. The choice is **Mouse clicks confirm and go back** in the
+With the port's menu closed, the left mouse button presses Cross and the right one Circle,
+wherever the pointer is; those two buttons are not also mapped to other game buttons, so a click
+that focuses the window presses nothing. On a main-menu item or a dialog row the pointer takes the
+mouse: hovering makes the item the game's selection at once and a click confirms it, the right
+button goes back or lowers a slider, and the wheel changes a slider — in whichever layout
+**Menu confirmation** chose, so a click keeps meaning confirm and the right button back (a click
+before the pointer has woken — no mouse movement on that screen yet, e.g. right after a pad press —
+is the plain Cross/Circle press). The choice is **Mouse clicks confirm and go back** in the
 launcher's **Controls** tab and in the port's in-game menu (`EXMBO_MOUSE_CLICK=0` turns it off).
+
+**Menu confirmation** (launcher **Controls** → *Menu confirmation*) picks which button the game's
+own menus treat as confirm: *Cross confirms, Circle cancels* — the default, and what a US or EU
+console reports — or *Circle confirms, Cross cancels*, which is what an Asia console reports (the
+`CUSA15006` dump; expected, not yet seen on a real Asia install). The port answers the game's
+`sceSystemServiceParamGetInt(1000)` with it, so the game draws its own prompts, dialogs and lists
+accordingly, the way the same disc would behave on that console, and the mouse's click and right
+button follow it once the pointer is awake (above); it does not change gameplay or the combat buttons. `exmbo.ini`'s
+`menu_confirm_swap` is the one place it is kept (`1` = circle confirms, `0` = cross, the default;
+`circle`/`cross`, `true`/`false`, `yes`/`no`, `on`/`off` and the older `menu_confirm` also read),
+for example `exmbo-launcher --set menu_confirm_swap=1`, and a change applies at the next start.
+The launcher writes that row and sends no `EXMBO_MENU_CONFIRM_SWAP` of its own, so the saved
+choice is what applies; a value exported before starting `run.sh`/`run.py` directly still wins
+(an A/B test), never a stale one. The answer is per installation, not per title or online room:
+the pad buttons the game sends to other players are unchanged either way, so players who chose
+different layouts can still play together.
 
 ## Building from source (Linux)
 

@@ -5,7 +5,7 @@
 //! module is placed after the previous one; imports of all modules share one import table, so the
 //! C runtime can override any function and otherwise binds the native export. Exports are matched
 //! by (NID, library identity, module identity); libSceLibcInternal imports are served by libc's
-//! same-NID exports. Output: `boot-linked.bin` (G3PROBE6) and `link.json`.
+//! same-NID exports. Output: `boot-linked.bin` (G3PROBE7) and `link.json`.
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -67,6 +67,8 @@ pub struct ModuleRow {
     pub tls_relocations: u64,
     pub exports: u64,
     pub sha256: String,
+    /// G3PROBE7: DT_FINI, the last code in the module's text (0 when it has none).
+    pub dt_fini: u64,
 }
 
 impl ModuleRow {
@@ -82,6 +84,7 @@ impl ModuleRow {
             self.eh_frame,
             self.eh_frame_hdr,
             self.eh_frame_size,
+            self.dt_fini,
         ]
     }
 }
@@ -127,7 +130,7 @@ fn canonical(identity: &Option<Identity>) -> Option<String> {
         .map(|identity| format!("{}#{}", identity.0, identity.1 .0))
 }
 
-/// `link_modules.link`, up to the file writes: build the G3PROBE6 bytes and the report.
+/// `link_modules.link`, up to the file writes: build the G3PROBE7 bytes and the report.
 pub fn build(
     game: &Path,
     main: &Module,
@@ -364,6 +367,15 @@ pub fn build_from_modules(
         let init = base
             .checked_add(module.tags.get(&12).copied().unwrap_or(0))
             .ok_or_else(|| err("module init address overflows"))?;
+        // G3PROBE7: DT_FINI proves where this module's code ends (the scanner decodes .fini and
+        // walks its PLT, then everything after is data). 0 when the module has no dynamic entry.
+        let dt_fini = match module.tags.get(&13) {
+            Some(value) => base
+                .checked_add(*value)
+                .ok_or_else(|| err("module DT_FINI address overflows"))?,
+            // No DT_FINI: 0 means "no proof for this region", never "the base address".
+            None => 0,
+        };
         table.push(ModuleRow {
             file: filename.clone(),
             base,
@@ -385,6 +397,7 @@ pub fn build_from_modules(
             tls_relocations,
             exports: count,
             sha256: module.sha256.clone(),
+            dt_fini,
         });
         base = link_boot::align_64k(
             base.checked_add(modsize)
@@ -458,6 +471,7 @@ pub fn build_from_modules(
             executable_unwind.1,
             executable_unwind.2,
         ]),
+        dt_fini: Some(main.tags.get(&13).copied().unwrap_or(0)),
     };
     crate::boot_linked::write_header(&mut binary, &header)
         .map_err(|error| err(error.to_string()))?;
@@ -644,7 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn one_module_is_written_as_g3probe6_and_binds_its_export() {
+    fn one_module_is_written_as_g3probe7_and_binds_its_export() {
         let identity = (
             "fixture".to_string(),
             ("libc".to_string(), 1),
@@ -658,7 +672,7 @@ mod tests {
             &[("libc.prx".to_string(), libc_module(identity, Vec::new()))],
         )
         .unwrap();
-        assert_eq!(&output.binary[..8], b"G3PROBE6");
+        assert_eq!(&output.binary[..8], b"G3PROBE7");
         let linked = crate::boot_linked::read(&output.binary, "boot-linked.bin").unwrap();
         assert_eq!(linked.names, vec!["fixture#libc"]);
         assert_eq!(linked.bindings.len(), 1);
@@ -668,7 +682,7 @@ mod tests {
         assert_eq!(linked.image.len() as u64, 0x14000);
         assert_eq!(
             linked.modules()[0],
-            vec![65536, 4096, 65536, 0, 0, 0, 0, 0, 0, 0]
+            vec![65536, 4096, 65536, 0, 0, 0, 0, 0, 0, 0, 0]
         );
         assert_eq!(output.report["modules"][0]["file"], "libc.prx");
         assert_eq!(output.report["bindings"], 1);

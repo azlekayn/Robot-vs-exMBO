@@ -1,6 +1,9 @@
 /* /app0 as the update folder over the game folder (EXMBO_APP0_LOWER, GitHub #22): files the
  * update lacks come from the game, the update's copy wins, and directory listings hold both. */
 #include "../src/runtime_file.c"
+/* gpu/exmbogpu.h: the GPU library's battle-start diagnostics hook (rc14). These tests exercise the
+ * guest file layer only and do not link the GPU library. */
+void exmbogpu_note_battle_start(void) {}
 #include <assert.h>
 static int32_t guest_errno;
 int32_t *runtime_errno(void) { return &guest_errno; }

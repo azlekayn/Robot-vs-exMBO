@@ -134,13 +134,21 @@ void runtime_thread_attach_host(const char *name) {
 }
 /* Guest threads, the main one included, start with the PS4's FPU state: MXCSR 0x9fc0 (flush to
  * zero, denormals are zero) and the x87 control word 0x037f. The host default is 0x1f80.
- * EXMBO_GUEST_MXCSR=<hex> picks another value; EXMBO_GUEST_MXCSR=1f80 restores the host default. */
+ * EXMBO_GUEST_MXCSR=<hex> picks another value; EXMBO_GUEST_MXCSR=0 keeps the host's.
+ *
+ * The exact-FP stubs (#9) reproduce the console's 1/x and 1/sqrt(x) only under 0x9fc0: they are
+ * SQRTSS/DIVSS, so an operand or result the console would flush to zero is flushed (or not)
+ * exactly as this MXCSR says. probe.c therefore withholds the exact-FP bit for any other value —
+ * two hosts with different values must not claim they agree. */
+uint32_t runtime_guest_mxcsr_value(const char *env) {
+    if (!env) return RUNTIME_GUEST_MXCSR_CONSOLE;
+    return (uint32_t)strtoul(env,NULL,16);
+}
 static void set_guest_fpu(void) {
     static unsigned value=0x9fc0;
     static int once;
     if (!once) {
-        const char *env=getenv("EXMBO_GUEST_MXCSR");
-        if (env) value=(unsigned)strtoul(env,NULL,16);
+        value=runtime_guest_mxcsr_value(getenv("EXMBO_GUEST_MXCSR"));
         once=1;
     }
     if (!value) return;

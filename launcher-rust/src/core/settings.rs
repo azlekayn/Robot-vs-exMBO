@@ -372,9 +372,9 @@ mod tests {
     #[test]
     fn defaults_are_in_python_order() {
         let defaults = app_defaults(&no_env);
-        // 66: the launcher-only `smart_delay` switch is gone in rc13 (it always passes `auto`),
+        // 67: rc14 adds `music_dir`; the launcher-only `smart_delay` switch is gone in rc13 (it always passes `auto`),
         // so a fresh file no longer carries that key.
-        assert_eq!(defaults.len(), 66);
+        assert_eq!(defaults.len(), 67);
         assert_eq!(defaults.keys().next().unwrap(), "ui_language");
         assert_eq!(defaults.keys().next_back().unwrap(), "glyph_style");
         // The 2.7.0 shader cache switches sit between the screen effects and the warm-up.

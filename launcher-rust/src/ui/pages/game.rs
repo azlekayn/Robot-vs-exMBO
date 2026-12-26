@@ -76,6 +76,7 @@ pub fn browse_prompt(key: &str) -> &'static str {
         "install_dir" => "Choose the install folder",
         "user_dir" => "Choose the saves folder",
         "mods_dir" => "Choose the mods folder",
+        "music_dir" => "Choose the music folder",
         "patches_dir" => "Choose the patches folder",
         _ => "Choose the folder with eboot.bin",
     }
@@ -535,12 +536,12 @@ pub fn patch_toggled(state: &mut State, name: &str, on: bool) {
 /// A folder row with its note under it.
 pub fn folder_row<'a>(state: &State, key: &str, label: &str, note: &str) -> Element<'a, Message> {
     let value = state.store.text(key);
-    // Python `open_path`: an empty saves folder opens `DATA_DIR/user`; an unset game or update
+    // Python `open_path`: an empty saves folder opens `DATA_DIR/user` (music: `DATA_DIR/music`); an unset game or update
     // folder has nothing to open.
-    let open = if key == "user_dir" {
-        Some(state.paths.user_dir(&value))
-    } else {
-        (!value.is_empty()).then(|| PathBuf::from(&value))
+    let open = match key {
+        "user_dir" => Some(state.paths.user_dir(&value)),
+        "music_dir" => Some(state.paths.music_dir(&value)),
+        _ => (!value.is_empty()).then(|| PathBuf::from(&value)),
     };
     column![
         folder(state.rtl, key, label, &value, "", open, &state.lang),
@@ -632,6 +633,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
     let language = state.store.text("language");
     let (language_pairs, shown_language) = game_languages(state, &language, lang);
     let default_saves = state.paths.user_dir("").display().to_string();
+    let default_music = state.paths.music_dir("").display().to_string();
     // The Python marks a row that needs a new start of the game with a small `restart` note.
 
     let mut page = column![
@@ -661,6 +663,16 @@ pub fn view(state: &State) -> Element<'_, Message> {
                 lang,
                 "Empty: {} (shader caches are kept there too).",
                 &[&default_saves],
+            ),
+        ),
+        folder_row(
+            state,
+            "music_dir",
+            &tr(lang, "Music folder"),
+            &tr_fmt(
+                lang,
+                "Your own MP3 files (up to 300, no subfolders). Add them with BGM Import in the game's menus. Empty: {}.",
+                &[&default_music],
             ),
         ),
         section(state.rtl, &tr(lang, "Saves")),

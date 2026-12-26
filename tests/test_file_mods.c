@@ -1,5 +1,8 @@
 /* Exercise actual guest file operations on a linked overlay and writable saves. */
 #include "../src/runtime_file.c"
+/* gpu/exmbogpu.h: the GPU library's battle-start diagnostics hook (rc14). These tests exercise the
+ * guest file layer only and do not link the GPU library. */
+void exmbogpu_note_battle_start(void) {}
 #include <assert.h>
 static int32_t guest_errno;
 int32_t *runtime_errno(void) { return &guest_errno; }

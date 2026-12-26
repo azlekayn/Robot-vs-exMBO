@@ -14,6 +14,7 @@
   "EXMBO_LANGUAGE": "1",
   "EXMBO_MODS_CONFIG": "<DATA_DIR>\\mods.json",
   "EXMBO_MODS_DIR": "<DATA_DIR>\\mods",
+  "EXMBO_MUSIC_DIR": "<DATA_DIR>\\music",
   "EXMBO_MODS_ENABLED": "1",
   "EXMBO_MONITOR": "1",
   "EXMBO_PAD_MAP": "cross=b",

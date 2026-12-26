@@ -554,9 +554,14 @@ bool MakeDirs(const std::string& path) {
     // accepted for diagnostics with the volume-level guarantee; the session record and the
     // console line name it. Save data still refuses there.
     SanctuaryOwnerOnly::AclResult acl;
-    if (!SanctuaryOwnerOnly::EnsureDirectoryProtected(wide, true, nullptr, &acl)) {
+    bool moved_aside = false;
+    if (!SanctuaryOwnerOnly::EnsureDirectoryReplacing(wide, true, nullptr, &acl, &moved_aside)) {
         std::snprintf(g_refusal, sizeof(g_refusal), "%s", RefusalToken(acl.reason));
         return false;
+    }
+    if (moved_aside) {
+        std::fprintf(stderr, "Net diag: the net-diag folder was not private to this user (a "
+                             "restored or copied folder); kept as net-diag-old (or -old-N), new one made\n");
     }
     g_protection = acl.mode == SanctuaryOwnerOnly::AclMode::VolumeDefault ? "volume" : "owner";
     return true;
@@ -927,6 +932,11 @@ std::atomic<bool> g_finalized{false};
 std::atomic<bool> g_session_record_done{false};
 std::uintmax_t g_session_bytes = 0;
 bool g_session_capped = false;
+// Rows accepted by stdio but not yet fflush()ed. WriteDirect runs only on the writer thread
+// (and, after the join, on the shutdown thread), so a plain counter is enough. It is what makes
+// a written row visible without waiting for the 1 Hz tick, the ~4 KiB stdio overflow or exit:
+// a crash used to lose rows that had been "written" up to a second earlier.
+u64 g_unflushed_lines = 0;
 
 // Battle boundaries are keyed to the real match peer: a peer sample at game traffic rates,
 // not the 1 pps signaling/keep-alive peers. The first high-rate sample opens the block and a
@@ -1195,6 +1205,7 @@ bool WriteDirect(const std::string& line, bool final_line = false) {
                 g_session_bytes += capped.size();
                 g_lines_written.fetch_add(1, std::memory_order_relaxed);
                 g_records_written.fetch_add(1, std::memory_order_relaxed);
+                ++g_unflushed_lines;
             } else {
                 g_write_failures.fetch_add(1, std::memory_order_relaxed);
             }
@@ -1206,6 +1217,7 @@ bool WriteDirect(const std::string& line, bool final_line = false) {
     if (std::fwrite(line.data(), 1, line.size(), g_file) == line.size()) {
         g_session_bytes += line.size();
         g_lines_written.fetch_add(1, std::memory_order_relaxed);
+        ++g_unflushed_lines;
         return true;
     }
     g_write_failures.fetch_add(1, std::memory_order_relaxed);
@@ -1218,6 +1230,7 @@ void FlushDirect() {
         return;
     }
     if (std::fflush(g_file) == 0) {
+        g_unflushed_lines = 0;
         g_flush_calls.fetch_add(1, std::memory_order_relaxed);
     }
 }
@@ -2466,7 +2479,12 @@ void WriterMain() {
             EmitFrameWindow();
             last_frame = now;
         }
-        if (!batch.empty() || frame_due) {
+        // A row is only durable once stdio is flushed, so flush after any iteration that
+        // actually wrote one: WriteBatch, the control/idle/input drains, the hook tick and the
+        // frame window all go through WriteDirect. The writer thread is the only flusher, and
+        // the iteration count is what bounds the flush rate (one write(2) per loop that wrote),
+        // so no second timer is needed.
+        if (g_unflushed_lines != 0) {
             FlushDirect();
         }
         lock.lock();

@@ -5,6 +5,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use exmbo_launcher::core::build_info::BuildInfo;
 use exmbo_launcher::core::env::{environment_of, game_environment};
 use exmbo_launcher::core::i18n::{launcher_language, system_language};
 use exmbo_launcher::core::installation::Installation;
@@ -12,7 +13,6 @@ use exmbo_launcher::core::invite::parse_invite;
 use exmbo_launcher::core::launch::port_command;
 use exmbo_launcher::core::paths::Paths;
 use exmbo_launcher::core::platform;
-use exmbo_launcher::core::release::ReleaseId;
 use exmbo_launcher::core::settings::load_app_settings;
 use exmbo_launcher::core::single_instance;
 use exmbo_launcher::startup::{self, Route};
@@ -62,7 +62,12 @@ fn main() {
         eprintln!("{}: {error}", context.paths.ini_path().display());
     }
     match route {
-        Route::Version => println!("{APP_NAME} {}", ReleaseId::this().plain()),
+        // The release the bar and the log name (the tag or the packaged version.txt), not the
+        // crate's own version.
+        Route::Version => println!(
+            "{APP_NAME} {}",
+            BuildInfo::current(Some(&context.paths.port_dir)).release
+        ),
         Route::Play => {
             // As the Python `main`: the start-up steps and the settings first.
             startup::apply_to_process(&context);

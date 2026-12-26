@@ -575,6 +575,47 @@ inline bool EnsureDirectoryProtected(const std::wstring& path, bool allow_volume
     return ok;
 }
 
+// EnsureDirectoryProtected, for a leaf that may have been restored or copied by the player: such a
+// folder carries its parent's inherited ACL and would be refused at every start. It is renamed to
+// "<leaf>-old" (then -old-2 ... -old-99), with its files untouched, and a fresh protected leaf is
+// created. A rename instead of a new DACL: a player who is not elevated may delete the folder but
+// not change the ACL of one an administrator owns, and the old files keep their own access.
+// Only the "not-owner-only" refusal is handled; a link, a file or an unsuitable volume still
+// refuses. Not for save data, whose folder must never move. *moved_aside: a rename happened.
+inline bool EnsureDirectoryReplacing(const std::wstring& path, bool allow_volume_default,
+                                     AclMode* mode, AclResult* result, bool* moved_aside) {
+    AclResult local;
+    AclResult* out = result ? result : &local;
+    if (moved_aside) *moved_aside = false;
+    if (EnsureDirectoryProtected(path, allow_volume_default, mode, out)) return true;
+    if (::strcmp(out->reason, "not-owner-only") != 0) return false;
+    const std::wstring base = path + L"-old";
+    std::wstring target = base;
+    bool moved = false;
+    for (int n = 2; n <= 100; ++n) {
+        // Without MOVEFILE_REPLACE_EXISTING an existing name fails; a link is not followed.
+        if (::MoveFileExW(path.c_str(), target.c_str(), 0)) {
+            moved = true;
+            break;
+        }
+        const DWORD error = ::GetLastError();
+        if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS &&
+            ::GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES)
+            break; // the rename itself is refused, not the name
+        target = base + L"-" + std::to_wstring(n);
+    }
+    if (!moved) return false; // out still says not-owner-only
+    if (!EnsureDirectoryProtected(path, allow_volume_default, mode, out)) {
+        // No new leaf, or one that does not hold its ACL either: put the old one back, or the next
+        // start would leave one more "-old" behind. The move replaces nothing.
+        (void)::RemoveDirectoryW(path.c_str());
+        (void)::MoveFileExW(target.c_str(), path.c_str(), 0);
+        return false;
+    }
+    if (moved_aside) *moved_aside = true;
+    return true;
+}
+
 inline bool EnsureDirectory(const std::wstring& path) {
     return EnsureDirectoryProtected(path, false, nullptr, nullptr);
 }

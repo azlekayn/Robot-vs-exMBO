@@ -27,6 +27,12 @@ Only `user/net-diag` is forced owner-only. An existing ancestor such as `user/` 
 chmod'd; missing ancestors are created by the process umask. The JSONL itself is always
 `0600` on POSIX.
 
+On Windows a `net-diag` folder that was restored or copied carries its parent's permissions and is
+not private. The game renames it to `net-diag-old` (then `net-diag-old-2`, ...), leaves its files as
+they are, and makes a new one; the console says so. Those old folders are not part of the log bundle
+and are never pruned: delete them when you no longer need them. A link, a file in its place or an unsuitable
+volume is still refused.
+
 ### Protection on Windows: NTFS and the exFAT volume mode
 
 On Windows the leaf is created with an owner-only DACL at create time and verified on the open
@@ -282,12 +288,13 @@ different kind mask, `layout_ver` or title tag is `config`, never a desync. Samp
 are counted `stale` and never compared. The last ~30 samples before the battle flag drops are
 the WinLose tail and are logged `tail_diff`, not a verdict.
 
-`layout` is 2. The kinds are a written-field subset of the replay-manager header (vptr, valid,
+`layout` is 3. The kinds are a written-field subset of the replay-manager header (vptr, valid,
 play, active, frame, count, count2), the depot count and the team id of each slot the depot
-actually holds (freed slots are never read), and the generated/consumed scalars of the input
+actually holds (freed slots are never read), and the consumed scalar of the input
 objects the two `GetKeyBlockSlot` hooks actually see (measured live: `update` fires 0 times in an
 online match, so the Update self is not used; one missing object is tolerated, hashed alone, and
-logged once as `desync/coverage`). The label `serial_gen - d_frames` holds only while the true
+logged once as `desync/coverage`). The generated serial left the digest in layout 3: it carries each
+machine's own input delay, which the game can raise on one side only. The label `serial_gen - d_frames` holds only while the true
 lag is below 256 frames (the derivation is mod 256); a larger stall makes the label jump by more
 than a few frames, that sample is refused (`desync/refused {"reason":"lag"}`) and the label
 re-syncs, so a >4 s stall costs one sample, never a wrong comparison. A local pause longer than
@@ -321,6 +328,8 @@ event p2p/battle_roster {seat, seat_source, pos_matches_pad, members, self_pos,
                     order, self, roster, frame}                               // once per battle start, 3+ members
 event signaling/relay_expired {kind, member, dst, relay}                      // a rule/grant TTL ran out
 event p2p/roster_missing {reason:"relay-disabled", frame}                     // no room roster to log against
+event p2p/relay_nack {sent, answered, unavailable, refused, history_miss,
+                    reply_refused, bad_body}                                  // once per second while it moves
 ```
 
 * `route` is `direct` or `relay`; `relay` is the relay member's alias and is present only on a
@@ -346,6 +355,12 @@ event p2p/roster_missing {reason:"relay-disabled", frame}                     //
   once at battle start why there is no member order; the rows are never silently absent.
 * At most 16 rows are written per tick, and a closing row or split marker is always written before
   a new episode's start, so the bound can never hide the end of an episode already in the file.
+* `p2p/relay_nack` is the reverse channel of a relayed pair, once per second while a counter
+  moves. `sent`/`answered` are the requests and retransmit answers the relay carried; `unavailable`
+  is a request a relay rule could not route, `refused`/`reply_refused` are the member-keyed in-rate
+  and the route-changed refusals, `history_miss` is a request older than the 5 s history, and
+  `bad_body` a control body that was not the exact 4-byte request. With this row a file can tell
+  "the relay recovery never ran" from "it ran and the route failed".
 * Identifiers only: the endpoint is the salted `peer` alias the writer already uses, the room
   member is the salted `member` alias, and the only numbers are frames, durations and counters.
   No address, port, endpoint, member id, room code, token or key byte is written.
@@ -406,6 +421,10 @@ The writer also computes the `session` build hashes and hashes any `note_module`
 startup/online-init threads do not read the large probe/GPU/net files. The session record is
 written first by the writer after hashing; `hash_ms` records the one-time read cost. The
 module path itself is never written.
+
+Closing the window and the game's own exit both run this shutdown. Every other end leaves a file
+without `session_end`: a crash, a killed process, a restart from the in-game menu, a `STOP:` that
+ends the process at once (some stops do run the shutdown), or a window close whose steps took longer than its 8 s limit. The rows before it are still valid.
 
 Shutdown closes admission under the queue lock, counts in-flight producers rejected at that
 point, joins the writer, drains accepted records, then writes `session_end`. Therefore

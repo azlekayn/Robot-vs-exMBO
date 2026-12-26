@@ -288,6 +288,7 @@ struct NotifyRoomEvent {
     u64 member_join_date = 0;
     u32 member_nat_type = 0;
     u32 member_flag_attr = 0;
+    u32 member_compat_bits = 0;   // the member's advertised game-plane bits (compat_gate.h)
     u32 member_group_id = 0;
     std::string member_addr;
     u32 member_port = 0;
@@ -352,6 +353,13 @@ public:
     u64 GetUserId() const;
     u32 GetServerProtocolVersion() const {
         return m_server_protocol_version.load();
+    }
+    // The game-plane minimum the server published at sign-in (LoginReply.min_compat). 0 until a
+    // reply arrives, and 0 from a server that predates the field. The matching room check judges
+    // this build against what the server actually said, never against a compile-time constant: a
+    // hardcoded floor refused every room on an rc13 server (review 5, finding 1).
+    u32 GetServerMinCompat() const {
+        return m_server_min_compat.load();
     }
     u32 GetAddrLocal() const;
     u32 GetAddrServer() const;
@@ -491,6 +499,8 @@ private:
     std::atomic<u32> m_addr_local{0};
     std::atomic<u32> m_addr_server{0};
     std::atomic<u32> m_server_protocol_version{0};
+    // LoginReply.min_compat: the game-plane floor this server published (0 = it predates the field).
+    std::atomic<u32> m_server_min_compat{0};
     // Per-session UDP binding token from the server's StunToken notification. 0 until it
     // arrives (or when the server/older server does not issue one).
     std::atomic<u64> m_udp_token{0};

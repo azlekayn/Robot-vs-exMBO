@@ -303,6 +303,33 @@ traffic, exactly as it could forge a direct packet. Relayed payloads are not enc
 member can read them, the same visibility the host has when traffic goes through it and a TURN
 server would have.
 
+A relayed pair's **reverse** channel is the ordered input plane's 4-byte NACK carried inside the
+same relay frame (`[u16 ordinal][u16 kFlagNack]`, nothing else), and its answer is a normal framed
+input message carried back through the same relay member. No new grant or assignment exists for it:
+the request rides the reverse direction the two peers already granted each other for game traffic
+(a relay-only pair has both directions installed), the relay forwards it one-for-one under a
+separate per-pair control window, and the answer is data in the authorised direction. A body that
+claims a NACK in any other shape is refused at the relay and again at the destination, and a
+request for an ordinal outside the sender's 5 s history is a named miss, never a skip. A pair with
+an active direct link keeps the direct NACK/retransmit path unchanged. The wire is byte-identical
+to what rc13 already sends, so no compat bit is involved and a mixed rc13/rc14 pair simply keeps
+rc13's behaviour (the relay-only stall) until both ends are rc14; the relay member may be either
+version.
+
+The request budget is sized for that mixed room, because it is the only place the relay version
+matters and there is no version signal on the wire. A pair's relayed window is 250 frames/s and a
+3-copy live stream already spends 3 x 62.5 = 188 of it, so the reverse requests are capped at
+**60/s per pair** at the sender and at the relay: control can never take more than a quarter of the
+pair window, on either relay version. An rc14 relay charges a request to its own window, so the
+cap costs nothing there; an rc13 relay charges it to the pair's one window, where the same cap is
+what keeps the live stream's frames in it (in the 8 s test scenario a 250/s request rate had 494 frames
+refused by the relay, against 36 with the cap). The shared 600/s global window keeps a **200/s
+control reservation**, so data - above all the answers a recovery needs - always
+keeps 400/s of it however many relayed pairs recover at once. Recovery is therefore window-bound:
+the channel leaves the stalled state within ~40 ms of the outage ending, which is what the 3 s
+fatal deadline measures, and a hole of N ordinals then drains at about 62/s once N is above one
+window's worth (measured: 2 s blackout, 125 ordinals, 2.04 s; 50 ms outage, 3 ordinals, 36 ms).
+
 ## Testing
 
 1. Build: `bash build.sh` (on a host without the dev packages this enters the container).

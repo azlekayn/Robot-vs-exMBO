@@ -6,6 +6,7 @@
  * Every entry here is an explicit contract; unknown functions still stop. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "input_policy.h"
 #include "runtime_dlc_diag.h"
 #include "gpu/exmbogpu.h"
 #include <stdio.h>
@@ -133,6 +134,17 @@ static ABI int32_t user_event(int32_t *event) {
 
 /* ---- SystemService ---- */
 static int language(void) { const char *v=getenv("EXMBO_LANGUAGE"); return v ? atoi(v) : 1; }
+/* The console's enter button (parameter 1000): 1 = cross confirms, 0 = circle. A real PS4 answers
+ * per console, not per title (an Asia console reports circle where the West reports cross), so
+ * this answer is title-independent. The launcher's Controls -> Menu confirmation (exmbo.ini
+ * menu_confirm_swap) arrives as EXMBO_MENU_CONFIRM_SWAP=1 through run.py; unset stays cross, the
+ * answer every build gave before the option was wired, so an untouched install does not change.
+ * Only the layout the game itself draws and the port's mouse follow it (runtime_menu_pointer.c
+ * sends the enter button a click means); the pad bits the game sends to peers are the same either
+ * way (runtime_pad.c), so a room may mix both and nobody desyncs (#3). */
+static int enter_button(void) {
+    return exmbo_menu_circle_confirms(getenv("EXMBO_MENU_CONFIRM_SWAP")) ? 0 : 1;
+}
 static ABI int32_t system_param(int32_t id,int32_t *value) {
     if (!value) return SYSTEM_PARAMETER;
     switch (id) {
@@ -146,7 +158,7 @@ static ABI int32_t system_param(int32_t id,int32_t *value) {
 #endif
     case 5: *value=0; break;                    /* summer time */
     case 7: *value=0; break;                    /* parental level off */
-    case 1000: *value=1; break;                 /* enter button = cross */
+    case 1000: *value=enter_button(); break;    /* enter button: 1 = cross, 0 = circle */
     default: fprintf(stderr,"STOP: unsupported system parameter %d\n",id); exit(21);
     }
     return 0;

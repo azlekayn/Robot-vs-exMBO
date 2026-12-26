@@ -212,6 +212,8 @@ pub fn play(state: &mut State) -> Task<Message> {
 
 /// PLAY after the player accepted the warning that a remote server did not answer.
 pub fn play_anyway(state: &mut State) -> Task<Message> {
+    // The question is answered; the start may open another dialog.
+    state.modal = None;
     play_with(state, true, true)
 }
 

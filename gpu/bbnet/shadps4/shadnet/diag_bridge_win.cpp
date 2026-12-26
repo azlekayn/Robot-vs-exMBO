@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include "runtime_desync_check.h"
+#include "runtime_host_api.h"
 #include "sanctuary_net_diag.h"
 
 namespace {
@@ -97,6 +98,20 @@ extern "C" void sanctuary_net_diag_input_net_recv(uint32_t bytes) {
     if (fn) {
         fn(bytes);
     }
+}
+
+// Exact FP (#9): only the loader in the exe knows whether the RCP/RSQRT rewrite ran. A missing export
+// must not claim it, and says so in the peer-gate refusal.
+extern "C" int runtime_deterministic_fp(void) {
+    using Fn = int (*)();
+    static Fn fn = Resolve<Fn>("runtime_deterministic_fp");
+    return fn ? fn() : 0;
+}
+
+extern "C" const char* runtime_deterministic_fp_reason(void) {
+    using Fn = const char* (*)();
+    static Fn fn = Resolve<Fn>("runtime_deterministic_fp_reason");
+    return fn ? fn() : "exmbo.exe does not match this online module";
 }
 
 // Log-only desync check: the DLL asks the host exe (which owns the game image, the sampler and

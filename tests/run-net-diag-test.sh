@@ -11,6 +11,24 @@ repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
 tmp_root=${TMPDIR:-$repo/.build/tmp}
 mkdir -p "$tmp_root"
 work=$(mktemp -d "$tmp_root/net-diag-test.XXXXXX")
+
+# A failing gate log must name the reason. Every binary invocation redirects its output to a
+# per-mode file (the writer's own reason is a "net-diag-test: ..." line) and the trap below
+# deletes the directory, so a bare `set -e` exit used to leave only the "work: ..." line and
+# cost a whole gate run. ERR names the exact command; the reason lines are copied out before
+# the cleanup removes the files.
+on_error() {
+    local rc=$?
+    echo "net-diag-test: FAILED (exit $rc) at: $BASH_COMMAND" >&2
+    local f
+    for f in "$work"/*.out; do
+        if [ -f "$f" ] && grep -q '^net-diag-test:' "$f" 2>/dev/null; then
+            grep -H '^net-diag-test:' "$f" 2>/dev/null | sed 's/^/    /' >&2 || true
+        fi
+    done
+    return 0
+}
+trap on_error ERR
 trap 'rm -rf "$work"' EXIT
 
 echo "work: $work"
@@ -133,6 +151,14 @@ chmod 0755 "$work/desync-hooks"
 EXMBO_NET_DIAGNOSTICS=1 EXMBO_DESYNC_CHECK=1 EXMBO_USER_DIR="$work/desync-hooks" \
     TMPDIR="$tmp_root" "$bin" --desync-hooks > "$work/desync-hooks.out" 2>&1
 grep -q "^desync-hooks-ok" "$work/desync-hooks.out"
+
+# A written row is readable before the 1 Hz tick, the 4 KiB stdio overflow or shutdown (the
+# pre-fix writer cleared its batch before testing it for a flush and held rows for ~1 s).
+mkdir -p "$work/flush-visible"
+chmod 0755 "$work/flush-visible"
+EXMBO_NET_DIAGNOSTICS=1 EXMBO_USER_DIR="$work/flush-visible" TMPDIR="$tmp_root" \
+    "$bin" --writer-flush-visible > "$work/flush-visible.out" 2>&1
+grep -q '^writer-flush-visible-ok visible_ms=[0-9]' "$work/flush-visible.out"
 
 # Split/route rows through the real writer: the transport's field builder and peer_event must
 # write readable rows carrying the battle frame and salted aliases only, never the endpoint.

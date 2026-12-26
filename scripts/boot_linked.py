@@ -1,9 +1,11 @@
 """One reader/writer layout for ``out/boot-linked.bin`` (the probe's linked image).
 
 ``prepare.py`` writes G3PROBE2, ``link_libc.py`` G3PROBE4 and ``link_modules.py`` the linked
-image. The linked image has two versions: G3PROBE5 (before the native unwind tables) and
-G3PROBE6 (with the executable's and each module's ``.eh_frame``/``.eh_frame_hdr`` values).
-Keep the writer and every reader here, so a version bump cannot leave a reader behind.
+image. The linked image has three versions: G3PROBE5 (before the native unwind tables), G3PROBE6
+(with the executable's and each module's ``.eh_frame``/``.eh_frame_hdr`` values) and G3PROBE7 (with
+each region's ``DT_FINI``, the proof that lets the RCP/RSQRT scanner tell data after the last code
+from code the `.eh_frame` does not describe). Keep the writer and every reader here, so a version
+bump cannot leave a reader behind.
 
 The parser validates lengths and the image extent before returning anything; an unknown magic
 names the supported versions instead of failing later with a confusing struct error.
@@ -15,16 +17,19 @@ import struct
 
 MAGIC5 = b'G3PROBE5'
 MAGIC6 = b'G3PROBE6'
-CURRENT_MAGIC = MAGIC6
-KNOWN_MAGICS = (MAGIC5, MAGIC6)
+MAGIC7 = b'G3PROBE7'
+CURRENT_MAGIC = MAGIC7
+KNOWN_MAGICS = (MAGIC5, MAGIC6, MAGIC7)
 
 HEADER = struct.Struct('<8s6Q')
 PROCPARAM = struct.Struct('<Q')
 TLS = struct.Struct('<4Q')
 MODULE_COUNT = struct.Struct('<Q')
 UNWIND = struct.Struct('<3Q')
+DT_FINI = struct.Struct('<Q')
 MODULE5 = struct.Struct('<7Q')
 MODULE6 = struct.Struct('<10Q')
+MODULE7 = struct.Struct('<11Q')
 BINDING_COUNT = struct.Struct('<Q')
 BINDING = struct.Struct('<3Q')
 SEGMENT = struct.Struct('<3Q')
@@ -33,6 +38,7 @@ RELOCATION = struct.Struct('<QQqq')
 
 MODULE5_FIELDS = ('base', 'size', 'init', 'tls_address', 'tls_memsz', 'tls_filesz', 'tls_module')
 MODULE6_FIELDS = MODULE5_FIELDS + ('eh_frame', 'eh_frame_hdr', 'eh_frame_size')
+MODULE7_FIELDS = MODULE6_FIELDS + ('dt_fini',)
 
 MAX_MODULES = 64
 MAX_SEGMENTS = 64
@@ -57,6 +63,7 @@ class Layout:
     procparam: int
     tls: tuple[int, ...]
     unwind: tuple[int, ...] | None
+    dt_fini: int | None
     modules: tuple[tuple[int, ...], ...]
     bindings_start: int
     nbindings: int
@@ -67,7 +74,7 @@ class Layout:
 
     @property
     def version(self) -> int:
-        return 5 if self.magic == MAGIC5 else 6
+        return {MAGIC5: 5, MAGIC6: 6, MAGIC7: 7}[self.magic]
 
 
 def _need(data: bytes, pos: int, size: int, source: str, what: str) -> None:
@@ -88,7 +95,7 @@ def read_layout(data: bytes, source: str = 'boot-linked.bin') -> Layout:
         shown = magic.decode('ascii', 'backslashreplace').rstrip('\0')
         raise BootLinkedError(
             f'{source}: unknown linked-image version {shown!r}; expected '
-            f'{MAGIC5.decode()} or {MAGIC6.decode()} (run link_modules.py first)'
+            f'{MAGIC5.decode()}, {MAGIC6.decode()} or {MAGIC7.decode()} (run link_modules.py first)'
         )
     if not size or size > MAX_IMAGE:
         raise BootLinkedError(f'{source}: invalid image size {size}')
@@ -112,12 +119,17 @@ def read_layout(data: bytes, source: str = 'boot-linked.bin') -> Layout:
     if nmodules > MAX_MODULES:
         raise BootLinkedError(f'{source}: invalid module count {nmodules}')
 
-    module_struct = MODULE6 if magic == MAGIC6 else MODULE5
+    module_struct = {MAGIC5: MODULE5, MAGIC6: MODULE6, MAGIC7: MODULE7}[magic]
     unwind = None
-    if magic == MAGIC6:
+    dt_fini = None
+    if magic in (MAGIC6, MAGIC7):
         _need(data, pos, UNWIND.size, source, 'the executable unwind table')
         unwind = UNWIND.unpack_from(data, pos)
         pos += UNWIND.size
+    if magic == MAGIC7:
+        _need(data, pos, DT_FINI.size, source, 'the executable DT_FINI')
+        dt_fini = DT_FINI.unpack_from(data, pos)[0]
+        pos += DT_FINI.size
     _need(data, pos, nmodules * module_struct.size, source, 'the module table')
     modules = tuple(
         module_struct.unpack_from(data, pos + i * module_struct.size) for i in range(nmodules)
@@ -147,7 +159,7 @@ def read_layout(data: bytes, source: str = 'boot-linked.bin') -> Layout:
 
     _need(data, pos, size, source, 'the image')
     return Layout(magic, size, entry, nsegments, nrelocs, nimports, flags, procparam, tls,
-                  unwind, modules, bindings_start, nbindings, segments_start, names_start,
+                  unwind, dt_fini, modules, bindings_start, nbindings, segments_start, names_start,
                   relocations_start, pos)
 
 
@@ -212,25 +224,31 @@ def segments_and_image(data: bytes, source: str = 'boot-linked.bin'):
 
 
 def write_header(stream, *, size: int, entry: int, nsegments: int, nrelocs: int, nimports: int,
-                 flags: int, procparam: int, tls, modules, unwind=None,
+                 flags: int, procparam: int, tls, modules, unwind=None, dt_fini=None,
                  magic: bytes = CURRENT_MAGIC) -> None:
-    """Write the header through the module table; link_modules.py and the tests share it."""
+    """Write the header through the module table; link_modules.py and the tests share it.
+
+    `dt_fini` is the executable's DT_FINI address (0 when its dynamic table has none); each
+    module row carries its own as the last field of G3PROBE7.
+    """
     if magic not in KNOWN_MAGICS:
         raise BootLinkedError(f'unknown linked-image version {magic!r}')
-    if magic == MAGIC6 and unwind is None:
-        raise BootLinkedError('G3PROBE6 needs the executable unwind values')
+    if magic in (MAGIC6, MAGIC7) and unwind is None:
+        raise BootLinkedError(f'{magic.decode()} needs the executable unwind values')
+    if magic == MAGIC7 and dt_fini is None:
+        raise BootLinkedError('G3PROBE7 needs the executable DT_FINI (0 when it has none)')
     rows = [tuple(module) for module in modules]
-    fields = MODULE6_FIELDS if magic == MAGIC6 else MODULE5_FIELDS
+    fields = {MAGIC5: MODULE5_FIELDS, MAGIC6: MODULE6_FIELDS, MAGIC7: MODULE7_FIELDS}[magic]
     if any(len(row) != len(fields) for row in rows):
         raise BootLinkedError(f'{magic.decode()} modules need {len(fields)} fields each')
     stream.write(HEADER.pack(magic, size, entry, nsegments, nrelocs, nimports, flags))
     stream.write(PROCPARAM.pack(procparam))
     stream.write(TLS.pack(*tls))
     stream.write(MODULE_COUNT.pack(len(rows)))
-    if magic == MAGIC6:
+    if magic in (MAGIC6, MAGIC7):
         stream.write(UNWIND.pack(*unwind))
-        module_struct = MODULE6
-    else:
-        module_struct = MODULE5
+    if magic == MAGIC7:
+        stream.write(DT_FINI.pack(dt_fini))
+    module_struct = {MAGIC5: MODULE5, MAGIC6: MODULE6, MAGIC7: MODULE7}[magic]
     for row in rows:
         stream.write(module_struct.pack(*row))

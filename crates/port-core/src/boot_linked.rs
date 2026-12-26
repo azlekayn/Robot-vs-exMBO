@@ -1,9 +1,11 @@
 //! One reader/writer layout for `out/boot-linked.bin` (the probe's linked image).
 //!
 //! `prepare.py` writes G3PROBE2, `link_libc.py` G3PROBE4 and `link_modules.py` the linked image.
-//! The linked image has two versions: G3PROBE5 (before the native unwind tables) and G3PROBE6
-//! (with the executable's and each module's `.eh_frame`/`.eh_frame_hdr` values). Keep the writer
-//! and every reader here, so a version bump cannot leave a reader behind.
+//! The linked image has three versions: G3PROBE5 (before the native unwind tables), G3PROBE6
+//! (with the executable's and each module's `.eh_frame`/`.eh_frame_hdr` values) and G3PROBE7 (with
+//! each region's `DT_FINI`, which proves to the RCP/RSQRT scanner where the code in an executable
+//! segment ends). Keep the writer and every reader here, so a version bump cannot leave a reader
+//! behind.
 //!
 //! This is the Rust counterpart of `scripts/boot_linked.py`; field order, bounds checks and the
 //! error texts are deliberately the same. The parser validates lengths and the image extent before
@@ -15,25 +17,29 @@ use std::path::Path;
 
 pub const MAGIC5: [u8; 8] = *b"G3PROBE5";
 pub const MAGIC6: [u8; 8] = *b"G3PROBE6";
-pub const CURRENT_MAGIC: [u8; 8] = MAGIC6;
-pub const KNOWN_MAGICS: [[u8; 8]; 2] = [MAGIC5, MAGIC6];
+pub const MAGIC7: [u8; 8] = *b"G3PROBE7";
+pub const CURRENT_MAGIC: [u8; 8] = MAGIC7;
+pub const KNOWN_MAGICS: [[u8; 8]; 3] = [MAGIC5, MAGIC6, MAGIC7];
 
 pub const HEADER_SIZE: usize = 8 + 6 * 8;
 pub const PROCPARAM_SIZE: usize = 8;
 pub const TLS_SIZE: usize = 4 * 8;
 pub const MODULE_COUNT_SIZE: usize = 8;
 pub const UNWIND_SIZE: usize = 3 * 8;
+pub const DT_FINI_SIZE: usize = 8;
 pub const MODULE5_SIZE: usize = 7 * 8;
 pub const MODULE6_SIZE: usize = 10 * 8;
+pub const MODULE7_SIZE: usize = 11 * 8;
 pub const BINDING_COUNT_SIZE: usize = 8;
 pub const BINDING_SIZE: usize = 3 * 8;
 pub const SEGMENT_SIZE: usize = 3 * 8;
 pub const NAME_SIZE: usize = 128;
 pub const RELOCATION_SIZE: usize = 2 * 8 + 2 * 8;
 
-/// The number of `u64` fields of a G3PROBE5/G3PROBE6 module record.
+/// The number of `u64` fields of a G3PROBE5/G3PROBE6/G3PROBE7 module record.
 pub const MODULE5_FIELDS: usize = 7;
 pub const MODULE6_FIELDS: usize = 10;
+pub const MODULE7_FIELDS: usize = 11;
 
 pub const MAX_MODULES: u64 = 64;
 pub const MAX_SEGMENTS: u64 = 64;
@@ -89,9 +95,11 @@ pub struct Layout {
     pub flags: u64,
     pub procparam: u64,
     pub tls: [u64; 4],
-    /// G3PROBE6 only.
+    /// G3PROBE6 and G3PROBE7 only.
     pub unwind: Option<[u64; 3]>,
-    /// Seven `u64` fields (G3PROBE5) or ten (G3PROBE6) per row.
+    /// G3PROBE7 only: the executable's DT_FINI address (0 when its dynamic table has none).
+    pub dt_fini: Option<u64>,
+    /// Seven `u64` fields (G3PROBE5), ten (G3PROBE6) or eleven (G3PROBE7) per row.
     pub modules: Vec<Vec<u64>>,
     pub bindings_start: usize,
     pub nbindings: u64,
@@ -105,8 +113,10 @@ impl Layout {
     pub fn version(&self) -> u8 {
         if self.magic == MAGIC5 {
             5
-        } else {
+        } else if self.magic == MAGIC6 {
             6
+        } else {
+            7
         }
     }
 
@@ -116,7 +126,8 @@ impl Layout {
             + PROCPARAM_SIZE
             + TLS_SIZE
             + MODULE_COUNT_SIZE
-            + if self.magic == MAGIC6 { UNWIND_SIZE } else { 0 }
+            + if self.magic != MAGIC5 { UNWIND_SIZE } else { 0 }
+            + if self.magic == MAGIC7 { DT_FINI_SIZE } else { 0 }
             + self.modules.len() * module_size(self.magic)
     }
 }
@@ -151,7 +162,9 @@ impl BootLinked {
 }
 
 fn module_size(magic: [u8; 8]) -> usize {
-    if magic == MAGIC6 {
+    if magic == MAGIC7 {
+        MODULE7_SIZE
+    } else if magic == MAGIC6 {
         MODULE6_SIZE
     } else {
         MODULE5_SIZE
@@ -256,8 +269,8 @@ pub fn read_layout(data: &[u8], source: &str) -> Result<Layout, BootLinkedError>
     if !KNOWN_MAGICS.contains(&magic) {
         let shown = magic_text(&magic);
         return Err(BootLinkedError::new(format!(
-            "{source}: unknown linked-image version {}; expected G3PROBE5 or G3PROBE6 \
-             (run link_modules.py first)",
+            "{source}: unknown linked-image version {}; expected G3PROBE5, G3PROBE6 or \
+             G3PROBE7 (run link_modules.py first)",
             python_str_repr(&shown)
         )));
     }
@@ -311,7 +324,7 @@ pub fn read_layout(data: &[u8], source: &str) -> Result<Layout, BootLinkedError>
     }
 
     let mut unwind = None;
-    if magic == MAGIC6 {
+    if magic == MAGIC6 || magic == MAGIC7 {
         need(
             data,
             pos as u128,
@@ -326,8 +339,22 @@ pub fn read_layout(data: &[u8], source: &str) -> Result<Layout, BootLinkedError>
         ]);
         pos += UNWIND_SIZE;
     }
+    let mut dt_fini = None;
+    if magic == MAGIC7 {
+        need(
+            data,
+            pos as u128,
+            DT_FINI_SIZE as u128,
+            source,
+            "the executable DT_FINI",
+        )?;
+        dt_fini = Some(read_u64(data, pos));
+        pos += DT_FINI_SIZE;
+    }
     let module_size = module_size(magic);
-    let fields = if magic == MAGIC6 {
+    let fields = if magic == MAGIC7 {
+        MODULE7_FIELDS
+    } else if magic == MAGIC6 {
         MODULE6_FIELDS
     } else {
         MODULE5_FIELDS
@@ -418,6 +445,7 @@ pub fn read_layout(data: &[u8], source: &str) -> Result<Layout, BootLinkedError>
         procparam,
         tls,
         unwind,
+        dt_fini,
         modules,
         bindings_start,
         nbindings,
@@ -526,6 +554,8 @@ pub struct Header<'a> {
     pub tls: [u64; 4],
     pub modules: &'a [Vec<u64>],
     pub unwind: Option<[u64; 3]>,
+    /// G3PROBE7: the executable's DT_FINI (0 when its dynamic table has none).
+    pub dt_fini: Option<u64>,
 }
 
 impl Default for Header<'_> {
@@ -542,6 +572,7 @@ impl Default for Header<'_> {
             tls: [0; 4],
             modules: &[],
             unwind: None,
+            dt_fini: None,
         }
     }
 }
@@ -554,12 +585,20 @@ pub fn write_header<W: Write>(stream: &mut W, header: &Header) -> Result<(), Boo
             python_bytes_repr(&header.magic)
         )));
     }
-    if header.magic == MAGIC6 && header.unwind.is_none() {
+    if header.magic != MAGIC5 && header.unwind.is_none() {
+        return Err(BootLinkedError::new(format!(
+            "{} needs the executable unwind values",
+            magic_text(&header.magic)
+        )));
+    }
+    if header.magic == MAGIC7 && header.dt_fini.is_none() {
         return Err(BootLinkedError::new(
-            "G3PROBE6 needs the executable unwind values",
+            "G3PROBE7 needs the executable DT_FINI (0 when it has none)",
         ));
     }
-    let fields = if header.magic == MAGIC6 {
+    let fields = if header.magic == MAGIC7 {
+        MODULE7_FIELDS
+    } else if header.magic == MAGIC6 {
         MODULE6_FIELDS
     } else {
         MODULE5_FIELDS
@@ -594,13 +633,22 @@ pub fn write_header<W: Write>(stream: &mut W, header: &Header) -> Result<(), Boo
         out.extend_from_slice(&value.to_le_bytes());
     }
     out.extend_from_slice(&(header.modules.len() as u64).to_le_bytes());
-    if header.magic == MAGIC6 {
-        let unwind = header
-            .unwind
-            .ok_or_else(|| BootLinkedError::new("G3PROBE6 needs the executable unwind values"))?;
+    if header.magic != MAGIC5 {
+        let unwind = header.unwind.ok_or_else(|| {
+            BootLinkedError::new(format!(
+                "{} needs the executable unwind values",
+                magic_text(&header.magic)
+            ))
+        })?;
         for value in unwind {
             out.extend_from_slice(&value.to_le_bytes());
         }
+    }
+    if header.magic == MAGIC7 {
+        let dt_fini = header.dt_fini.ok_or_else(|| {
+            BootLinkedError::new("G3PROBE7 needs the executable DT_FINI (0 when it has none)")
+        })?;
+        out.extend_from_slice(&dt_fini.to_le_bytes());
     }
     for row in header.modules {
         for value in row {
@@ -618,7 +666,8 @@ impl Header<'_> {
             + PROCPARAM_SIZE
             + TLS_SIZE
             + MODULE_COUNT_SIZE
-            + if self.magic == MAGIC6 { UNWIND_SIZE } else { 0 }
+            + if self.magic != MAGIC5 { UNWIND_SIZE } else { 0 }
+            + if self.magic == MAGIC7 { DT_FINI_SIZE } else { 0 }
             + self.modules.len() * module_size(self.magic)
     }
 }
@@ -664,6 +713,7 @@ mod tests {
             tls: [0x2000, 0x10, 0x20, 8],
             modules,
             unwind,
+            dt_fini: (magic == MAGIC7).then_some(0x100),
         };
         write_header(&mut out, &header).unwrap();
         out.extend_from_slice(&(bindings.len() as u64).to_le_bytes());
@@ -687,9 +737,9 @@ mod tests {
     }
 
     #[test]
-    fn g3probe6_round_trips_through_the_shared_writer() {
+    fn g3probe7_round_trips_through_the_shared_writer() {
         let modules = vec![vec![
-            0x10000, 0x2000, 0x10010, 0x3000, 0x40, 0x20, 1, 0x110, 0x120, 0x30,
+            0x10000, 0x2000, 0x10010, 0x3000, 0x40, 0x20, 1, 0x110, 0x120, 0x30, 0x1f400,
         ]];
         let image = [&[0xc3][..], &vec![0xff; 0xfff][..]].concat();
         let data = linked_file(
@@ -701,8 +751,10 @@ mod tests {
             &image,
             Some([0x111, 0x222, 0x333]),
         );
-        assert_eq!(&data[..8], b"G3PROBE6");
+        assert_eq!(&data[..8], b"G3PROBE7");
         let linked = read(&data, "boot-linked.bin").unwrap();
+        assert_eq!(linked.layout.version(), 7);
+        assert_eq!(linked.layout.dt_fini, Some(0x100));
         assert_eq!(linked.modules(), modules);
         assert_eq!(linked.layout.unwind, Some([0x111, 0x222, 0x333]));
         assert_eq!(
@@ -748,12 +800,12 @@ mod tests {
             Some([0x111, 0x222, 0x333]),
         );
         let mut broken = data;
-        broken[..8].copy_from_slice(b"G3PROBE7");
+        broken[..8].copy_from_slice(b"G3PROBE8");
         let error = read(&broken, "boot-linked.bin").unwrap_err();
         assert_eq!(
             error.message(),
-            "boot-linked.bin: unknown linked-image version 'G3PROBE7'; expected G3PROBE5 or \
-             G3PROBE6 (run link_modules.py first)"
+            "boot-linked.bin: unknown linked-image version 'G3PROBE8'; expected G3PROBE5, \
+             G3PROBE6 or G3PROBE7 (run link_modules.py first)"
         );
     }
 
@@ -792,6 +844,59 @@ mod tests {
         let mut broken = data;
         broken[96..104].copy_from_slice(&1u64.to_le_bytes());
         assert!(read(&broken, "boot-linked.bin").is_err());
+    }
+
+    #[test]
+    fn header_writer_refuses_a_g3probe7_without_dt_fini() {
+        let header = Header {
+            magic: MAGIC7,
+            nsegments: 1,
+            unwind: Some([1, 2, 3]),
+            ..Header::default()
+        };
+        let mut out = Vec::new();
+        assert_eq!(
+            write_header(&mut out, &header).unwrap_err().message(),
+            "G3PROBE7 needs the executable DT_FINI (0 when it has none)"
+        );
+    }
+
+    #[test]
+    fn g3probe7_round_trips_its_dt_fini() {
+        let modules = vec![vec![0x10000, 0x2000, 0x10010, 0x3000, 0x40, 0x20, 1, 0x110, 0x120, 0x30, 0x1f400]];
+        let data = linked_file(
+            MAGIC7,
+            &modules,
+            &[[0, 0x1000, 5]],
+            &[[0, 0x1000, 1]],
+            &["libc#1#1"],
+            &[0xc3],
+            Some([0x111, 0x222, 0x333]),
+        );
+        let layout = read_layout(&data, "boot-linked.bin").unwrap();
+        assert_eq!(layout.version(), 7);
+        assert_eq!(layout.dt_fini, Some(0x100));
+        assert_eq!(layout.modules, modules);
+        let mut rebuilt = Vec::new();
+        write_header(
+            &mut rebuilt,
+            &Header {
+                magic: layout.magic,
+                size: layout.size,
+                entry: layout.entry,
+                nsegments: layout.nsegments,
+                nrelocs: layout.nrelocs,
+                nimports: layout.nimports,
+                flags: layout.flags,
+                procparam: layout.procparam,
+                tls: layout.tls,
+                modules: &layout.modules,
+                unwind: layout.unwind,
+                dt_fini: layout.dt_fini,
+            },
+        )
+        .unwrap();
+        assert_eq!(&data[..layout.header_end()], &rebuilt[..]);
     }
 
     #[test]
@@ -877,6 +982,7 @@ mod tests {
                 tls: layout.tls,
                 modules: &layout.modules,
                 unwind: layout.unwind,
+                dt_fini: layout.dt_fini,
             },
         )
         .unwrap();

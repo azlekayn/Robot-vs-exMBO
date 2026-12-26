@@ -239,6 +239,9 @@ grep -q 'EXMBO_MAX_GLIBC:-2.38' packaging/deck/build.sh && ok 'AppImage default 
 grep -q 'EXMBO_MAX_GLIBCXX:-3.4.32' packaging/deck/build.sh && ok 'AppImage default GLIBCXX 3.4.32' || bad 'AppImage GLIBCXX default'
 grep -q 'portable_check_caps' packaging/deck/stage-portable-inner.sh && ok 'stage-inner uses shared gate' || bad 'stage-inner gate'
 grep -q 'patchelf --set-rpath' packaging/deck/stage-portable-inner.sh && ok 'bundled libraries rewritten to $ORIGIN' || bad 'bundled library RUNPATH normalization'
+for builder in packaging/deck/build.sh packaging/deck/stage-portable-inner.sh packaging/linux/build.sh; do
+    grep -q '^stage_python_modules ' "$builder" && ok "$builder ships iced-x86" || bad "$builder ships iced-x86"
+done
 grep -q '3.4.32' packaging/deck/verify-loader.sh && ok 'deploy verifies GLIBCXX 3.4.32' || bad 'deploy GLIBCXX gate'
 grep -q 'build-portable.sh' build.sh && ok 'build.sh routes to portable' || bad 'build.sh routing'
 grep -q 'EXMBO_HOST_TOOLCHAIN' build-container.sh && ok 'build-container has host escape hatch' || bad 'build-container escape hatch'

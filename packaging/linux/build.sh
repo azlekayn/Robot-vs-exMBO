@@ -25,6 +25,8 @@ source packaging/security/fetch-verified.sh
 source packaging/deck/portable-gate.sh
 # shellcheck source=../release/stage-plugins.sh
 source packaging/release/stage-plugins.sh
+# shellcheck source=../deck/python/stage.sh
+source packaging/deck/python/stage.sh
 # shellcheck source=runpath-check.sh
 source packaging/linux/runpath-check.sh
 
@@ -88,6 +90,8 @@ cp run.py LICENSE README.md COMO_JOGAR.md THIRD-PARTY-NOTICES.txt "$share/"
 # ships the same file beside its launcher).
 install -m644 version.txt "$share/"
 cp -r scripts patches "$share/"
+# iced-x86 for the exact FP step; without it every room with Windows players refuses this package.
+stage_python_modules "$PWD" "$share" || exit 1
 cp -r assets/glyphs "$share/assets/"
 # Trophy data is extracted from the user dump; ship the directory only when it exists.
 [[ -d assets/trophies ]] && cp -r assets/trophies "$share/assets/" || true

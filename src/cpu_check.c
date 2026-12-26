@@ -1,6 +1,7 @@
 #include "cpu_check.h"
 #include <cpuid.h>
 #include <stdio.h>
+#include <string.h>
 
 CpuFeatureWords cpu_feature_words(void) {
     CpuFeatureWords words = {0, 0, 0};
@@ -55,4 +56,12 @@ unsigned cpu_missing_rewritable(CpuFeatureWords words, char *out, size_t size) {
     unsigned mask;
     missing_sets(words, rewritable_sets, sizeof rewritable_sets / sizeof *rewritable_sets, out, size, &mask);
     return mask;
+}
+
+/* The exact-FP rewrite is on unless the player turns it off: an unknown value must never enable a
+ * feature silently, and here "off" is the conservative answer (the peer gate then refuses online). */
+int cpu_deterministic_fp_policy(const char *value) {
+    if (!value || !*value) return 1;
+    if (!strcmp(value, "1") || !strcmp(value, "on") || !strcmp(value, "true") || !strcmp(value, "auto")) return 1;
+    return 0;
 }

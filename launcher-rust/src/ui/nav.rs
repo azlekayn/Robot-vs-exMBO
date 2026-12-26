@@ -693,9 +693,13 @@ fn folder_targets(state: &State, key: &str) -> Vec<Target> {
         Message::Browse(key.to_string()),
     );
     let mut targets = vec![browse];
-    if !state.store.text(key).trim().is_empty() || key == "user_dir" || key == "install_dir" {
+    if !state.store.text(key).trim().is_empty()
+        || ["user_dir", "music_dir", "install_dir"].contains(&key)
+    {
         let path = if key == "user_dir" {
             Some(state.paths.user_dir(&state.store.text(key)))
+        } else if key == "music_dir" {
+            Some(state.paths.music_dir(&state.store.text(key)))
         } else if key == "install_dir" {
             Some(game::install_dir(state))
         } else {
@@ -716,7 +720,7 @@ fn game_targets(state: &State) -> Vec<Target> {
     let mut targets = Vec::new();
     targets.extend(folder_targets(state, "install_dir"));
     targets.push(action_row(lang, "Game and add-ons", Message::InstallPkg));
-    for key in ["game_dir", "update_dir", "user_dir"] {
+    for key in ["game_dir", "update_dir", "user_dir", "music_dir"] {
         targets.extend(folder_targets(state, key));
     }
     // Save backups: the drop-down chooses, Restore asks before restoring.
@@ -1658,8 +1662,9 @@ fn gilrs_action(event: &gilrs::EventType) -> Option<NavAction> {
         }
         // The left stick, with a dead zone and one message per push (the `stick` state keeps a
         // held stick from repeating every 4 ms; a new push after the dead zone sends again).
+        // gilrs reports up as positive on every platform.
         EventType::AxisChanged(Axis::LeftStickY, value, _) => {
-            stick_axis(*value, PadButton::LeftStickUp, PadButton::LeftStickDown)
+            stick_axis(*value, PadButton::LeftStickDown, PadButton::LeftStickUp)
         }
         EventType::AxisChanged(Axis::LeftStickX, value, _) => {
             stick_axis(*value, PadButton::LeftStickLeft, PadButton::LeftStickRight)
@@ -1680,6 +1685,41 @@ fn stick_axis(value: f32, negative: PadButton, positive: PadButton) -> Option<Na
     }
 }
 
+/// Sends the ring actions of the pad events `next` returns, until the subscription is dropped.
+/// `next` waits up to the given time for one event. Every event it returns is handled here: a
+/// button press is returned exactly once, so a wait whose result is ignored loses the press.
+fn pump_pad(
+    sender: &iced::futures::channel::mpsc::UnboundedSender<Message>,
+    mut next: impl FnMut(std::time::Duration) -> Option<gilrs::EventType>,
+) {
+    use gilrs::{Axis, EventType};
+    // Beyond the dead zone: -1, 0 or 1. A held stick must not repeat; only a crossing sends.
+    let side = |value: f32| i8::from(value >= 0.55) - i8::from(value <= -0.55);
+    let (mut x, mut y) = (0i8, 0i8);
+    while !sender.is_closed() {
+        let Some(event) = next(std::time::Duration::from_millis(50)) else {
+            continue;
+        };
+        let send = match event {
+            EventType::AxisChanged(Axis::LeftStickX, value, _) => {
+                std::mem::replace(&mut x, side(value)) != side(value)
+            }
+            EventType::AxisChanged(Axis::LeftStickY, value, _) => {
+                std::mem::replace(&mut y, side(value)) != side(value)
+            }
+            _ => true,
+        };
+        if !send {
+            continue;
+        }
+        if let Some(action) = gilrs_action(&event) {
+            if sender.unbounded_send(Message::Nav(action)).is_err() {
+                return;
+            }
+        }
+    }
+}
+
 /// The gilrs reader. A std thread owns `Gilrs` (and the device handles) and sends actions through
 /// a futures channel; the stream ends when iced drops the subscription.
 fn pad_stream() -> impl iced::futures::Stream<Item = Message> + Send {
@@ -1696,42 +1736,11 @@ fn pad_stream() -> impl iced::futures::Stream<Item = Message> + Send {
                 }
                 Err(_) => return,
             };
-            let mut x = 0.0f32;
-            let mut y = 0.0f32;
-            loop {
-                if sender.is_closed() {
-                    return;
-                }
-                while let Some(event) = gilrs.next_event() {
-                    // A stick held at the same value must not repeat; only a crossing of the
-                    // dead zone (or a button press) sends.
-                    let send = match event.event {
-                        gilrs::EventType::AxisChanged(gilrs::Axis::LeftStickX, value, _) => {
-                            let crossed =
-                                (x <= -0.55) != (value <= -0.55) || (x >= 0.55) != (value >= 0.55);
-                            x = value;
-                            crossed
-                        }
-                        gilrs::EventType::AxisChanged(gilrs::Axis::LeftStickY, value, _) => {
-                            let crossed =
-                                (y <= -0.55) != (value <= -0.55) || (y >= 0.55) != (value >= 0.55);
-                            y = value;
-                            crossed
-                        }
-                        _ => true,
-                    };
-                    if !send {
-                        continue;
-                    }
-                    if let Some(action) = gilrs_action(&event.event) {
-                        if sender.unbounded_send(Message::Nav(action)).is_err() {
-                            return;
-                        }
-                    }
-                }
-                // Wait briefly for the next event without spinning the CPU.
-                let _ = gilrs.next_event_blocking(Some(std::time::Duration::from_millis(50)));
-            }
+            pump_pad(&sender, |wait| {
+                gilrs
+                    .next_event_blocking(Some(wait))
+                    .map(|event| event.event)
+            });
         })
         .ok();
     receiver.map(|message| message)
@@ -1775,16 +1784,63 @@ mod tests {
     #[test]
     fn the_stick_dead_zone_ignores_small_drift_and_holds_one_direction() {
         assert_eq!(
-            stick_axis(0.2, PadButton::LeftStickUp, PadButton::LeftStickDown),
+            stick_axis(0.2, PadButton::LeftStickDown, PadButton::LeftStickUp),
             None
         );
         assert_eq!(
-            stick_axis(-0.9, PadButton::LeftStickUp, PadButton::LeftStickDown),
-            Some(NavAction::FocusPrevious)
+            stick_axis(-0.9, PadButton::LeftStickDown, PadButton::LeftStickUp),
+            Some(NavAction::FocusNext)
         );
         assert_eq!(
-            stick_axis(0.9, PadButton::LeftStickUp, PadButton::LeftStickDown),
-            Some(NavAction::FocusNext)
+            stick_axis(0.9, PadButton::LeftStickDown, PadButton::LeftStickUp),
+            Some(NavAction::FocusPrevious)
+        );
+    }
+
+    /// Each event is handed out once, by the wait. The reader used to throw those away, so almost
+    /// every button press was lost while an occasional stick movement got through.
+    #[test]
+    fn every_press_that_arrives_while_waiting_moves_the_ring() {
+        use gilrs::{Axis, Button, EventType};
+        // Any code will do: only the names matter.
+        let code = Button::South.to_nec().unwrap();
+        let button = |button| EventType::ButtonPressed(button, code);
+        let stick = |value| EventType::AxisChanged(Axis::LeftStickY, value, code);
+        let mut events = vec![
+            Some(button(Button::DPadDown)),
+            None,
+            Some(button(Button::South)),
+            Some(stick(-0.9)),
+            Some(stick(-1.0)),
+            Some(stick(0.0)),
+            Some(stick(0.9)),
+            Some(button(Button::East)),
+        ]
+        .into_iter();
+        let (sender, mut receiver) = iced::futures::channel::mpsc::unbounded::<Message>();
+        let closer = sender.clone();
+        pump_pad(&sender, |_| {
+            events.next().unwrap_or_else(|| {
+                closer.close_channel();
+                None
+            })
+        });
+        let mut actions = Vec::new();
+        while let Ok(message) = receiver.try_recv() {
+            match message {
+                Message::Nav(action) => actions.push(action),
+                _ => panic!("only ring actions"),
+            }
+        }
+        assert_eq!(
+            actions,
+            [
+                NavAction::FocusNext,
+                NavAction::Activate,
+                NavAction::FocusNext,
+                NavAction::FocusPrevious,
+                NavAction::Back,
+            ]
         );
     }
 

@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include "video_core/texture_cache/diag_policy.h"
+#include "video_core/texture_cache/readback_policy.h"
 #include "video_core/texture_cache/readback_queue.h"
 #include "video_core/texture_cache/readback_sources.h"
 #include <chrono>
@@ -134,6 +136,22 @@ public:
     bool ResolveReadbacks(VAddr address, u64 size, bool assume_locks = true,
                           ReadbackSource source = ReadbackSource::Unknown);
     void CancelReadbacks(VAddr address, u64 size);
+
+    /// sanctuary (rc14): a battle started (the runtime saw the guest's arrival phase in its log).
+    /// Prints the stage banner and opens a bounded burst of image create, alias free and readback
+    /// lines, so the next tester log names the map and shows what the texture cache did while it
+    /// loaded. Always on, 5 s / a fixed number of lines at most; the cheap check per event is one
+    /// relaxed atomic load. One burst per DiagBurstPolicy cooldown: repeated markers are ignored.
+    void NoteBattleStart();
+    [[nodiscard]] bool DiagBurstOn() const noexcept {
+        return diag_burst_until_ns.load(std::memory_order_relaxed) != 0;
+    }
+    /// True when one more burst line may be printed (consumes it); ends the burst when spent.
+    bool DiagBurstLine();
+    /// Prints the count of markers DiagBurstPolicy swallowed since the last report, and resets it.
+    /// Called at the burst's end, at the next arm and at teardown: once per drop group, never per
+    /// marker (a per-frame marker must not print per frame).
+    void ReportIgnoredMarkers();
 
     /// Retrieves the image handle of the image with the provided attributes.
     [[nodiscard]] ImageId FindImage(ImageDesc& desc, bool exact_fmt = false);
@@ -443,6 +461,12 @@ private:
         DeleteImage(image_id);
     }
 
+    /// sanctuary (rc14, issue #2 class): a pool/alias path drops this image to make room for a
+    /// new layout at the same address. Its newest contents are in VRAM only, so they are written
+    /// back to guest memory first (the shape GC uses on eviction); otherwise the new image uploads
+    /// the older bytes. `reason` names the path for the battle-start burst.
+    void FreeImageDownloading(ImageId image_id, const char* reason);
+
     void GarbageCollectImages();
     void GarbageCollectSamplers();
 
@@ -495,8 +519,19 @@ private:
         const char* value = std::getenv("EXMBO_STALE_READBACK");
         return value && value[0] == '1';
     }();
+    /// sanctuary (rc14, frame time): EXMBO_READBACK_PRIME=0 (default on) turns the first-copy
+    /// publish off, the pre-rc14 behaviour: in stale mode a first copy can be read before the GPU
+    /// published it (reads do not wait there).
+    /// With it on, every first copy of a batch is published (they share one GPU wait).
+    const bool prime_readbacks =
+        ReadbackPrimePolicy::PrimingEnabled(std::getenv("EXMBO_READBACK_PRIME"));
     template <bool track>
     void WatchReadback(VAddr address, u64 size);
+    /// sanctuary (rc14): the bytes a copy of this image covers (RecordImageDownload's size).
+    static u64 DownloadSize(const Image& image) {
+        return u64{image.info.pitch} * image.info.size.height * image.info.size.depth *
+               image.info.resources.layers * (image.info.num_bits / 8);
+    }
     struct ReadbackImageStat {
         VAddr address;
         u32 width, height, bits, copies, cpu_accesses;
@@ -533,6 +568,12 @@ private:
     u64 partial_views = 0;
     void NotePartialView(const ImageInfo& request, const ImageInfo& used, BindingType binding);
     u64 readbacks_released = 0;
+    u64 readbacks_primed = 0; ///< sanctuary (rc14): first copies published before the fence
+    /// sanctuary (rc14): first copies a batch did not publish because EXMBO_READBACK_PRIME=0
+    /// turned priming off - the toggle, not a budget: while priming is on this stays 0.
+    u64 readbacks_prime_disabled = 0;
+    /// sanctuary (rc14): ranges with a copy the GPU published; a range missing here is primed.
+    ReadbackPublished published_readbacks;
     ReadbackQueue<Vulkan::StagingBufferRef> pending_readbacks;
     std::mutex readback_mutex;
     std::atomic<bool> has_pending_readbacks{false};
@@ -541,6 +582,13 @@ private:
     std::chrono::steady_clock::time_point readback_report = std::chrono::steady_clock::now();
     ReadbackSourceStats readback_sources;
     void RetireReadbacks();
+    /// sanctuary (rc14): battle-start diagnostics burst (NoteBattleStart / DiagBurstLine).
+    std::atomic<std::int64_t> diag_burst_until_ns{0};
+    std::atomic<unsigned> diag_burst_lines{0};
+    /// When the burst last started (DiagBurstPolicy cooldown); 0 = never.
+    std::atomic<std::int64_t> diag_burst_last_arm_ns{0};
+    /// Battle markers the burst/cooldown swallowed, until ReportIgnoredMarkers prints them.
+    std::atomic<unsigned> diag_burst_ignored{0};
     PageTable page_table;
     std::mutex mutex;
     /// sanctuary (#138): under `mutex`. GPU-modified images hold the written data themselves.

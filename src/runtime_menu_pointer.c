@@ -1,7 +1,8 @@
 /* The mouse on a game's menus. The games draw their menus with Flash-like players that take no
  * pointer input, so the port reads which menu is up and what is under the pointer from the game's
  * own objects, and makes that item the game's selection: hovering an item selects it, a click
- * selects it and presses Cross.
+ * selects it and presses the enter button (Cross, or Circle when Controls' Menu confirmation says
+ * circle confirms), so a click always confirms and the right button always goes back.
  *
  *   - A screen is known by the vtable of its object, found in a small table of the engine's live
  *     tasks (the slot changes between visits, so the table is searched).
@@ -65,6 +66,18 @@
 
 enum { BTN_UP=0x10, BTN_RIGHT=0x20, BTN_DOWN=0x40, BTN_LEFT=0x80, BTN_L1=0x400, BTN_R1=0x800,
        BTN_CIRCLE=0x2000, BTN_CROSS=0x4000 };
+
+/* The pad bits behind the mouse's two buttons. The mouse keeps its meaning — a click confirms and
+ * the right button goes back — in the layout the game was told: with Controls' "Menu
+ * confirmation" on circle the game takes Circle as confirm, so the click sends Circle and the
+ * right button Cross. Fixed Cross/Circle would cancel on a click and confirm on a right-click
+ * (a quit or delete dialog) under the circle layout. See exmbo_menu_circle_confirms. */
+static uint32_t confirm_press(void) {
+    return exmbo_menu_circle_confirms(getenv("EXMBO_MENU_CONFIRM_SWAP")) ? BTN_CIRCLE : BTN_CROSS;
+}
+static uint32_t back_press(void) {
+    return exmbo_menu_circle_confirms(getenv("EXMBO_MENU_CONFIRM_SWAP")) ? BTN_CROSS : BTN_CIRCLE;
+}
 enum { PRESS_US=50000, GAP_US=60000, MOVE_PX=12, MAX_TABS=8, MAX_TABLE=256, MAX_COMPONENTS=64,
        MAX_STEPS=24, /* presses toward one target before giving up (an item it cannot reach) */
        WAIT_US=1000000 /* for a hooked move to show before giving up (a request the game refused) */ };
@@ -597,7 +610,7 @@ static uint32_t main_menu(const Game *g, uint64_t hud, const Input *in, uint64_t
         if (mp.target_row>=0 && mp.confirm) {
             if (row!=mp.target_row) { waited_out(now); return 0; }
             clear_targets();
-            return BTN_CROSS;
+            return confirm_press();
         }
         return 0;
     }
@@ -609,7 +622,7 @@ static uint32_t main_menu(const Game *g, uint64_t hud, const Input *in, uint64_t
         const int n=g->rows[tab], ahead=((mp.target_row-row)%n+n)%n;
         return ahead<=n-ahead ? BTN_DOWN : BTN_UP;
     }
-    if (mp.target_row>=0 && mp.confirm) { clear_targets(); return BTN_CROSS; }
+    if (mp.target_row>=0 && mp.confirm) { clear_targets(); return confirm_press(); }
     clear_targets();
     return 0;
 }
@@ -659,7 +672,7 @@ static uint32_t dialog(const Game *g, uint64_t window, const Input *in, uint64_t
         if (aim && hooked_dialog) post(window,REQ_FOCUS,hit,post_item,parts[hit].addr);
         return 0;
     }
-    if (mp.action==ACT_CIRCLE) { clear_targets(); return BTN_CIRCLE; }
+    if (mp.action==ACT_CIRCLE) { clear_targets(); return back_press(); }
     if (mp.target_part<0 || mp.target_part>=n) { clear_targets(); return 0; }
     const Part *t=&parts[mp.target_part];
     if (hooked_dialog) {
@@ -681,7 +694,7 @@ static uint32_t dialog(const Game *g, uint64_t window, const Input *in, uint64_t
     if ((mp.action==ACT_LEFT || mp.action==ACT_RIGHT) && mp.adjust>0) {
         press=mp.action==ACT_LEFT ? BTN_LEFT : BTN_RIGHT;
         if (--mp.adjust>0) { mp.steps=0; return press; }
-    } else if (mp.action==ACT_CROSS) press=BTN_CROSS;
+    } else if (mp.action==ACT_CROSS) press=confirm_press();
     clear_targets();
     return press;
 }

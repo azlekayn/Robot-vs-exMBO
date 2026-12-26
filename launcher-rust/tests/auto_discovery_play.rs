@@ -19,7 +19,7 @@ use exmbo_launcher::ui::app::{self, Message, State};
 use exmbo_launcher::ui::home;
 use exmbo_launcher::ui::pages::server::ServerMessage;
 use exmbo_launcher::ui::play::{self, GameState};
-use exmbo_launcher::ui::widgets::modal::ModalKind;
+use exmbo_launcher::ui::widgets::modal::{Modal, ModalKind};
 use serde_json::json;
 
 /// These tests share loopback ports and OS probe timings; running them in parallel makes query
@@ -767,7 +767,9 @@ fn play_with_a_public_join_and_no_code_tries_the_open_server() {
     // The launcher cannot see the server's login reply. PlayAnyway still starts the open-server
     // attempt, with no room-code token.
     state.server.probe_wait = None;
+    state.modal = Some(Modal::confirm("Start anyway?".into(), Message::PlayAnyway));
     let _ = app::update(&mut state, Message::PlayAnyway);
+    assert!(state.modal.is_none(), "Yes closes the question");
     let env = play::launch_environment(&state);
     assert_eq!(env["EXMBO_SHADNET_SERVER"], "203.0.113.5:31333");
     assert!(!env.contains_key("EXMBO_SHADNET_TOKEN"), "{env:?}");

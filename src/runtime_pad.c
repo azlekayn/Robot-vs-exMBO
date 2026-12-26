@@ -675,7 +675,12 @@ static void key_axis(uint8_t *axis, bool negative, bool positive) {
 static void neutral(PadData *d);
 static void read_gamepad(SDL_Gamepad *g, PadData *d, int user);
 /* Left/right click as Cross/Circle while the port menu is closed: the game's confirm and back.
- * A click that gave the window focus (click -1), or one in an unfocused window, presses nothing.
+ * This is the gameplay mapping, so it does not follow Controls' Menu confirmation (that choice
+ * must not move the combat buttons): a click made before the menu pointer has woken — no pointer
+ * movement on the screen yet, or right after a pad press — presses Cross/Circle as such. Once the
+ * pointer is active its clicks go through runtime_menu_pointer.c, which sends the enter button the
+ * game was told. A click that gave the window focus (click -1), or one in an unfocused window,
+ * presses nothing.
  * The two mouse sources are taken out of the mask the key map reads, so a button they were also
  * bound to (Square and Triangle by the launcher's defaults) does not fire as well.
  * `agreement`: the first-run usage agreement (SEQ::CSeqEula) is up. Its buttons are in a movie the

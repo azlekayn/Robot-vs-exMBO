@@ -126,6 +126,38 @@ int main() {
               "the retransmit body is copied verbatim");
     }
 
+    // 6. the relay-carried reverse request: the same 4-byte body, and the strict test the relay
+    //    plane and the destination both use. Length and flags are part of the shape.
+    {
+        const auto relay_nack = NackBody(0xBEEF);
+        Check(relay_nack.size() == kHeader, "a relay NACK body is exactly 4 bytes");
+        Check(relay_nack[0] == 0xEF && relay_nack[1] == 0xBE, "relay NACK carries the ordinal");
+        Check(relay_nack[2] == 0x01 && relay_nack[3] == 0x00, "relay NACK carries kFlagNack only");
+        Check(NackOrdinal(relay_nack.data()) == 0xBEEF, "the ordinal round-trips");
+        Check(IsNackBody(relay_nack.data(), relay_nack.size()), "the product's own body is accepted");
+
+        // ... and every deviation is refused, whether it is a length or an extra flag.
+        for (std::size_t len : {0u, 1u, 2u, 3u, 5u, 8u, 87u}) {
+            std::vector<u8> wrong(len, 0);
+            if (len >= 4) {
+                wrong[2] = 0x01;
+            }
+            Check(!IsNackBody(wrong.data(), wrong.size()),
+                  "a " + std::to_string(len) + " B body is not a NACK");
+        }
+        auto flagged = relay_nack;
+        flagged[2] = static_cast<u8>(0x01 | 0x04); // kFlagNack | kFlagUnordered
+        Check(!IsNackBody(flagged.data(), flagged.size()),
+              "kFlagNack with another flag is not a NACK");
+        Check(!IsNackBody(nullptr, relay_nack.size()), "a null body is not a NACK");
+
+        // The direct frame and the relay body are the same message apart from the vport header.
+        const auto direct = NackFrame(0x0102, 0x0304, 0xBEEF);
+        Check(direct.size() == 4 + relay_nack.size() &&
+                  std::equal(relay_nack.begin(), relay_nack.end(), direct.begin() + 4),
+              "the direct NACK carries the same 4-byte body");
+    }
+
     std::printf("\n%s: %d failure(s)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;
 }

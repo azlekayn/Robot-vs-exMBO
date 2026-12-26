@@ -19,6 +19,7 @@
 #include "common/thread.h"
 #include "sanctuary_net_diag.h"
 #include "compat_gate.h"
+#include "runtime_host_api.h" // runtime_deterministic_fp (src/probe.c): the exact-FP rewrite ran
 #include "shadnet.pb.h"
 
 #ifdef _WIN32
@@ -356,8 +357,9 @@ void ShadNetClient::ConnectThread() {
     // Notification 12, HandleLoginReply asks it to use the legacy rules instead of never binding.
     // The game plane this build frames (compat_gate.h). An older client sends nothing, which is
     // how the server and the other players recognise it; a server whose minimum we do not meet
-    // refuses us instead of letting two wire formats meet in a room.
-    req.set_compat_bits(ShadNetCompat::kAll);
+    // refuses us instead of letting two wire formats meet in a room. The exact-FP bit is only
+    // advertised when the loader really rewrote the RCP/RSQRT sites (#9).
+    req.set_compat_bits(ShadNetCompat::Advertised(runtime_deterministic_fp() != 0));
     m_login_declared_udp_capable = UdpTokenPathWired();
     m_udp_legacy_sent = false;
     req.set_udp_token_capable(m_login_declared_udp_capable);
@@ -918,19 +920,26 @@ void ShadNetClient::HandleLoginReply(const std::vector<u8>& payload) {
                 // Mixed-version refusal at sign-in: a server that requires a game plane this build
                 // does not frame would give the guest a stream it cannot parse. Refuse online play
                 // with a message the player (and the launcher) can act on.
-                const ShadNetCompat::Verdict gate =
-                    ShadNetCompat::AtSignIn(ShadNetCompat::kAll, pb.min_compat());
+                const ShadNetCompat::Verdict gate = ShadNetCompat::AtSignIn(
+                    ShadNetCompat::Advertised(runtime_deterministic_fp() != 0),
+                    pb.min_compat());
                 if (gate != ShadNetCompat::Verdict::kOk) {
                     res.error = ErrorType::InvalidInput;
                     m_state = ShadNetState::FailureAuth;
-                    LOG_ERROR(ShadNet, "Refusing this server: {}", ShadNetCompat::Message(gate));
-                    std::printf("Online: %s\n", ShadNetCompat::Message(gate));
+                    // The refusal names the side that lacks a bit; when it is this build, print why
+                    // the loader withheld it instead of "update to rc14" to a build already on rc14.
+                    const std::string why = ShadNetCompat::Message(
+                        gate, runtime_deterministic_fp_reason());
+                    LOG_ERROR(ShadNet, "Refusing this server: {}", why);
+                    std::printf("Online: %s\n", why.c_str());
                     std::fflush(stdout);
                     SignalAuthenticated(false);
                     Cancel();
                     if (onLoginResult) onLoginResult(res);
                     return;
                 }
+                // The minimum this server published, for the matching room check (never a constant).
+                m_server_min_compat.store(pb.min_compat());
                 res.avatarUrl = pb.avatar_url();
                 res.userId = pb.user_id();
                 for (const auto& f : pb.friends()) {
@@ -1174,6 +1183,7 @@ void ShadNetClient::HandleNotification(u16 cmd_raw, const std::vector<u8>& paylo
             n.member_join_date = m.join_date();
             n.member_nat_type = m.nat_type();
             n.member_flag_attr = m.flag_attr();
+            n.member_compat_bits = m.compat_bits();
             n.member_group_id = m.group_id();
             n.member_addr = m.addr();
             n.member_port = m.port();

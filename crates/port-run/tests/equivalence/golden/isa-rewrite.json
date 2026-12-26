@@ -1,7 +1,7 @@
 {
   "step": "isa-rewrite",
   "fixture": "isa-rewrite/fixture",
-  "note": "G3ISA1 table (site offsets, kinds, modes, relocated bytes)",
+  "note": "G3ISA4 table (site offsets, kinds, modes, lanes, relocation fixups, relocated bytes)",
   "outputs": {
     "0": {
       "kind": "dir",
@@ -11,8 +11,8 @@
     "0/isa-rewrite.bin": {
       "kind": "file",
       "mode": 420,
-      "size": 448,
-      "sha256": "a1ce35e6938f525ca9f62f025bfc94d028b8b046a92dc21bdd9923a2cae1eaa5"
+      "size": 904,
+      "sha256": "efc13a2c10f4ac3fdaf67360feb18fe00220973e84b94a4aef5fc8006e6ae0a2"
     }
   }
 }

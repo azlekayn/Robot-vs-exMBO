@@ -215,6 +215,21 @@ int main(void) {
 
     float ratio=0; assert(safe_area(&ratio)==0 && ratio==1.0f && safe_area(NULL)==SYSTEM_PARAMETER);
 
+    /* The console's enter button (parameter 1000): 1 = cross, 0 = circle. A real PS4 answers per
+     * console, so the launcher's Menu confirmation (exmbo.ini menu_confirm_swap, run.py's
+     * EXMBO_MENU_CONFIRM_SWAP) is the only thing that changes it: unset is cross, exactly what
+     * every build answered before the option was wired. A value that is not "1" is not a swap. */
+    int32_t enter=-1;
+    assert(system_param(1000,&enter)==0 && enter==1);
+    setenv("EXMBO_MENU_CONFIRM_SWAP","1",1);
+    assert(system_param(1000,&enter)==0 && enter==0);
+    setenv("EXMBO_MENU_CONFIRM_SWAP","0",1);
+    assert(system_param(1000,&enter)==0 && enter==1);
+    setenv("EXMBO_MENU_CONFIRM_SWAP","",1);
+    assert(system_param(1000,&enter)==0 && enter==1);
+    unsetenv("EXMBO_MENU_CONFIRM_SWAP");
+    assert(system_param(1000,&enter)==0 && enter==1 && system_param(1000,NULL)==SYSTEM_PARAMETER);
+
     /* PSN sign-in dialog. Being online (module loaded) is not the same as being signed in: the
      * result is sampled once from the module's authenticated-user query when UpdateStatus
      * finishes the dialog. A logged-out user, an unreachable server or a refused password must

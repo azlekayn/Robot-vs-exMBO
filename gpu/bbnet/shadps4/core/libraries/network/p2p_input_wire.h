@@ -33,15 +33,22 @@ inline bool IsUnordered(std::size_t len, std::size_t mirror_size) {
     return len == mirror_size;
 }
 
-inline void AppendFrame(std::vector<std::vector<std::uint8_t>>& frames, std::uint16_t ordinal,
-                        std::uint16_t flags, const void* body, std::size_t len) {
+// One framed message with no vport header: [u16 ordinal][u16 flags][body]. This is exactly what
+// a relay body is (the SRY1 wrapper supplies the identities and the destination vport).
+inline std::vector<std::uint8_t> Body(std::uint16_t ordinal, std::uint16_t flags,
+                                     const void* body, std::size_t len) {
     std::vector<std::uint8_t> frame(kHeader + len);
     std::memcpy(frame.data(), &ordinal, sizeof(ordinal));
     std::memcpy(frame.data() + sizeof(ordinal), &flags, sizeof(flags));
     if (len != 0 && body != nullptr) {
         std::memcpy(frame.data() + kHeader, body, len);
     }
-    frames.push_back(std::move(frame));
+    return frame;
+}
+
+inline void AppendFrame(std::vector<std::vector<std::uint8_t>>& frames, std::uint16_t ordinal,
+                        std::uint16_t flags, const void* body, std::size_t len) {
+    frames.push_back(Body(ordinal, flags, body, len));
 }
 
 // Build one send's frames: the current message plus the two previous ones. A mirror message is a
@@ -82,6 +89,35 @@ inline std::vector<std::uint8_t> NackFrame(std::uint16_t our_vport, std::uint16_
                                            std::uint16_t ordinal) {
     return DataFrame(our_vport, peer_vport, ordinal,
                      Libraries::Net::P2PInputChannel::kFlagNack, nullptr, 0);
+}
+
+// The 4-byte body of a relay-carried reverse request: no vports (the SRY1 header and the frame's
+// destination vport carry the identities), exactly [ordinal][kFlagNack]. This is the same body
+// the direct NACK is built from, minus the direct leg's vport header.
+inline std::vector<std::uint8_t> NackBody(std::uint16_t ordinal) {
+    return Body(ordinal, Libraries::Net::P2PInputChannel::kFlagNack, nullptr, 0);
+}
+
+// Strict on both fields: a reverse request is four bytes and the NACK flag alone. The product
+// calls this on every relay body and on every direct payload before it answers, so an
+// over-length or multi-flag "NACK" can neither be answered nor reach the guest.
+inline bool IsNackBody(const std::uint8_t* body, std::size_t size) {
+    if (body == nullptr || size != kHeader) {
+        return false;
+    }
+    std::uint16_t flags = 0;
+    std::memcpy(&flags, body + sizeof(std::uint16_t), sizeof(flags));
+    return flags == Libraries::Net::P2PInputChannel::kFlagNack;
+}
+
+// The ordinal of a body that passed IsNackBody (undefined for any other body).
+inline std::uint16_t NackOrdinal(const std::uint8_t* body) {
+    std::uint16_t ordinal = 0;
+    if (body == nullptr) {
+        return 0;
+    }
+    std::memcpy(&ordinal, body, sizeof(ordinal));
+    return ordinal;
 }
 
 } // namespace P2PInputWire

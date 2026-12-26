@@ -122,6 +122,15 @@ static inline bool exmbo_menu_pointer_activates(bool moved, bool wheel) {
     return moved;
 }
 
+/* Whether the game was told that circle is its enter button (Controls' "Menu confirmation":
+ * EXMBO_MENU_CONFIRM_SWAP=1). runtime_services.c answers the game's
+ * sceSystemServiceParamGetInt(1000) from it, and the game then takes that button as confirm, so
+ * the menu pointer sends the same bits for the mouse's click and right button: a fixed Cross
+ * would cancel under the circle layout. */
+static inline bool exmbo_menu_circle_confirms(const char *menu_confirm_swap) {
+    return menu_confirm_swap && menu_confirm_swap[0] == '1';
+}
+
 /* Two SDL gamepads can be one physical controller: the Flydigi Vader 5 Pro exposes a vendor HID
  * interface and an XInput one ("Flydigi Vader 5 Pro" / "Flydigi_Vader_5_Pro"), and Steam Input
  * adds a copy of the same pad. Compare what the drivers report, ignoring case and punctuation. */

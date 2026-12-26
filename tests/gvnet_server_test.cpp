@@ -898,6 +898,33 @@ int main() {
             }
         }
 
+        // An rc13 client has the ordered input plane but not the exact RCP/RSQRT rewrite (#9). It
+        // must SIGN IN: the exact-FP bit is a peer capability, never a server minimum (review 5,
+        // finding 1). Whether it may share a room with a build that has the bit is the players'
+        // own per-member check, not this server's. The reply must publish the input plane only.
+        {
+            Client rc13;
+            rc13.fd = 198;
+            rc13.peer_ip = "192.168.1.98";
+            rc13.source = SourceClass::Local;
+            rc13.npid = "rc13-client";
+            shadnet::LoginRequest rc13_req;
+            rc13_req.set_npid(rc13.npid);
+            rc13_req.set_title_id("CUSA18758");
+            rc13_req.set_token("ABCD-EFGH-JKLM-NPQR");
+            rc13_req.set_compat_bits(ShadNetCompat::kInputOrdinal); // no exact-FP bit
+            std::string rc13_out;
+            shadnet::LoginReply rc13_reply;
+            if (CmdLogin(rc13, Blob(rc13_req), rc13_out) != NoError || !rc13.authed) {
+                std::printf("FAIL rc13 login without the exact-FP bit refused\n");
+                ++failures;
+            } else if (!Decode(rc13_reply, rc13_out) ||
+                       rc13_reply.min_compat() != ShadNetCompat::kInputOrdinal) {
+                std::printf("FAIL rc13 login: the published minimum is not the input plane\n");
+                ++failures;
+            }
+        }
+
         Client internet;
         internet.fd = 101;
         internet.peer_ip = "203.0.113.9";
@@ -2407,6 +2434,7 @@ int main() {
             owner.lobby = "CYCLE";
             owner.npid = "owner";
             owner.user_id = 1;
+            owner.compat_bits = ShadNetCompat::kAll;
             shadnet::CreateRoomRequest create;
             create.set_max_slots(8);
             create.set_world_id(1);
@@ -2531,6 +2559,7 @@ int main() {
                 owner.title = "S6";
                 owner.lobby = "SEARCH";
                 owner.npid = "room" + std::to_string(i);
+                owner.compat_bits = ShadNetCompat::kAll;
                 shadnet::CreateRoomRequest req;
                 req.set_max_slots(8);
                 req.set_world_id(1);
@@ -2627,6 +2656,56 @@ int main() {
                         ++failures;
                     }
                 }
+                {
+                    // The server applies the exact-FP equality itself: an rc13 joiner (ordered
+                    // input plane only) beside a creator that advertises the bit is refused, so
+                    // the creator and the joiner cannot reach different decisions.
+                    Client rc13_peer;
+                    rc13_peer.title = "S6";
+                    rc13_peer.lobby = "LEGIT";
+                    rc13_peer.npid = "rc13-peer";
+                    rc13_peer.compat_bits = ShadNetCompat::kInputOrdinal;
+                    shadnet::JoinRoomRequest rc13_join;
+                    rc13_join.set_room_id(room_id);
+                    if (CmdJoinRoom(rc13_peer, Blob(rc13_join), out) == NoError) {
+                        std::printf("FAIL rc13 joiner beside a +bit creator accepted\n");
+                        ++failures;
+                    }
+                    if (Room* room = FindRoom(owner, room_id); !room || room->members.size() != 2) {
+                        std::printf("FAIL refused rc13 join still seated a member\n");
+                        ++failures;
+                    }
+                }
+                // The reverse: an rc13 creator's room refuses a joiner that advertises the bit.
+                {
+                    Client rc13_owner;
+                    rc13_owner.title = "S6";
+                    rc13_owner.lobby = "LEGIT";
+                    rc13_owner.npid = "rc13-owner";
+                    rc13_owner.compat_bits = ShadNetCompat::kInputOrdinal;
+                    std::string create_out;
+                    if (CmdCreateRoom(rc13_owner, Blob(create), create_out) != NoError) {
+                        std::printf("FAIL rc13 owner create\n");
+                        ++failures;
+                    } else {
+                        Client bit_peer;
+                        bit_peer.title = "S6";
+                        bit_peer.lobby = "LEGIT";
+                        bit_peer.npid = "bit-peer";
+                        bit_peer.compat_bits = ShadNetCompat::kAll;
+                        shadnet::JoinRoomRequest bit_join;
+                        bit_join.set_room_id(rc13_owner.room_id);
+                        if (CmdJoinRoom(bit_peer, Blob(bit_join), out) == NoError) {
+                            std::printf("FAIL +bit joiner beside an rc13 creator accepted\n");
+                            ++failures;
+                        }
+                        if (Room* room = FindRoom(rc13_owner, rc13_owner.room_id);
+                            !room || room->members.size() != 1) {
+                            std::printf("FAIL refused +bit join still seated a member\n");
+                            ++failures;
+                        }
+                    }
+                }
                 shadnet::LeaveRoomRequest leave;
                 leave.set_room_id(room_id);
                 if (CmdLeaveRoom(peer, Blob(leave), out) != NoError) {
@@ -2654,6 +2733,9 @@ int main() {
             owner.lobby = "AUTH";
             owner.npid = "owner";
             owner.user_id = 1;
+            // A room's members must agree about the exact-FP bit (compat_gate.h); a real owner
+            // reached this point through sign-in, which requires the ordered input plane.
+            owner.compat_bits = ShadNetCompat::kAll;
             shadnet::CreateRoomRequest create;
             create.set_max_slots(8);
             create.set_world_id(1);
@@ -2809,6 +2891,7 @@ int main() {
             owner.lobby = "SUCC";
             owner.npid = "owner";
             owner.user_id = 1;
+            owner.compat_bits = ShadNetCompat::kAll;
             shadnet::CreateRoomRequest create;
             create.set_max_slots(8);
             create.set_world_id(1);
@@ -2861,6 +2944,7 @@ int main() {
             owner.lobby = "TXN";
             owner.npid = "owner";
             owner.user_id = 1;
+            owner.compat_bits = ShadNetCompat::kAll;
             shadnet::CreateRoomRequest create;
             create.set_max_slots(8);
             create.set_world_id(1);

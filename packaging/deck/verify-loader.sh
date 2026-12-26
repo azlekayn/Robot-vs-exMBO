@@ -324,4 +324,9 @@ if (( ${#python_files[@]} )); then
     python3 -c 'import ast,sys; [ast.parse(open(p, encoding="utf-8").read(), filename=p) for p in sys.argv[1:]]' \
         "${python_files[@]}"
 fi
+if [[ -f $app/usr/share/exmbo/scripts/isa_rewrite.py ]]; then
+    echo "-- exact FP step"
+    python3 -B -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import isa_rewrite; sys.exit("iced_x86 is missing: exact FP would be off" if isa_rewrite.iced_x86 is None else 0)' \
+        "$app/usr/share/exmbo/scripts"
+fi
 echo "loader/CLI verification ok"

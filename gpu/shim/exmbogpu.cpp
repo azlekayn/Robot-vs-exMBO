@@ -1,6 +1,8 @@
 #include "sanctuary_write_log.h"
 // sanctuary: glue between the C loader and the vendored shadPS4 video core.
 #include "sanctuary_overlay.h"
+#include "sanctuary_exit.h"
+#include "sanctuary_net_diag.h"
 #include "sanctuary_png.h"
 #include "sanctuary_settings.h"
 #include "sanctuary_copy.h"
@@ -246,11 +248,17 @@ extern "C" int exmbogpu_init(const SanctuaryGpuConfig* config) {
             SDL_Delay(2);
         }
         LOG_INFO(Frontend, "Window closed by user");
+        // Nothing below may keep the closed game around: 4 s for the plugins (a limit the loader
+        // only asks them to keep) and 4 s for the rest.
+        SanctuaryExit::Deadline(8000, 0);
         // Let SaveServ send the last save before the process goes.
         SanctuaryOverlay::PluginsShutdown(4000);
+        // This exit runs no exit handlers, so the diagnostics file is closed here: its writer
+        // drains and the final session_end record is written.
+        sanctuary_net_diag_shutdown();
         runtime_report();
         std::fflush(stdout);
-        std::_Exit(0);
+        SanctuaryExit::Now(0);
     });
     g_window_thread.detach();
     {
@@ -372,6 +380,12 @@ extern "C" int exmbogpu_vibration_percent(void) {
 
 extern "C" void exmbogpu_movie_picture(void) {
     Vulkan::MovieBars::Cutscenes().NotePicture(Vulkan::MovieBars::NowMs());
+}
+
+extern "C" void exmbogpu_note_battle_start(void) {
+    if (auto* rasterizer = Core::Memory::Instance()->GetRasterizer()) {
+        rasterizer->GetTextureCache().NoteBattleStart();
+    }
 }
 
 extern "C" void exmbogpu_request_screenshot(void) {

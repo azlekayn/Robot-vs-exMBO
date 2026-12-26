@@ -253,6 +253,64 @@ class GraphicsOptionsTest(unittest.TestCase):
         # The in-game menu's key alone is not the launcher's key: the menu now writes both.
         self.assertEqual(g.startup_environment({'vsync': '1'}), {'EXMBO_VSYNC': '0'})
 
+    def test_menu_confirmation_is_read_from_the_ini(self):
+        """Controls' Menu confirmation reaches the runtime as EXMBO_MENU_CONFIRM_SWAP.
+
+        The runtime answers the game's sceSystemServiceParamGetInt(1000) with it (1 = cross,
+        0 = circle), which is the console-wide layout a real Asia PS4 reports as circle. Cross is
+        the answer before the option was wired, so the default ("0", or a missing key) exports
+        nothing and a US/EU install behaves as it always did; only the swap is exported."""
+        cross = {'EXMBO_VSYNC': '0'}
+        self.assertEqual(g.startup_environment({'menu_confirm_swap': '0'}), cross)
+        self.assertEqual(g.startup_environment({}), cross)
+        self.assertEqual(
+            g.startup_environment({'menu_confirm_swap': '1'}),
+            {'EXMBO_VSYNC': '0', 'EXMBO_MENU_CONFIRM_SWAP': '1'},
+        )
+        # An explicit value in the caller's environment is an A/B test: it wins and is not ours.
+        self.assertEqual(
+            g.startup_environment({'menu_confirm_swap': '1'}, {'EXMBO_MENU_CONFIRM_SWAP'}),
+            cross,
+        )
+
+    def test_menu_confirmation_accepts_the_launcher_ini_spellings(self):
+        """The ini means the same to both readers (launcher-rust/src/core/ini.rs).
+
+        A hand-edited ini, or `--set menu_confirm_swap=circle`, writes text the launcher's own
+        reader maps to 1/0; the game must not keep cross just because the Python side only knew
+        "1". The older `menu_confirm` alias counts when the primary key is absent."""
+        swapped = {'EXMBO_VSYNC': '0', 'EXMBO_MENU_CONFIRM_SWAP': '1'}
+        for text in ('1', 'circle', 'Circle', 'swapped', 'true', 'yes', 'on', ' 1 '):
+            self.assertEqual(g.startup_environment({'menu_confirm_swap': text}), swapped, text)
+        for text in ('0', 'cross', 'false', 'no', 'off', '', 'bogus'):
+            self.assertEqual(g.startup_environment({'menu_confirm_swap': text}), {'EXMBO_VSYNC': '0'}, text)
+        self.assertEqual(g.startup_environment({'menu_confirm': 'circle'}), swapped)
+        self.assertEqual(g.startup_environment({'menu_confirm': 'cross'}), {'EXMBO_VSYNC': '0'})
+        # The primary key wins over the alias, whatever the order in the file.
+        self.assertEqual(
+            g.startup_environment({'menu_confirm_swap': '0', 'menu_confirm': 'circle'}),
+            {'EXMBO_VSYNC': '0'},
+        )
+
+    def test_the_launcher_sends_no_menu_confirmation(self):
+        """Review F1: exmbo.ini is the one source for the confirm button.
+
+        The launcher writes Controls' Menu confirmation to exmbo.ini and exports nothing
+        (launcher-rust/src/core/env.rs), because run.py treats a caller value as the player's own
+        A/B test: a settings.json copy would then shadow the saved ini choice (#2: the launcher
+        showed Circle while the game still answered Cross). A value an older launcher left in the
+        restarting process's environment is derived, so "Apply and restart" drops it and the ini
+        decides."""
+        # No caller value: the ini's swap is what the game gets, and the start records it so a
+        # later restart re-derives it rather than keeping it.
+        derived = g.startup_environment({'menu_confirm_swap': '1'}, set())
+        self.assertEqual(derived, {'EXMBO_VSYNC': '0', 'EXMBO_MENU_CONFIRM_SWAP': '1'})
+        # The old launcher's export is inherited by the restart; the ini now says cross.
+        environ = {'EXMBO_MENU_CONFIRM_SWAP': '1', 'EXMBO_DERIVED': 'EXMBO_MENU_CONFIRM_SWAP'}
+        g.drop_derived(environ)
+        self.assertEqual(g.startup_environment({'menu_confirm_swap': '0'}, environ), {'EXMBO_VSYNC': '0'})
+        self.assertNotIn('EXMBO_MENU_CONFIRM_SWAP', environ)
+
     def test_a_restart_derives_the_startup_names_again(self):
         # Launch A derives MSAA off / V-Sync on and passes them to the game as EXMBO_DERIVED.
         first = g.startup_environment({'no_msaa': '1', 'vertical_sync': '1'})
@@ -262,6 +320,16 @@ class GraphicsOptionsTest(unittest.TestCase):
         second = g.startup_environment({'no_msaa': '0', 'vertical_sync': '0'}, environ)
         self.assertEqual(second, {'EXMBO_VSYNC': '0', 'EXMBO_NO_MSAA': '0'})
         self.assertNotIn('EXMBO_NO_MSAA', environ)  # dropped, not inherited by the new launch
+
+    def test_a_swapped_confirm_button_is_derived_again_after_a_restart(self):
+        # Launch A exported the swap; "Apply and restart" inherits that environment, and the ini
+        # now says cross, so the new launch must not keep the old answer (#2).
+        first = g.startup_environment({'menu_confirm_swap': '1'})
+        self.assertIn('EXMBO_MENU_CONFIRM_SWAP', first)
+        environ = dict(first, EXMBO_DERIVED=','.join(first))
+        g.drop_derived(environ)
+        self.assertEqual(g.startup_environment({'menu_confirm_swap': '0'}, environ), {'EXMBO_VSYNC': '0'})
+        self.assertNotIn('EXMBO_MENU_CONFIRM_SWAP', environ)
 
     def test_an_explicit_environment_value_survives_a_restart(self):
         # A value the caller set itself is not in EXMBO_DERIVED, so it is not dropped.

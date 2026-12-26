@@ -295,6 +295,11 @@ impl Paths {
         self.setting_or_default(settings_mods_dir, "mods")
     }
 
+    /// The MP3s for the game's own BGM import.
+    pub fn music_dir(&self, settings_music_dir: &str) -> PathBuf {
+        self.setting_or_default(settings_music_dir, "music")
+    }
+
     pub fn patches_dir(&self, settings_patches_dir: &str) -> PathBuf {
         self.setting_or_default(settings_patches_dir, "patches")
     }
@@ -507,6 +512,7 @@ mod tests {
         assert_eq!(paths.user_dir(""), Path::new("data").join("user"));
         assert_eq!(paths.user_dir("saves"), Path::new("saves"));
         assert_eq!(paths.mods_dir(""), Path::new("data").join("mods"));
+        assert_eq!(paths.music_dir(""), Path::new("data").join("music"));
         assert_eq!(paths.patches_dir("p"), Path::new("p"));
         assert_eq!(
             paths.run_log_path(""),

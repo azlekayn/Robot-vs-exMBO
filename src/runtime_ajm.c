@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <pthread.h>
 #include "third_party/LibAtrac9/C/src/libatrac9.h"
 
@@ -56,6 +57,19 @@ typedef struct { int error_code; const void *job_address; uint32_t command_offse
 _Static_assert(sizeof(ChunkBuffer)==16,"Ajm buffer chunk");
 _Static_assert(sizeof(SidebandFormat)==24 && sizeof(SidebandGapless)==8 && sizeof(SidebandStream)==16,"Ajm sideband layout");
 
+/* Sample rate conversion of an MP3 instance: a windowed sinc with RESAMPLE_TAPS input samples per output. */
+#define RESAMPLE_TAPS 32
+#define RESAMPLE_PHASES 256
+#define MAX_FRAME 1152
+#define MIN_RATIO 0.125f                                         /* 8 kHz to 48 kHz is 0.167 */
+#define MAX_RESAMPLED (MAX_FRAME*8+1)
+typedef struct {
+    float ratio;                                                 /* input rate / output rate */
+    uint64_t step, position;                                     /* 32.32 input samples; position is in the next frame */
+    float history[2][RESAMPLE_TAPS];
+    float taps[RESAMPLE_PHASES+1][RESAMPLE_TAPS];
+} Resampler;
+
 typedef struct {
     int used, codec, format, channels_hint, gapless_loop;
     uint32_t codec_flags;
@@ -68,6 +82,7 @@ typedef struct {
     uint64_t total_samples;
     Mp3Decoder *mp3;
     uint32_t mp3_header, mp3_bitrate;
+    Resampler *resampler;                                        /* NULL: the rate of the file */
 } Instance;
 typedef struct { int used, registered[24]; Instance instances[MAX_INSTANCES+1]; } Context;
 typedef struct { int used, context, canceled; } Batch;
@@ -162,11 +177,17 @@ static void gapless_reset(Instance *in) {
     in->gapless.skipped_samples=0;
 }
 static int gapless_end(const Instance *in) { return in->gapless_init.total_samples && !in->gapless.total_samples; }
+/* Output samples for `samples` more input samples. */
+static uint32_t resampled_count(const Resampler *r, uint32_t samples) {
+    uint64_t end=(uint64_t)samples<<32;
+    return r->position>=end ? 0 : (uint32_t)((end-r->position-1)/r->step+1);
+}
 static uint32_t next_frame_bytes(const Instance *in) {
     uint32_t frame=(uint32_t)in->info.frameSamples;
     uint32_t skip=in->gapless.skip_samples<frame ? in->gapless.skip_samples : frame;
     uint32_t samples=frame-skip;
     if (in->gapless_init.total_samples && in->gapless.total_samples<samples) samples=in->gapless.total_samples;
+    if (in->resampler) samples=resampled_count(in->resampler,samples);
     return samples*(uint32_t)in->info.channels*(uint32_t)pcm_size(in->format);
 }
 typedef struct { ChunkBuffer *chunks; int count, current; uint32_t offset; } Output;
@@ -256,13 +277,60 @@ enum { CODEC_MP3=0, CODEC_AT9=1 };
 static void instance_release(Instance *in) {
     if (in->handle) Atrac9ReleaseHandle(in->handle);
     runtime_mp3_close(in->mp3);
+    free(in->resampler);
+}
+static void resample_reset(Resampler *r) {
+    if (r) { r->position=0; memset(r->history,0,sizeof(r->history)); }
+}
+/* The ratio comes with every job of a stream; 1 is no conversion. Returns 0 for one it cannot do. */
+static int resample_set(Instance *in, float ratio) {
+    if (in->resampler && in->resampler->ratio==ratio) return 1;
+    if (!(ratio>=MIN_RATIO && ratio<=8.0f)) return 0;
+    if (ratio==1.0f) { free(in->resampler); in->resampler=NULL; return 1; }
+    Resampler *r=in->resampler ? in->resampler : calloc(1,sizeof(*r));
+    if (!r) return 0;
+    in->resampler=r; r->ratio=ratio; r->step=(uint64_t)((double)ratio*4294967296.0+0.5);
+    const double pi=3.14159265358979323846, cutoff=ratio>1.0f ? 0.94/ratio : 0.94;
+    for (int p=0;p<=RESAMPLE_PHASES;++p) {
+        double sum=0, tap[RESAMPLE_TAPS];
+        for (int t=0;t<RESAMPLE_TAPS;++t) {
+            double x=t-(RESAMPLE_TAPS/2-1)-(double)p/RESAMPLE_PHASES, w=x/(RESAMPLE_TAPS/2);
+            double window=fabs(w)>=1 ? 0 : 0.42+0.5*cos(pi*w)+0.08*cos(2*pi*w);
+            tap[t]=window*(fabs(x)<1e-9 ? cutoff : sin(pi*x*cutoff)/(pi*x)); sum+=tap[t];
+        }
+        for (int t=0;t<RESAMPLE_TAPS;++t) r->taps[p][t]=(float)(tap[t]/sum);
+    }
+    return 1;
+}
+/* Interleaved samples in and out; the output is RESAMPLE_TAPS/2 input samples late. */
+static uint32_t resample(Resampler *r, const float *pcm, uint32_t samples, int channels, float *out) {
+    float joined[RESAMPLE_TAPS+MAX_FRAME];
+    uint32_t count=resampled_count(r,samples);
+    for (int c=0;c<channels;++c) {
+        memcpy(joined,r->history[c],sizeof(r->history[c]));
+        for (uint32_t i=0;i<samples;++i) joined[RESAMPLE_TAPS+i]=pcm[i*(uint32_t)channels+(uint32_t)c];
+        uint64_t at=r->position;
+        for (uint32_t i=0;i<count;++i,at+=r->step) {
+            const float *x=joined+(at>>32)+1;
+            float phase=(float)(uint32_t)at*(RESAMPLE_PHASES/4294967296.0f);
+            int p=(int)phase; if (p>=RESAMPLE_PHASES) p=RESAMPLE_PHASES-1;
+            float blend=phase-(float)p, v=0;
+            for (int t=0;t<RESAMPLE_TAPS;++t) v+=x[t]*(r->taps[p][t]+blend*(r->taps[p+1][t]-r->taps[p][t]));
+            out[i*(uint32_t)channels+(uint32_t)c]=v;
+        }
+        memcpy(r->history[c],joined+samples,sizeof(r->history[c]));
+    }
+    r->position+=count*r->step-((uint64_t)samples<<32);
+    return count;
 }
 /* The frame at the input: its header sets the frame layout (and the gapless metadata of a tag
  * frame) before the room and input checks. */
 static uint32_t mp3_next(Instance *in, const unsigned char *input, uint64_t input_size) {
     if (input_size<4) return RESULT_PARTIAL_INPUT;
     Mp3Frame f;
-    int ignore_ofl=in->codec_flags & 1;
+    /* Gapless metadata is only in the first frame of a stream. Audio data of a later one can look like it,
+     * and its "delay" would then drop samples in the middle of the music. */
+    int ignore_ofl=(in->codec_flags & 1) || (in->frames && !gapless_end(in));
     if (runtime_mp3_parse(input,input_size>UINT32_MAX ? UINT32_MAX : (uint32_t)input_size,!ignore_ofl,1,&f))
         return RESULT_CODEC_ERROR|RESULT_FATAL;
     in->info.channels=(int)f.num_channels; in->info.samplingRate=(int)f.sample_rate;
@@ -278,28 +346,33 @@ static uint32_t mp3_next(Instance *in, const unsigned char *input, uint64_t inpu
 }
 static uint32_t mp3_frame(Instance *in, const unsigned char **input, uint64_t *input_size, Output *out,
                           uint32_t *samples_written, int32_t *internal) {
-    float pcm[1152*2];
+    float pcm[MAX_FRAME*2];
+    static float resampled[MAX_RESAMPLED*2];                     /* under `lock`, as every job */
+    static unsigned char converted[MAX_RESAMPLED*2*4];
     int channels=in->info.channels;
     uint32_t size=in->superframe_remain;
-    int frame=runtime_mp3_decode(in->mp3,*input,(int)size,pcm,1152,&channels);
+    int frame=runtime_mp3_decode(in->mp3,*input,(int)size,pcm,MAX_FRAME,&channels);
     *input+=size; *input_size-=size; in->superframe_remain=0;
     if (frame<0 || channels!=in->info.channels) { *internal=-1; return RESULT_CODEC_ERROR|RESULT_FATAL; }
-    ++frames_decoded;
+    ++frames_decoded; ++in->frames;
     uint32_t skip=in->gapless.skip_samples<(uint32_t)frame ? in->gapless.skip_samples : (uint32_t)frame;
     in->gapless.skip_samples-=(uint16_t)skip;
     uint32_t samples=(uint32_t)frame-skip;
     if (in->gapless_init.total_samples && samples>in->gapless.total_samples) samples=in->gapless.total_samples;
+    const float *source=pcm+skip*(uint32_t)channels;
+    uint32_t count=samples;
+    if (in->resampler) { count=resample(in->resampler,source,samples,channels,resampled); source=resampled; }
     uint64_t room=output_room(out)/(uint64_t)(channels*pcm_size(in->format));
-    if (samples>room) samples=(uint32_t)room;
-    unsigned char converted[1152*2*4];
-    for (uint32_t i=0;i<samples*(uint32_t)channels;++i) {
-        float v=pcm[skip*(uint32_t)channels+i];
+    if (count>room) count=(uint32_t)room;
+    if (!in->resampler) samples=count;
+    for (uint32_t i=0;i<count*(uint32_t)channels;++i) {
+        float v=source[i];
         v=v>1.0f ? 1.0f : v<-1.0f ? -1.0f : v;
         if (in->format==FORMAT_S16) { int16_t w=(int16_t)(v*32767.0f); memcpy(converted+i*2,&w,2); }
         else if (in->format==FORMAT_S32) { int32_t w=(int32_t)(v*2147483647.0); memcpy(converted+i*4,&w,4); }
         else memcpy(converted+i*4,&v,4);
     }
-    output_write(out,converted,(uint64_t)samples*(uint64_t)channels*(uint64_t)pcm_size(in->format));
+    output_write(out,converted,(uint64_t)count*(uint64_t)channels*(uint64_t)pcm_size(in->format));
     *samples_written=samples;
     in->gapless.skipped_samples+=(uint16_t)((uint32_t)frame-samples);
     if (in->gapless_init.total_samples) in->gapless.total_samples-=samples;
@@ -350,7 +423,7 @@ static void run_job(Context *ctx, uint32_t id, Job *job) {
     const unsigned char *control_end=control ? control+job->input_control.size : NULL;
     if (CONTROL_RESET(f)) {
         in->total_samples=0; gapless_reset(in);
-        if (in->codec==CODEC_MP3) runtime_mp3_reset(in->mp3);
+        if (in->codec==CODEC_MP3) { in->frames=0; runtime_mp3_reset(in->mp3); resample_reset(in->resampler); }
         else if (in->initialized) at9_reset(in);
     }
     if (control && SIDEBAND_FORMAT(f) && control+24<=control_end) control+=24; /* output format fixed per instance */
@@ -371,7 +444,10 @@ static void run_job(Context *ctx, uint32_t id, Job *job) {
             } else flags_result|=RESULT_INVALID_PARAMETER;
         }
     }
-    if (control && CONTROL_RESAMPLE(f) && control+8<=control_end) control+=8;
+    if (control && CONTROL_RESAMPLE(f) && control+8<=control_end) { /* float ratio, uint32 flags */
+        float ratio; memcpy(&ratio,control,4); control+=8;
+        if (in->codec==CODEC_MP3 && !resample_set(in,ratio)) flags_result|=RESULT_INVALID_PARAMETER;
+    }
     if (control && CONTROL_INITIALIZE(f) && control+8<=control_end && in->codec==CODEC_AT9) { memcpy(in->config,control,4); at9_reset(in); }
     uint64_t in_size=0;
     for (int i=0;i<job->input_count;++i) in_size+=job->inputs[i].size;

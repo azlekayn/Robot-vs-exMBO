@@ -1,6 +1,7 @@
 #include <cstdint>
 #include <cassert>
 #include <vector>
+#include "video_core/texture_cache/readback_policy.h"
 #include "video_core/texture_cache/readback_queue.h"
 
 int main() {
@@ -58,4 +59,70 @@ int main() {
         published_released += entry.valid && !entry.watched;  // still published, no watcher left
     });
     assert(watched == 2 && published_released == 1);
+
+    // rc14: the first copy of a range is published before the guest may read it, so a range a
+    // stale read could reach always has a published copy behind it. FirstCopies() names the tick
+    // the caller waits for, once for the whole batch.
+    assert(queue.Bytes() == 0);
+    assert(queue.FirstCopies().count == 0);
+    published.clear();
+    queue.Push(0x30000000, 4096, 20, 11, true);  // first copy of this range
+    queue.Push(0x40000000, 4096, 21, 12);        // steady per-frame copy
+    assert(queue.FirstCopies().count == 1 && queue.FirstCopies().tick == 20);
+    queue.Retire([](auto tick) { return tick <= 19; }, complete);
+    assert(published.empty());                            // nothing published yet
+    assert(queue.RequiredTick(0x30000000, 8) == 20);      // a CPU access would have to wait
+    assert(queue.FirstCopies().count == 1);
+    queue.Retire([](auto tick) { return tick <= 20; }, complete);
+    assert((published == std::vector<int>{11}));          // the first copy reached guest memory
+    assert(queue.RequiredTick(0x30000000, 8) == 0);       // and its range is served from it now
+    assert(queue.FirstCopies().count == 0);
+    assert(queue.RequiredTick(0x40000008, 8) == 21);      // the steady copy still waits
+    queue.Cancel(0x40000000, 4096, [](auto&) {});         // a canceled copy is not published
+    // A canceled first copy is not waited for either.
+    queue.Push(0x50000000, 4096, 22, 13, true);
+    assert(queue.FirstCopies().count == 1);
+    queue.Cancel(0x50000000, 4096, [](auto&) {});
+    assert(queue.FirstCopies().count == 0);
+    queue.Retire([](auto) { return true; }, complete);
+    assert((published == std::vector<int>{11}));          // 12 and 13 were canceled
+    assert(queue.Bytes() == 0);
+
+    // rc14, review R3-3 (6ed018b6): every first copy of a batch is primed, however large the batch.
+    // The primes share one wait (FirstCopies names the last tick), so there are no per-copy drains
+    // to cap; a first copy left unprimed would be served pre-bake bytes, because in stale mode a
+    // page with a pending copy is only write-watched and a CPU read never waits for it.
+    unsigned primes = 0;
+    for (unsigned i = 0; i < 40; ++i) {
+        const bool prime = VideoCore::ReadbackPrimePolicy::MayPrime(true, true);
+        primes += prime;
+        queue.Push(0x80000000ull + i * 0x10000, 4096, 30 + i, 100 + int(i), prime);
+    }
+    assert(primes == 40);
+    const auto batch = queue.FirstCopies();
+    assert(batch.count == 40);                 // nothing was dropped at 16
+    assert(batch.tick == 69);                  // one wait for the whole batch
+    queue.Retire([](auto tick) { return tick <= 69; }, complete);
+    assert(published.size() == 1 + 40);        // all 40 reached guest memory together
+    assert(queue.FirstCopies().count == 0);
+    assert(queue.Bytes() == 0);
+
+    // rc14: the per-range memory that decides prime vs stale serve. A range is remembered only
+    // once a copy of it was retired into guest memory; forgetting it (the image was dropped) makes
+    // the next copy there a first copy again. The table is fixed and bounded: a collision forgets a
+    // range (one extra wait, never a stale serve), it cannot invent a published copy.
+    VideoCore::ReadbackPublished pubs;
+    assert(!pubs.Has(0x70000000, 4096));
+    pubs.Note(0x70000000, 4096);
+    assert(pubs.Has(0x70000000, 4096));
+    assert(!pubs.Has(0x70000000, 8192));   // a different copy size is not remembered
+    assert(!pubs.Has(0x70001000, 4096));   // nor another address
+    pubs.Forget(0x70000000, 4096);
+    assert(!pubs.Has(0x70000000, 4096));
+    for (std::uint64_t i = 0; i < 4096; ++i) pubs.Note(0x10000000 + i * 0x10000, 0x10000);
+    unsigned remembered = 0;
+    for (std::uint64_t i = 0; i < 4096; ++i) {
+        remembered += pubs.Has(0x10000000 + i * 0x10000, 0x10000);
+    }
+    assert(remembered > 0 && remembered <= 2048);
 }

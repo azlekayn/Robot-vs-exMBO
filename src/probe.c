@@ -6,6 +6,8 @@
 #include <string.h>
 #include <inttypes.h>
 #include "runtime.h"
+#define EXMBO_HOST_BUILD /* host_export.h: this file defines them */
+#include "runtime_host_api.h"
 #include "runtime_dlc_probe.h"
 #include "cpu_check.h"
 #include "crash_handler.h"
@@ -46,7 +48,8 @@ static char diag_serial[16]="UNKNOWN";
 unsigned char *runtime_image_base(void) { return image; }
 static size_t page_size;
 typedef struct { uint64_t base, size, init, tls_address, tls_memsz, tls_filesz, tls_module;
-                 uint64_t eh_frame, eh_frame_hdr, eh_frame_size; } LinkedModule;
+                 uint64_t eh_frame, eh_frame_hdr, eh_frame_size;
+                 uint64_t dt_fini; } LinkedModule;
 /* The executable's own unwind sections (G3PROBE6); the modules carry theirs in the table. */
 static RuntimeUnwindImage executable_unwind;
 static LinkedModule modules[16];
@@ -55,6 +58,14 @@ static int entered_game;
 static int gpu_enabled;
 static unsigned cpu_missing_sets; /* CPU_SET_* the host lacks; the guest code needs them rewritten */
 static IsaTable *isa_table; /* rewritten sites (--isa-rewrite); the fault handlers and the report read it */
+static int deterministic_fp; /* 1 when the exact RCP/RSQRT rewrite ran: the peer gate advertises it */
+/* Why it did not run, in words the peer-gate refusal prints (#9, review 5): the loader really
+ * knows EXMBO_DETERMINISTIC_FP=0, an MXCSR override, a table that does not match this image, a
+ * site the stubs cannot express and a partial rewrite. Those are mode changes; a completeness
+ * caveat (encodings outside every .eh_frame function) is reported but does not withhold the bit. */
+static const char *deterministic_fp_off = "there is no RCP/RSQRT rewrite table for this image";
+int runtime_deterministic_fp(void) { return deterministic_fp; }
+const char *runtime_deterministic_fp_reason(void) { return deterministic_fp ? "" : deterministic_fp_off; }
 static void isa_report_hook(void) { isa_rewrite_report(isa_table, stdout); }
 int vulkan_smoke(void);
 
@@ -913,9 +924,14 @@ int main(int argc, char **argv) {
     }
     if (!cpu_supported(missing, sizeof missing)) return 20;
     if (cpu_missing_sets) printf("CPU: missing %s\n", missing);
-    /* EXMBO_ISA_REWRITE=0 never rewrites, =1 rewrites every site; by default the sets the CPU lacks. */
+    /* EXMBO_ISA_REWRITE=0 never rewrites, =1 rewrites every site; by default the sets the CPU lacks.
+     * EXMBO_DETERMINISTIC_FP (on unless off) adds the exact 1/x, 1/sqrt(x) rewrite of the console's
+     * RCP/RSQRT sites: Intel and AMD disagree there, so online play needs it on both sides (#9). */
     const char *policy = getenv("EXMBO_ISA_REWRITE");
     unsigned isa_sets = policy && !strcmp(policy, "1") ? 0xffffffffu : policy && !strcmp(policy, "0") ? 0 : cpu_missing_sets;
+    const int exact_fp = policy && !strcmp(policy, "0") ? 0 :
+                         cpu_deterministic_fp_policy(getenv("EXMBO_DETERMINISTIC_FP"));
+    if (exact_fp) isa_sets |= CPU_SET_FPEXACT;
     if (cpu_missing_sets && !isa_sets) {
         printf("STOP: this CPU lacks %s and the rewrite is disabled (EXMBO_ISA_REWRITE=0)\n", missing);
         return 20;
@@ -999,7 +1015,7 @@ int main(int argc, char **argv) {
     FILE *f = fopen(argv[1], "rb");
     if (!f) fail("cannot open boot file; run prepare.py first");
     char magic[8];
-    if (fread(magic, 1, 8, f) != 8 || (memcmp(magic, "G3PROBE1", 8) && memcmp(magic, "G3PROBE2", 8) && memcmp(magic,"G3PROBE3",8) && memcmp(magic,"G3PROBE4",8) && memcmp(magic,"G3PROBE5",8) && memcmp(magic,"G3PROBE6",8))) fail("bad boot file signature");
+    if (fread(magic, 1, 8, f) != 8 || (memcmp(magic, "G3PROBE1", 8) && memcmp(magic, "G3PROBE2", 8) && memcmp(magic,"G3PROBE3",8) && memcmp(magic,"G3PROBE4",8) && memcmp(magic,"G3PROBE5",8) && memcmp(magic,"G3PROBE6",8) && memcmp(magic,"G3PROBE7",8))) fail("bad boot file signature");
     uint64_t size = read64(f), entry = read64(f), ns = read64(f), nr = read64(f);
     import_count = read64(f);
     uint64_t capabilities = memcmp(magic, "G3PROBE1", 8) ? read64(f) : 0;
@@ -1007,8 +1023,11 @@ int main(int argc, char **argv) {
     runtime_start(strict_imports ? 0 : capabilities);
     if (!size || size > 512*1024*1024 || entry >= size || !ns || ns > 64 || nr > 1000000 || import_count > 100000)
         fail("boot file limits exceeded");
-    int multi=!memcmp(magic,"G3PROBE5",8) || !memcmp(magic,"G3PROBE6",8);
-    int unwind_info=!memcmp(magic,"G3PROBE6",8);
+    int multi=!memcmp(magic,"G3PROBE5",8) || !memcmp(magic,"G3PROBE6",8) || !memcmp(magic,"G3PROBE7",8);
+    int unwind_info=!memcmp(magic,"G3PROBE6",8) || !memcmp(magic,"G3PROBE7",8);
+    /* G3PROBE7 carries each region's DT_FINI (the exact-FP proof); the probe does not need it, but
+     * it must read it to reach the tables that follow. */
+    int proof_info=!memcmp(magic,"G3PROBE7",8);
     int linked=!memcmp(magic,"G3PROBE3",8) || !memcmp(magic,"G3PROBE4",8) || multi;
     int native_libc=linked && !strict_imports && (capabilities&1);
     uint64_t main_tls[4]={0};
@@ -1028,6 +1047,12 @@ int main(int argc, char **argv) {
             executable_unwind.eh_frame_hdr=read64(f);
             executable_unwind.eh_frame_size=read64(f);
         }
+        if (proof_info) {
+            /* The executable's DT_FINI, then each module's below. Unused here: the scanner proves
+             * the data ranges with it at prepare time (scripts/isa_rewrite.py). */
+            uint64_t dt_fini=read64(f);
+            (void)dt_fini;
+        }
         for (uint64_t m=0;m<module_count;++m) {
             LinkedModule *x=&modules[m];
             x->base=read64(f); x->size=read64(f); x->init=read64(f); x->tls_address=read64(f);
@@ -1036,6 +1061,7 @@ int main(int argc, char **argv) {
                 x->eh_frame=read64(f); x->eh_frame_hdr=read64(f);
                 x->eh_frame_size=read64(f);
             }
+            if (proof_info) x->dt_fini=read64(f);
         }
         nb=read64(f);
     } else if (linked) {
@@ -1116,9 +1142,22 @@ int main(int argc, char **argv) {
     if (fread(image, 1, size, f) != size || fgetc(f) != EOF) fail("incorrect memory image size");
     fclose(f);
     if (isa_table && isa_table_matches(isa_table, image, size)) {
-        printf("STOP: this CPU lacks %s and no rewrite table matches the image\n", missing);
-        return 20;
+        if (cpu_missing_sets) { printf("STOP: this CPU lacks %s and no rewrite table matches the image\n", missing); return 20; }
+        /* The exact-FP rewrite is optional: the console's own approximations still run, but the
+         * results then depend on the host CPU, so the peer gate stops advertising it. */
+        printf("ISA: no rewrite table matches this image: the exact 1/x, 1/sqrt(x) rewrite is off\n");
+        isa_table = NULL;
+        deterministic_fp_off = "the rewrite table does not match this image";
     }
+    if (!exact_fp) deterministic_fp_off = "EXMBO_DETERMINISTIC_FP=0";
+    /* The online module signs in while the imports are bound, on this thread and before the rewrite
+     * below, and tells the server the exact-FP bit once per connection: answered "off" there, the
+     * server refused the player every room. So the answer is what the table promises until the rewrite
+     * has run. Should the rewrite then fall short, the bit goes off and this client's own room checks,
+     * which ask again, refuse the room. */
+    deterministic_fp = isa_table && exact_fp && isa_table->fp_live && !isa_table->fp_unsupported &&
+        runtime_guest_mxcsr_value(getenv("EXMBO_GUEST_MXCSR")) == RUNTIME_GUEST_MXCSR_CONSOLE;
+    if (!cpu_only) printf("ISA: exact FP is %s for the online sign-in\n", deterministic_fp ? "on" : "off");
     if (!cpu_only) {
         char title[128]="Robot vs exMBO", serial[16]="UNKNOWN", sfo[4096];
         uint32_t attributes=0;
@@ -1234,15 +1273,74 @@ int main(int argc, char **argv) {
     bbport_red_zone_protect(argv[1], image, size, (const BbRedZoneSegment *)segments, ns);
 #endif
     if (isa_table) {
+        deterministic_fp = 0; /* from here on: what the rewrite really did */
         IsaReport r = isa_rewrite_apply(isa_table, image, stubs, isa_sets);
+        if (r.unsupported_needed && cpu_missing_sets == 0 && (isa_sets & CPU_SET_FPEXACT)) {
+            /* Nothing has been written yet (apply refuses before patching). A site the stubs cannot
+             * express must not keep the game from starting: drop the exact-FP rewrite, keep
+             * playing offline, and let the peer gate stop a match that would drift. */
+            printf("ISA: %u RCP/RSQRT sites cannot be rewritten on this image: exact FP is off (offline only)\n",
+                   r.unsupported_needed);
+            deterministic_fp_off = "RCP/RSQRT sites the stubs cannot express";
+            isa_sets &= ~(unsigned)CPU_SET_FPEXACT;
+            r = isa_rewrite_apply(isa_table, image, stubs, isa_sets);
+        }
         if (r.unsupported_needed) {
             printf("STOP: this CPU lacks %s and %u sites use encodings the rewrite cannot emulate\n", missing, r.unsupported_needed);
             fflush(NULL);
             _exit(20); /* no destructors: GPU threads are running */
         }
+        /* A changed RCP/RSQRT site cannot be left approximate without the two players drifting. */
+        if (r.mismatch) {
+            printf("STOP: %u exact-FP sites changed under the rewrite table (a patch or hook rewrote them); remove it or update the table (EXMBO_DETERMINISTIC_FP=0 plays offline without the exact-FP rewrite)\n", r.mismatch);
+            fflush(NULL);
+            _exit(20);
+        }
+        /* Census (#9): every RCP/RSQRT encoding the scanner saw is a live site it rewrote, one the
+         * stubs cannot express, data its function table proves is not code, or an encoding outside
+         * every FDE it cannot prove either way. The loader rejects a table where they do not add
+         * up; this is the second half, with what was really rewritten. */
+        if (isa_table->fp_live + isa_table->fp_unsupported + isa_table->data + isa_table->unproven !=
+            isa_table->candidates) {
+            printf("STOP: rewrite table census does not add up (%u live + %u unsupported + %u data + %u unproven != %u seen)\n",
+                   isa_table->fp_live, isa_table->fp_unsupported, isa_table->data, isa_table->unproven,
+                   isa_table->candidates);
+            fflush(NULL);
+            _exit(20);
+        }
+        /* The bit is advertised when the rewrite ran and rewrote every site the table classifies
+         * as code: that is the arithmetic MODE, and two peers in different modes compute
+         * different 1/x and 1/sqrt(x). Proof completeness is reported next to it as a diagnostic
+         * (the census), never a reason to withhold: an encoding the scanner could only call
+         * unproven is left out of the table, and the sites that ARE code are all rewritten. A
+         * partial rewrite, a rewrite failure or an MXCSR override really do change the mode and
+         * keep the bit off. */
+        if (r.fp_total && r.fp == r.fp_total && runtime_guest_mxcsr_value(getenv("EXMBO_GUEST_MXCSR")) !=
+            RUNTIME_GUEST_MXCSR_CONSOLE) {
+            /* Finding 3: the stubs are SQRTSS/DIVSS under the guest's MXCSR, so a host whose
+             * EXMBO_GUEST_MXCSR is not the console's 0x9fc0 flushes denormals differently and the
+             * two hosts drift with the bit on. The guest can rewrite MXCSR itself (ldmxcsr is not
+             * trapped), which this cannot see; this knob it can. */
+            printf("ISA: exact FP: off, EXMBO_GUEST_MXCSR is not the console's 0x9fc0, so 1/x and 1/sqrt(x) "
+                   "flush denormals differently on each host (offline only; unset EXMBO_GUEST_MXCSR or use 9fc0)\n");
+            deterministic_fp_off = "EXMBO_GUEST_MXCSR is not the console's 0x9fc0 (an MXCSR override)";
+        } else if (r.fp_total && r.fp == r.fp_total) {
+            printf("ISA: exact FP: %u RCP/RSQRT sites compute 1/x and 1/sqrt(x) exactly (%u chained); "
+                   "census %u = %u code + %u data + %u unproven%s\n", r.fp, r.chained,
+                   isa_table->candidates,
+                   isa_table->candidates - isa_table->data - isa_table->unproven,
+                   isa_table->data, isa_table->unproven,
+                   isa_table->unproven ? " (unproven encodings are not rewritten: the mode is unchanged)" : "");
+            deterministic_fp = 1;
+        } else if (r.fp_total) {
+            printf("ISA: exact FP: %u of %u RCP/RSQRT sites rewritten, the rest keep the host's approximation: "
+                   "exact FP is off (offline only)\n", r.fp, r.fp_total);
+            deterministic_fp_off = "the rewrite covered only part of the RCP/RSQRT sites";
+        }
+        if (r.skipped) printf("ISA: %u sites not rewritten\n", r.skipped);
         if (isa_sets == 0xffffffffu) printf("ISA: forced rewrite of all %u sites (EXMBO_ISA_REWRITE=1), %u skipped\n", r.rewritten, r.skipped);
-        else printf("ISA: CPU lacks %s: %u sites rewritten (%u jmp, %u relocated, %u int3), %u skipped\n",
-                    missing, r.rewritten, r.jmp, r.relocated, r.int3, r.skipped);
+        else if (cpu_missing_sets) printf("ISA: CPU lacks %s: %u sites rewritten (%u jmp, %u relocated, %u int3), %u skipped\n",
+                                          missing, r.rewritten, r.jmp, r.relocated, r.int3, r.skipped);
         runtime_set_report_hook(isa_report_hook);
         protect(stubs, stub_area, 5);
     }

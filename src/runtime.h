@@ -62,6 +62,11 @@ uintptr_t runtime_thread_resolve(const char *name);
 void runtime_thread_report(void);
 void runtime_set_main_tls(const void *data, uint64_t filesz, uint64_t memsz, uint64_t align);
 void runtime_thread_attach_main(void);
+/* The console's MXCSR (flush-to-zero and denormals-are-zero on): the exact-FP stubs reproduce the
+ * console's 1/x and 1/sqrt(x) only under it. EXMBO_GUEST_MXCSR=<hex> picks another value and 0
+ * keeps the host's; `env` is that variable's value (src/runtime_thread.c). */
+enum { RUNTIME_GUEST_MXCSR_CONSOLE = 0x9fc0 };
+uint32_t runtime_guest_mxcsr_value(const char *env);
 int32_t *runtime_errno(void);
 uintptr_t runtime_sema_resolve(const char *name);
 void runtime_sema_report(void);

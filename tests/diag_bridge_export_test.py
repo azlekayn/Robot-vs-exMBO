@@ -10,6 +10,10 @@ and requires each Windows symbol to have all three halves:
   * an extern "C" definition in gpu/shim/sanctuary_net_diag.cpp,
   * an extern "C" Resolve<Fn> bridge in gpu/bbnet/shadps4/shadnet/diag_bridge_win.cpp.
 
+The runtime_* functions of the exe (src/*.h) the module calls need the same: an EXMBO_HOST_EXPORT
+declaration, a defining file that sets EXMBO_HOST_BUILD, and a bridge. The desync check had a bridge
+but no export (silently off on Windows up to rc13); exact FP had neither (rc14 did not link).
+
 It is intentionally source-static (no build, no network). A newly referenced diag symbol fails
 the test until its export and Windows bridge are added, which is what the battle_active link
 failure required.
@@ -46,6 +50,22 @@ REQUIRED = {
 # a Windows bridge requirement. If this changes, classify the new symbol deliberately.
 LINUX_ONLY = {"sanctuary_net_diag_note_module"}
 
+# runtime_* functions of the exe the module calls: name -> (declaring header, defining file).
+HOST_API = ROOT / "src/runtime_host_api.h"
+DESYNC = ROOT / "src/runtime_desync_check.h"
+HOST = {
+    "runtime_deterministic_fp": (HOST_API, ROOT / "src/probe.c"),
+    "runtime_deterministic_fp_reason": (HOST_API, ROOT / "src/probe.c"),
+    **{
+        f"runtime_desync_{name}": (DESYNC, ROOT / "src/runtime_desync_check.c")
+        for name in ("check_enabled", "tx_next", "rx", "note_drop", "note_unchecked",
+                     "note_no_roster")
+    },
+}
+# In an inline class of include/core/libraries/kernel/threads.h that the Windows DLL does not use.
+HOST_LINUX_ONLY = {"runtime_thread_attach_host"}
+HOST_CALL_RE = re.compile(r"(?<![\w:])runtime_[a-z0-9_]+(?=\s*\()")
+
 TOKEN_RE = re.compile(r"\bsanctuary_net_diag_[a-z0-9_]+\b")
 
 
@@ -78,6 +98,28 @@ def has_bridge(text: str, symbol: str) -> bool:
     return f'Resolve<Fn>("{symbol}")' in text
 
 
+def host_errors(bridge: str) -> list[str]:
+    errors: list[str] = []
+    called: set[str] = set()
+    for path in NET_SRC.rglob("*"):
+        if path.suffix in (".cpp", ".h") and path.name != BRIDGE.name and "server" not in path.parts:
+            called.update(HOST_CALL_RE.findall(strip_comments(path.read_text(encoding="utf-8"))))
+    if called != set(HOST) | HOST_LINUX_ONLY:
+        errors.append("runtime_* calls of exmbonet differ from HOST: "
+                      + ", ".join(sorted(called ^ (set(HOST) | HOST_LINUX_ONLY))))
+    for symbol, (header, source) in sorted(HOST.items()):
+        declaration = r"EXMBO_HOST_EXPORT\s+[^;]*\b" + symbol + r"\s*\([^;]*\)\s*;"
+        if not re.search(declaration, normalize(header.read_text(encoding="utf-8"))):
+            errors.append(f"{symbol}: missing EXMBO_HOST_EXPORT declaration in {header}")
+        text = source.read_text(encoding="utf-8")
+        build, include = text.find("#define EXMBO_HOST_BUILD"), text.find(f'#include "{header.name}"')
+        if not 0 <= build < include:
+            errors.append(f"{source}: EXMBO_HOST_BUILD must be defined before {header.name}")
+        if not has_bridge(bridge, symbol):
+            errors.append(f"{symbol}: missing extern \"C\" Resolve<Fn> bridge in {BRIDGE}")
+    return errors
+
+
 def main() -> int:
     header = HEADER.read_text(encoding="utf-8")
     core = CORE.read_text(encoding="utf-8")
@@ -89,7 +131,7 @@ def main() -> int:
             continue
         referenced.update(TOKEN_RE.findall(strip_comments(path.read_text(encoding="utf-8"))))
 
-    errors: list[str] = []
+    errors = host_errors(bridge)
     unexpected = referenced - REQUIRED - LINUX_ONLY
     if unexpected:
         errors.append(
@@ -129,7 +171,7 @@ def main() -> int:
         return 1
 
     print(
-        f"diag bridge/export parity: PASS ({len(REQUIRED)} required Windows symbols, "
+        f"diag bridge/export parity: PASS ({len(REQUIRED)} diag and {len(HOST)} runtime Windows symbols, "
         f"{len(LINUX_ONLY)} Linux-only)"
     )
     return 0

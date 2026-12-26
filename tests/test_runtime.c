@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_host_api.h"
 /* The probe owns the guest image; these tests load none. */
 unsigned char *runtime_image_base(void) { return NULL; }
 #include <stdlib.h>
@@ -14,6 +15,7 @@ void runtime_restart(void) { abort(); }
 #include <pthread.h>
 #include <stdatomic.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <time.h>
 
 typedef int (ABI *Register)(GuestCallback);
@@ -485,6 +487,68 @@ static void guest_paths(void) {
     assert(runtime_file_translate("/gp/a..b",out_path,sizeof out_path)==0);
     runtime_file_unmount("/gp");
 }
+/* The game's BGM import, in the order and with the values its own code uses. */
+static void music_import(void) {
+    typedef int32_t (ABI *UsbListFn)(void *, int32_t *);
+    typedef int32_t (ABI *UsbMapFn)(int32_t, const char *, uint32_t, uint32_t, char *, uint64_t *);
+    typedef int32_t (ABI *UsbUnmapFn)(int32_t, const char *);
+    typedef int32_t (ABI *UsbDialogFn)(void *);
+    UsbListFn list=GET(UsbListFn,"mryrNITeYvI#libSceUsbStorage");
+    UsbMapFn map=GET(UsbMapFn,"IDYJZSeBgDs#libSceUsbStorage");
+    UsbUnmapFn unmap=GET(UsbUnmapFn,"fl3roYs7F9U#libSceUsbStorage");
+    UsbDialogFn init=GET(UsbDialogFn,"IX49aL2rOGU#libSceUsbStorageDialog");
+    UsbDialogFn open_dialog=GET(UsbDialogFn,"ClBMa8CWKkM#libSceUsbStorageDialog");
+    UsbDialogFn status=GET(UsbDialogFn,"MpXK+QLRpwU#libSceUsbStorageDialog");
+    UsbDialogFn result=GET(UsbDialogFn,"ul-kdmwPExY#libSceUsbStorageDialog");
+    UsbDialogFn terminate=GET(UsbDialogFn,"O2rgVi8YyOg#libSceUsbStorageDialog");
+    const char *tmpdir=getenv("TMPDIR");
+    char folder[600], path[700], point[0x90];
+    snprintf(folder,sizeof folder,"%s/music-XXXXXX",tmpdir && *tmpdir ? tmpdir : ".");
+    assert(mkdtemp(folder));
+    uint32_t device[10]={0}, answer[20]={0x50,0,0x80b80007};
+    int32_t count=-1;
+    /* No folder set, or one that does not exist: no device, and nothing can be opened or mapped. */
+    unsetenv("EXMBO_MUSIC_DIR");
+    assert(!list(device,&count) && count==0);
+    snprintf(path,sizeof path,"%s/none",folder); setenv("EXMBO_MUSIC_DIR",path,1); count=-1;
+    assert(!list(device,&count) && count==0);
+    assert(open_dialog(NULL)<0 && status(NULL)==0 && result(answer)<0 && map(1,"/MBONMUSIC",1,0,point,NULL)<0);
+    snprintf(path,sizeof path,"%s/song.mp3",folder);
+    FILE *f=fopen(path,"wb"); assert(f && fputs("mp3",f)>=0 && !fclose(f));
+    setenv("EXMBO_MUSIC_DIR",folder,1);
+    assert(!list(device,&count) && count==1);
+    assert(status(NULL)==0 && !init(NULL) && !open_dialog(NULL) && status(NULL)==3);
+    assert(!result(answer) && answer[0]==0x50 && answer[2]==0 && answer[3]==1);
+    assert(!map((int32_t)answer[3],"/MBONMUSIC",1,0,point,NULL));
+    strcat(point,"/");
+    int fd=(int)runtime_file_open(point,0x20000,0); assert(fd>=0);
+    char entries[4096]; int64_t base, bytes=runtime_file_getdents(fd,entries,sizeof entries,&base);
+    int found=0;
+    for (int64_t at=0; at<bytes; at+=*(uint16_t *)(entries+at+4))
+        found+=entries[at+6]==8 && !strcmp(entries+at+8,"song.mp3");
+    assert(found==1 && !runtime_file_close(fd));
+    /* Before each copy the game wants the file plus 32 MiB free, computed in 32 bits. */
+    typedef int32_t (ABI *SpaceFn)(const char *, uint64_t *);
+    SpaceFn space=GET(SpaceFn,"Gl6w5i0JokY#libSceAppContent");
+    char mount[16]="/download0"; uint64_t kb=0;
+    assert(!space(mount,&kb) && !strcmp(mount,"/download0") && kb && kb<=UINT32_MAX);
+    assert((uint32_t)((uint32_t)kb<<10)>=0x2000000u+(20u<<20));
+    /* The player's files can be read, never changed. */
+    strcat(point,"song.mp3");
+    assert((fd=(int)runtime_file_open(point,0,0))>=0 && !runtime_file_close(fd));
+    assert(runtime_file_open(point,1,0)<0 && runtime_file_open("/usb0/new.mp3",0x201,0644)<0);
+    typedef int32_t (ABI *UnlinkFn)(const char *);
+    assert(GET(UnlinkFn,"AUXVxWeJU-A#libkernel")(point)<0 && path_exists(path));
+    assert(!unmap(1,"/MBONMUSIC") && !terminate(NULL) && status(NULL)==0);
+    /* A stick made for the PS4: its MBONMUSIC folder is the one read. */
+    snprintf(path,sizeof path,"%s/MBONMUSIC",folder); assert(!mkdir(path,0755));
+    char host[700]="";
+    assert(!list(device,&count) && count==1 && !runtime_file_translate("/usb0",host,sizeof host) && !strcmp(host,path));
+    assert(!rmdir(path));
+    snprintf(path,sizeof path,"%s/song.mp3",folder); assert(!unlink(path) && !rmdir(folder));
+    unsetenv("EXMBO_MUSIC_DIR");
+    assert(!list(device,&count) && count==0 && runtime_file_translate("/usb0",host,sizeof host)==ENOENT);
+}
 static void savedata_paths(void) {
     const char *tmpdir=getenv("TMPDIR");
     if (!tmpdir || !*tmpdir) tmpdir=".";
@@ -567,11 +631,106 @@ static void savedata_paths(void) {
     assert(del(&nonul_remove)==0);
     assert(!path_exists(gone) && !path_exists(meta));
 }
+/* split_at must advance phys for a FLEXIBLE piece too: it is the offset of that piece in the
+ * flexible span, and flex_free and runtime_memory_write_backing use it as such. A right piece that
+ * keeps the parent's phys makes both use the WRONG pages. */
+static void memory_split_phys_test(void) {
+#ifndef _WIN32
+    typedef int32_t (ABI *MapFn)(void **, uint64_t, int, int);
+    typedef int32_t (ABI *ProtFn)(const void *, uint64_t, int);
+    typedef int32_t (ABI *RelFn)(void *, uint64_t);
+    typedef int32_t (ABI *AllocFn)(int64_t, int64_t, uint64_t, uint64_t, int, int64_t *);
+    typedef int32_t (ABI *DmapFn)(void **, uint64_t, int, int, int64_t, uint64_t);
+    typedef int32_t (ABI *DrelFn)(uint64_t, uint64_t);
+    MapFn mapf = (MapFn)(void *)runtime_memory_resolve("IWIBBdTHit4#libkernel");
+    ProtFn protf = (ProtFn)(void *)runtime_memory_resolve("vSMAm3cxYTY#libkernel");
+    RelFn relf = (RelFn)(void *)runtime_memory_resolve("teiItL2boFw#libkernel");
+    AllocFn allocf = (AllocFn)(void *)runtime_memory_resolve("rTXw65xmLIA#libkernel");
+    DmapFn dmapf = (DmapFn)(void *)runtime_memory_resolve("L-Q3LEjIbgA#libkernel");
+    DrelFn drelf = (DrelFn)(void *)runtime_memory_resolve("MBuItvba6z8#libkernel");
+    assert(mapf && protf && relf && allocf && dmapf && drelf);
+    const uint64_t PG = 0x4000;                        /* this runtime's page */
+
+    /* (a) fill, then munmap the RIGHT half: the left half must keep its bytes.  With the old
+     * split the right piece keeps the parent's phys, so its free punches the LEFT backing. */
+    unsigned char *p = NULL;
+    assert(mapf((void **)&p, 0x20000, 3, 0) == 0 && p);
+    for (unsigned i = 0; i < 0x20000; ++i) p[i] = (unsigned char)(i * 7u + 1u);
+    int left_ok = 1;
+    assert(relf(p + 0x10000, 0x10000) == 0);
+    for (unsigned i = 0; i < 0x10000; ++i)
+        if (p[i] != (unsigned char)(i * 7u + 1u)) { left_ok = 0; break; }
+    assert(left_ok);
+
+    /* (b) new flexible maps never share backing with the left half, and the pages freed in (a)
+     * are usable again: their own writes must not reach the left half. */
+    void *q = NULL, *r = NULL;
+    assert(mapf(&q, 0x10000, 3, 0) == 0 && q);
+    memset(q, 0xAA, 0x10000);
+    assert(mapf(&r, 0x10000, 3, 0) == 0 && r);
+    memset(r, 0x55, 0x10000);
+    for (unsigned i = 0; i < 0x10000; ++i)
+        assert(p[i] == (unsigned char)(i * 7u + 1u));
+    assert(relf(q, 0x10000) == 0 && relf(r, 0x10000) == 0 && relf(p, 0x10000) == 0);
+
+    /* (c) mprotect a page in the middle, then free ONLY the split-off page: the page really goes
+     * back to the pool (first-fit hands it out again) and neither the rest of the mapping nor a
+     * neighbouring flexible mapping changes.  With the old split the freed page is the mapping's
+     * FIRST page, so the next map aliases it and the new bytes land in m. */
+    unsigned char *m = NULL, *nb = NULL, *re = NULL;
+    assert(mapf((void **)&m, 0x20000, 3, 0) == 0 && m);
+    for (uint64_t i = 0; i < 0x20000; ++i) m[i] = (unsigned char)(i * 3u + 9u);
+    assert(mapf((void **)&nb, PG, 3, 0) == 0 && nb);
+    memset(nb, 0x3C, PG);
+    assert(protf(m + PG, PG, 1) == 0);
+    assert(relf(m + PG, PG) == 0);                     /* the split-off middle page only */
+    assert(mapf((void **)&re, PG, 3, 0) == 0 && re);
+    memset(re, 0x77, PG);
+    for (uint64_t i = 0; i < PG; ++i) {
+        assert(m[i] == (unsigned char)(i * 3u + 9u));
+        assert(nb[i] == 0x3C);
+    }
+    assert(relf(re, PG) == 0);
+    assert(relf(m, PG) == 0 && relf(m + PG + PG, 0x20000 - 3 * PG) == 0);
+    assert(relf(nb, PG) == 0);
+
+    /* (d) a host write through the alias into the RIGHT piece after a split lands at the right
+     * guest address (and the left piece is untouched). */
+    unsigned char *h = NULL;
+    assert(mapf((void **)&h, 0x20000, 3, 0) == 0 && h);
+    memset(h, 0, 0x20000);
+    assert(protf(h + 0x8000, PG, 1) == 0);             /* three pieces: 0x8000 | PG | 0x8000 */
+    unsigned char pat[0x4000];
+    memset(pat, 0x5A, sizeof pat);
+    assert(runtime_memory_write_backing((uintptr_t)h + 0xC000, pat, sizeof pat) == 1);
+    for (unsigned i = 0; i < sizeof pat; ++i) {
+        assert(h[0xC000 + i] == 0x5A);                 /* right piece: the write landed here */
+        assert(h[i] == 0);                             /* left piece untouched */
+    }
+    assert(protf(h + 0x8000, PG, 3) == 0);
+    assert(relf(h, 0x20000) == 0);
+
+    printf("PASS: split_at keeps phys of the right piece for FLEXIBLE as well - the left half "
+           "survives a right-half munmap, a new map never aliases it, the split-off page is handed "
+           "out again and neither the rest of the mapping nor the neighbour changes, and a host "
+           "write through the alias lands in the right piece\n");
+#endif
+}
+
 int main(int argc,char **argv) {
+    /* EXMBO_GUEST_MXCSR (src/runtime_thread.c): unset is the console's 0x9fc0, another value is
+     * taken as hex, and 0 (or an empty value) keeps the host's. probe.c advertises exact FP only
+     * for the console's value, because the stubs are SQRTSS/DIVSS under the guest's MXCSR. */
+    assert(runtime_guest_mxcsr_value(NULL)==RUNTIME_GUEST_MXCSR_CONSOLE);
+    assert(runtime_guest_mxcsr_value("9fc0")==RUNTIME_GUEST_MXCSR_CONSOLE);
+    assert(runtime_guest_mxcsr_value("9FC0")==RUNTIME_GUEST_MXCSR_CONSOLE);
+    assert(runtime_guest_mxcsr_value("1f80")==0x1f80u);
+    assert(runtime_guest_mxcsr_value("0")==0 && runtime_guest_mxcsr_value("")==0);
     runtime_start(0); assert(runtime_resolve("bzQExy189ZI#libc",0)==0);
     runtime_start(1);
     assert(runtime_resolve("bzQExy189ZI#wrong#module",0)==0);
     assert(runtime_resolve("unknown",0)==0);
+    memory_split_phys_test();
     /* Keys are NID#library for every game; libScePosix shares libkernel's contracts. */
     assert(runtime_resolve("n88vx3C5nW8#libScePosix",0) &&
            runtime_resolve("n88vx3C5nW8#libScePosix",0)==runtime_resolve("n88vx3C5nW8#libkernel",0));
@@ -604,6 +763,7 @@ int main(int argc,char **argv) {
     host_paths();
     guest_paths();
     savedata_paths();
+    music_import();
     puts("PASS: callback lifecycle, guard ABI, mutex errors, shared direct memory, memory primitives, resolver scope");
     puts("PASS: direct memory above the old 4096-block table");
     return 0;

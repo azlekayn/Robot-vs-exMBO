@@ -23,6 +23,7 @@
 #include "core/libraries/np/np_retry_policy.h"
 #include "core/libraries/np/np_matching2/np_matching2_pending.h"
 #include "compat_gate.h"
+#include "runtime_host_api.h" // runtime_deterministic_fp (#9): advertise exact FP only if rewritten
 #include "core/libraries/np/np_matching2/np_matching2_signaling.h"
 #include "core/libraries/np/np_signaling/np_signaling_stubs.h"
 #include "shadnet.pb.h"
@@ -40,6 +41,10 @@ struct PendingRequest {
     bool a_variant = false;
     OrbisNpMatching2RequestCallback request_cb = nullptr;
     void* request_cb_arg = nullptr;
+    // The game-plane floor the server published at sign-in, captured when the request is submitted
+    // (ShadNetClient::GetServerMinCompat). The room check judges this build against what the
+    // server said, not against a compile-time constant (review 5, finding 1).
+    u32 server_min_compat = 0;
 };
 
 struct MmClientState {
@@ -175,42 +180,61 @@ void DispatchRequestComplete(const PendingRequest& pr, ShadNet::ErrorType error,
 
     s32 error_code = (error == ShadNet::ErrorType::NoError) ? 0 : static_cast<s32>(error);
 
-    // Mixed-version refusal at join (compat_gate.h). The reply that carries the room also carries
-    // every member's advertised game-plane capabilities; if any of them lacks the ordered input
-    // plane (0 bits = an older build that sends nothing), the room cannot start: an rc12 peer's
-    // datagrams have no ordinal and an rc13 receiver would append them at the wrong seat. Fail
-    // the request here, before any room state is built, with a message the player can act on.
+    // Mixed-version refusal at join/create (compat_gate.h). The reply that carries the room also
+    // carries every member's advertised game-plane capabilities; if any of them lacks the ordered
+    // input plane (0 bits = an older build that sends nothing) the room cannot start: that peer's
+    // datagrams have no ordinal. The exact-FP bit is a peer capability, so a member that disagrees
+    // with this build about it is refused too (an rc13 peer, this build with the rewrite off): the
+    // two would not compute the console's 1/x and 1/sqrt(x) the same way. Fail the request here,
+    // before any room state is built, with a message the player can act on.
+    //
+    // This check fails CLOSED: a reply without details(), or a details() whose member list is
+    // empty, is refused rather than skipped - "nothing says otherwise" is not agreement. The
+    // creator's own reply names only itself, so its real check is the member-joined path below,
+    // and the server applies the same equality at join (gvnet_server.cpp CmdJoinRoom).
     if (error == ShadNet::ErrorType::NoError &&
         (pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_CREATE_JOIN_ROOM ||
          pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_CREATE_JOIN_ROOM_A ||
          pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_JOIN_ROOM ||
          pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_JOIN_ROOM_A)) {
-        shadnet::JoinRoomReply join;
-        if (join.ParseFromString(ExtractProtoBytes(body)) && join.has_details()) {
-            ShadNetCompat::Room room;
-            room.min_compat = join.details().min_compat();
-            // A server that predates the field publishes no minimum (0) and no member bits: it
-            // cannot vouch for the room, so only a server that declares the requirement is
-            // enforced here. An rc13 server always sets it.
-            if (room.min_compat != 0) {
-                for (const auto& m : join.details().members()) {
-                    room.members.push_back(m.compat_bits());
-                }
+        const std::string proto = ExtractProtoBytes(body);
+        shadnet::CreateJoinRoomResponse details;
+        bool have_details = false;
+        if (pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_CREATE_JOIN_ROOM ||
+            pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_CREATE_JOIN_ROOM_A) {
+            shadnet::CreateRoomReply reply;
+            have_details = reply.ParseFromString(proto) && reply.has_details();
+            if (have_details) details = reply.details();
+        } else {
+            shadnet::JoinRoomReply reply;
+            have_details = reply.ParseFromString(proto) && reply.has_details();
+            if (have_details) details = reply.details();
+        }
+        ShadNetCompat::Room room;
+        ShadNetCompat::Verdict verdict = ShadNetCompat::Verdict::kNoMemberDetails;
+        if (have_details) {
+            room.min_compat = details.min_compat();
+            for (const auto& m : details.members()) {
+                room.members.push_back(m.compat_bits());
             }
-            const ShadNetCompat::Verdict verdict =
-                ShadNetCompat::Check(ShadNetCompat::kAll, ShadNetCompat::kServerMinimum, room);
-            if (!ShadNetCompat::Allowed(verdict)) {
-                LOG_ERROR(Lib_NpMatching2, "Room refused: {}", ShadNetCompat::Message(verdict));
-                std::printf("Online: %s\n", ShadNetCompat::Message(verdict));
-                std::fflush(stdout);
-                if (sanctuary_net_diag_enabled()) {
-                    sanctuary_net_diag_event("matching", "compat_refused",
-                                             (std::string("\"reason\":\"") +
-                                              ShadNetCompat::Message(verdict) + "\"")
-                                                 .c_str());
-                }
-                error_code = static_cast<s32>(ShadNet::ErrorType::InvalidInput);
+            // What this server reported at sign-in, not kServerMinimum (review 5, finding 1): the
+            // sign-in floor is the same server's minimum. Login guarantees it is non-zero.
+            verdict = ShadNetCompat::Check(
+                ShadNetCompat::Advertised(runtime_deterministic_fp() != 0),
+                pr.server_min_compat, room);
+        }
+        if (!ShadNetCompat::Allowed(verdict)) {
+            // Name the side that lacks a bit, and this build's own reason when it is ours.
+            const std::string why = ShadNetCompat::Message(
+                verdict, runtime_deterministic_fp_reason());
+            LOG_ERROR(Lib_NpMatching2, "Room refused: {}", why);
+            std::printf("Online: %s\n", why.c_str());
+            std::fflush(stdout);
+            if (sanctuary_net_diag_enabled()) {
+                sanctuary_net_diag_event("matching", "compat_refused",
+                                         (std::string("\"reason\":\"") + why + "\"").c_str());
             }
+            error_code = static_cast<s32>(ShadNet::ErrorType::InvalidInput);
         }
     }
 
@@ -480,6 +504,32 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
 
     switch (event) {
     case ORBIS_NP_MATCHING2_ROOM_EVENT_MEMBER_JOINED: {
+        // The creator side of the symmetric exact-FP check. The member-joined notification carries
+        // the joining player's advertised bits (MatchingRoomMemberData.compat_bits, already on the
+        // wire), so a creator refuses a member whose arithmetic mode differs instead of trusting
+        // the server to. The server applies the same equality at join (gvnet_server.cpp
+        // CmdJoinRoom) - this closes "the creator checks only itself" when an older server does
+        // not. A mismatch tears the room down before any game traffic: the same decision the
+        // joiner reaches from its own Check() on the join reply.
+        if (member_id && member_id != ctx->my_member_id) {
+            const ShadNetCompat::Verdict peers = ShadNetCompat::PeersAgree(
+                ShadNetCompat::Advertised(runtime_deterministic_fp() != 0),
+                {n.member_compat_bits});
+            if (!ShadNetCompat::Allowed(peers)) {
+                const std::string why = ShadNetCompat::Message(peers);
+                LOG_ERROR(Lib_NpMatching2, "Room refused: {}", why);
+                std::printf("Online: %s\n", why.c_str());
+                std::fflush(stdout);
+                if (sanctuary_net_diag_enabled()) {
+                    sanctuary_net_diag_event(
+                        "matching", "compat_refused",
+                        (std::string("\"reason\":\"") + why + "\"").c_str());
+                }
+                QueueMatching2DeadForRoomPeers(*ctx, room_id,
+                                               static_cast<s32>(ShadNet::ErrorType::InvalidInput));
+                return;
+            }
+        }
         MemberCache mc{};
         OrbisNpMatching2RoomGroup group{};
         bool have_group = false;
@@ -1257,8 +1307,9 @@ s32 MmSubmitRequest(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2RequestId 
      * can answer between SubmitRequest() returning and the old code's pending insertion; the
      * reply then found an empty table, was dropped, and the game waited forever. */
     const u64 pkt_id = client->ReservePacketId();
-    const PendingRequest request{ctx_id,        req_id,       req_event, a_variant,
-                                 request_cb.callback, request_cb.arg};
+    PendingRequest request{ctx_id,        req_id,       req_event, a_variant,
+                           request_cb.callback, request_cb.arg};
+    request.server_min_compat = client->GetServerMinCompat();
     const bool queued = Detail::SubmitRegistered(
         g_mm.pending, g_mm.pending_mutex, pkt_id, request, [&](u64 id) {
             return client->SubmitRequestWithId(static_cast<ShadNet::CommandType>(cmd), id, payload);

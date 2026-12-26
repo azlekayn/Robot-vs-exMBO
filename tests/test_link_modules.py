@@ -46,7 +46,7 @@ class LinkAddressTests(unittest.TestCase):
         # The main module only needs the identity and the procparam program header; the linked
         # module one load segment. Nothing here is a real game binary.
         main = dict(identity=lambda name: ('fixture', ('libc', 1), ('libc', 1)),
-                    ph=[dict(type=0x61000001, vaddr=256)])
+                    ph=[dict(type=0x61000001, vaddr=256)], tags={})
         libc = dict(elf=b'\xc3',
                     ph=[dict(type=1, vaddr=0, memsz=4096, filesz=1, offset=0, flags=5)],
                     tags={}, symbols=[], relocs=[], sha256='fixture')

@@ -425,6 +425,23 @@ static void test_no_roster(void) {
           "the refusal names the roster");
 }
 
+/* v3: two peers with a different input delay (generated serial) at the same consumed frame agree. */
+static uint32_t object_digest(uint32_t generated, uint8_t consumed) {
+    runtime_desync_test_reset();
+    runtime_desync_test_enable();
+    const uint64_t impl[4] = {0, (uint64_t)(uintptr_t)&consumed, (uint64_t)(uintptr_t)&generated, 0};
+    runtime_desync_check_frame(120, 120, (uintptr_t)impl, 0, 1);
+    ExmboDesyncSample s = {0};
+    check(runtime_desync_tx_next(&s) && s.frame_lo == 120, "a sample with an input object is sent");
+    return s.hash32;
+}
+
+static void test_input_delay_not_hashed(void) {
+    const uint32_t digest = object_digest(125, 120);
+    check(digest == object_digest(126, 120), "a different input delay is not a mismatch");
+    check(digest != object_digest(125, 121), "a different consumed frame is one");
+}
+
 /* R2 round 2: the title tags the field's stability claim is based on. */
 static void test_title_tags(void) {
     check(runtime_desync_test_title_tag("CUSA18683") == 0x47, "title tag CUSA18683 = 0x47");
@@ -481,6 +498,7 @@ int main(void) {
     test_refusal_reasons();
     test_no_roster();
     test_title_tags();
+    test_input_delay_not_hashed();
     test_forced_mismatch();
     if (g_failures) {
         printf("desync-check-test: FAIL (%d)\n", g_failures);

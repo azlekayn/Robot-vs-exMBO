@@ -14,6 +14,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "host_export.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -47,6 +49,16 @@ void runtime_report(void);
 
 /* src/probe.c: starts run.py again and ends this process (the in-game settings menu). */
 void runtime_restart(void);
+
+/* src/probe.c: 1 when the loader replaced the console's RCPPS/RSQRTPS approximations with exact
+ * 1/x and 1/sqrt(x) (#9), so the guest's FP results do not depend on the host CPU. The peer gate
+ * advertises the deterministic-FP compat bit only when this is 1. */
+EXMBO_HOST_EXPORT int runtime_deterministic_fp(void);
+
+/* src/probe.c: when runtime_deterministic_fp() is 0, why the rewrite did not run, in words for the
+ * peer-gate refusal (unproven sites, EXMBO_DETERMINISTIC_FP=0, an MXCSR override, a table that does
+ * not match the image, or a site the stubs cannot express). "" when the bit is on. */
+EXMBO_HOST_EXPORT const char *runtime_deterministic_fp_reason(void);
 
 #ifdef __cplusplus
 }

@@ -243,6 +243,9 @@ def link(game, out, module_names=DEFAULT_MODULES, *, lower=None):
         table.append(dict(file=filename, base=base, size=modsize, init=base + m['tags'].get(12, 0),
                           eh_frame=eh_frame, eh_frame_hdr=eh_frame_hdr,
                           eh_frame_size=eh_frame_size,
+                          # G3PROBE7: DT_FINI is the last code in the module's text (the scanner
+                          # proves everything after .fini/PLT is data). 0 when it has none.
+                          dt_fini=base + m['tags'][13] if 13 in m['tags'] else 0,
                           tls_address=base + tls['vaddr'] if tls else 0, tls_memsz=tls['memsz'] if tls else 0,
                           tls_filesz=tls['filesz'] if tls else 0, tls_module=module_id,
                           tls_relocations=tls_relocations, exports=count, sha256=m['sha256']))
@@ -266,7 +269,11 @@ def link(game, out, module_names=DEFAULT_MODULES, *, lower=None):
         raise ValueError('unsupported eboot TLS layout')
     procparam = next(p for p in main['ph'] if p['type'] == 0x61000001)
     executable_unwind = unwind_sections(image, 0, main['ph'])
-    module_rows = [tuple(t[field] for field in boot_linked.MODULE6_FIELDS) for t in table]
+    # G3PROBE7: the executable's DT_FINI. Everything after .fini and its PLT is data on this
+    # layout (measured: .fini ends at 0xb8f3fc, 944 16-byte jmp cells to 0xb92f00 = .rodata), so
+    # the scanner can prove the encodings in .rodata are not code instead of calling them unproven.
+    executable_dt_fini = main['tags'].get(13, 0)
+    module_rows = [tuple(t[field] for field in boot_linked.MODULE7_FIELDS) for t in table]
     if len(image) % PS4_PAGE:
         image.extend(bytes(PS4_PAGE - len(image) % PS4_PAGE))
     with (out / 'boot-linked.bin').open('wb') as f:
@@ -275,7 +282,8 @@ def link(game, out, module_names=DEFAULT_MODULES, *, lower=None):
         boot_linked.write_header(
             f, size=len(image), entry=entry, nsegments=len(segments), nrelocs=len(relocs),
             nimports=len(names), flags=flags, procparam=procparam['vaddr'],
-            tls=main_tls_values, modules=module_rows, unwind=executable_unwind)
+            tls=main_tls_values, modules=module_rows, unwind=executable_unwind,
+            dt_fini=executable_dt_fini)
         f.write(boot_linked.BINDING_COUNT.pack(len(bindings)))
         for binding in bindings:
             f.write(boot_linked.BINDING.pack(*binding))

@@ -252,14 +252,34 @@ def drop_derived(environ):
         environ.pop(name, None)
 
 
+def menu_confirm_swapped(ini):
+    """Whether exmbo.ini asks circle to confirm (Controls, "Menu confirmation").
+
+    The launcher writes "0"/"1", but a hand-edited ini or `--set menu_confirm_swap=circle` can
+    hold any spelling the launcher's own ini reader accepts (launcher-rust/src/core/ini.rs), and
+    the older `menu_confirm` alias counts when the primary key is absent: the same file must mean
+    the same thing to the launcher and to the game."""
+    text = ini.get('menu_confirm_swap')
+    if text is None:
+        text = ini.get('menu_confirm')
+    return str(text if text is not None else '').strip().lower() in ('1', 'circle', 'swapped', 'true', 'yes', 'on')
+
+
 def startup_environment(ini, caller_env=()):
     """The EXMBO_* values run.py exports from exmbo.ini at this start, minus the ones the caller
-    set (an explicit EXMBO_* in the environment is an A/B test and wins). run.py puts these names
-    in EXMBO_DERIVED, so "Apply and restart" derives them again from the ini instead of keeping
-    the previous launch's values; the in-game menu writes `vertical_sync` beside `vsync` for the
-    same reason."""
+    set (an explicit EXMBO_* in the environment is an A/B test and wins; the launcher itself sends
+    none of these, so its saved ini choice is what applies). run.py puts these names in
+    EXMBO_DERIVED, so "Apply and restart" derives them again from the ini instead of keeping the
+    previous launch's values; the in-game menu writes `vertical_sync` beside `vsync` for the same
+    reason."""
     values = {'EXMBO_VSYNC': '1' if ini.get('vertical_sync') == '1' else '0'}
     # Empty is the driver default ("Automatic" in the launcher): never export it.
     if ini.get('no_msaa') in ('0', '1'):
         values['EXMBO_NO_MSAA'] = ini['no_msaa']
+    # Menu confirmation (Controls, "Circle confirms, Cross cancels"): the runtime answers the
+    # game's sceSystemServiceParamGetInt(1000) with it, and the game draws its menus the way a
+    # real console of that region does (an Asia PS4 reports circle). Unset is cross, the answer
+    # before the option was wired, so only the swapped choice is exported.
+    if menu_confirm_swapped(ini):
+        values['EXMBO_MENU_CONFIRM_SWAP'] = '1'
     return {name: value for name, value in values.items() if name not in caller_env}

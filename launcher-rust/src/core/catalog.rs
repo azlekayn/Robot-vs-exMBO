@@ -163,6 +163,7 @@ pub static SETTINGS: &[Setting] = &[
     app("desktop_integration", Flag, Bool(true), None),
     app("user_dir", Kind::Text, Text(""), env("EXMBO_USER_DIR", "")),
     app("mods_dir", Kind::Text, Text(""), env("EXMBO_MODS_DIR", "")),
+    app("music_dir", Kind::Text, Text(""), env("EXMBO_MUSIC_DIR", "")),
     app(
         "mods_enabled",
         Flag,

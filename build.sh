@@ -496,7 +496,13 @@ if [[ ${1:-} == --test ]]; then
         "CloseSplitEpisodes();" \
         "DrainStateHashSends();" \
         "runtime_desync_rx(" \
-        "sanctuary_net_diag_battle_frame()"; do
+        "sanctuary_net_diag_battle_frame()" \
+        "SendInputNackFor(" \
+        "SendRelayInputNack(" \
+        "HandleRelayInputNack(" \
+        "P2PInputWire::IsNackBody(" \
+        "relay_core.PrepareControlSend(" \
+        "EmitRelayControl();"; do
         grep -qF "$call" "$OUT/p2p_sockets_nocomment.cpp" || {
             echo "p2p_sockets.cpp lost the split/desync call: $call" >&2; exit 1; }
     done
@@ -538,6 +544,16 @@ if [[ ${1:-} == --test ]]; then
         tests/p2p_input_wire_test.cpp -o $OUT/p2p-input-wire-test
     echo "== test: p2p-input-wire-test"
     $OUT/p2p-input-wire-test
+    # The relay-only reverse channel (rc14): a relay-carried 4-byte NACK and its relayed answer,
+    # through the production relay core, the real ordered channel and the real wire builders. The
+    # 2 s blackout case must recover exactly once and in order, the rc13 reverse path (direct NACK)
+    # must stay stuck at the gap and go fatal, and every malformed control body, unknown channel,
+    # wrong relay, expired ordinal and budget case must be refused by name.
+    "$CXX" -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread \
+        -Igpu/bbnet/shadps4/core/libraries/network \
+        tests/p2p_relay_nack_test.cpp -o $OUT/p2p-relay-nack-test
+    echo "== test: p2p-relay-nack-test"
+    $OUT/p2p-relay-nack-test
     # Mixed-version refusal (compat_gate.h): the rc12-style peer (0 bits) that joins an rc13 room
     # must be refused with a readable message, and nothing may be appended to any seat.
     "$CXX" -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread \
@@ -573,16 +589,24 @@ if [[ ${1:-} == --test ]]; then
     $OUT/shadnet-socket-handle-test
     "$CXX" -std=c++20 -O2 -g -Wall -Wextra -Werror -Isrc tests/test_vag.cpp -o $OUT/vag-test
     $OUT/vag-test
+    # rc14 readback decisions: the stale serve order, the drop-before-free write-back, first-copy
+    # priming (every first copy, the =0 toggle) and the battle-start diagnostics cooldown
+    # (header-only, no device).
+    for policy_test in readback-queue readback-policy diag-policy; do
+        "$CXX" -std=c++20 -O2 -g -Wall -Wextra -Werror -Igpu/shadps4 \
+            tests/test_${policy_test//-/_}.cpp -o $OUT/$policy_test-test
+        $OUT/$policy_test-test
+    done
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_runtime.c src/crash_handler.c "${runtime[@]}" "${ngs2[@]}" $OUT/libatrac9.a -lstdc++ -lm "${gpu[@]}" "${libraries[@]}" -o $OUT/runtime-test
     $OUT/runtime-test
-    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -Isrc tests/test_file_mods.c -o $OUT/file-mods-test
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_file_mods.c -o $OUT/file-mods-test
     $OUT/file-mods-test
     # Crash reports for non-fault exits: std::terminate, abort and the frame formatting.
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -I. -Isrc tests/test_crash_handler.c src/crash_handler.c -o $OUT/crash-handler-test
     $OUT/crash-handler-test
     "$CXX" -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Isrc tests/test_crash_terminate.cpp src/crash_handler_cpp.cpp src/crash_handler.c -o $OUT/crash-terminate-test
     $OUT/crash-terminate-test
-    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -Isrc tests/test_app0_layers.c -o $OUT/app0-layers-test
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_app0_layers.c -o $OUT/app0-layers-test
     $OUT/app0-layers-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_sema.c src/crash_handler.c "${runtime[@]}" "${ngs2[@]}" $OUT/libatrac9.a -lstdc++ -lm "${gpu[@]}" "${libraries[@]}" -o $OUT/sema-test
     $OUT/sema-test
@@ -625,6 +649,15 @@ if [[ ${1:-} == --test ]]; then
         $OUT/runtime_rollback_diag_test.o $OUT/runtime_smart_delay_test.o \
         $OUT/runtime_desync_check_test.o -o $OUT/net-diag-test
     tests/run-net-diag-test.sh $OUT/net-diag-test
+    # The window-close exit ends a stuck process with the code it was given, running no handler.
+    "$CXX" -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread \
+        tests/test_exit_deadline.cpp gpu/shim/sanctuary_exit.cpp -o $OUT/exit-deadline-test
+    exit_rc=0; exit_out=$(timeout 10 $OUT/exit-deadline-test --now) || exit_rc=$?
+    [ "$exit_rc" = 7 ]
+    [ -z "$exit_out" ]
+    exit_rc=0; exit_out=$(timeout 10 $OUT/exit-deadline-test --deadline) || exit_rc=$?
+    [ "$exit_rc" = 9 ]
+    [ -z "$exit_out" ]
     # The smart-delay store's page write-permission parser, on real host pages.
     [ "$($OUT/net-diag-test --guest-writable)" = "guest-writable-ok" ]
     # Connection-aware input delay: back-pointer verification, raise-only bounds and refusals.
@@ -658,7 +691,18 @@ if [[ ${1:-} == --test ]]; then
     $OUT/isa-emulate-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -c src/isa_rewrite.c -I. -Isrc -o $OUT/isa_rewrite.o
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -mbmi -mlzcnt -I. -Isrc tests/test_isa_stub.c $OUT/isa_rewrite.o $OUT/isa_emulate.o -o $OUT/isa-stub-test
+    # The fixture covers every record shape the scanners emit (including the widened short branch
+    # and the chained pair whose STUB_ONLY partner carries no relocation). The table for the real
+    # image is never committed -- it is the game's own instructions, and CONTRIBUTING says anything
+    # that reads game data does it at run time from the player's dump -- so it is generated by
+    # tests/test_isa_rewrite.py from out/boot-linked.bin and also loaded here when it is present.
     $OUT/isa-stub-test tests/data/isa_fixture.bin
+    if [ -f $OUT/isa-rewrite.bin ]; then
+        $OUT/isa-stub-test --loads $OUT/isa-rewrite.bin
+    else
+        echo "ISA: SKIP: the real table was not loaded: no $OUT/isa-rewrite.bin (the player's own" \
+             "dump; python3 -m unittest discover -s tests -p test_isa_rewrite.py generates and loads it)"
+    fi
     ninja -C $OUT/gpu settings-keep-test >> $OUT/gpu-build.log 2>&1 && (cd "$OUT" && gpu/settings-keep-test)
     ninja -C $OUT/gpu no-msaa-test >> $OUT/gpu-build.log 2>&1 && $OUT/gpu/no-msaa-test
 fi

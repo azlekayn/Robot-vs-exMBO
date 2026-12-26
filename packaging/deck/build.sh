@@ -59,6 +59,9 @@ install -d "$share/tools"
 install -m755 tools/gvnet-start.sh tools/online.sh "$share/tools/"
 install -m755 run.sh run.py LICENSE README.md THIRD-PARTY-NOTICES.txt "$share/"
 cp -r scripts patches "$share/"
+# shellcheck source=python/stage.sh
+source packaging/deck/python/stage.sh
+stage_python_modules "$PWD" "$share" || exit 1
 cp -r assets/glyphs "$share/assets/" 2>/dev/null || true
 # Trophy names/descriptions are generated from the user dump; only ship the directory if it exists.
 [[ -d assets/trophies ]] && cp -r assets/trophies "$share/assets/" 2>/dev/null || true

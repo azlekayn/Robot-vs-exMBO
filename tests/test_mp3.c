@@ -73,6 +73,35 @@ int main(int argc, char **argv) {
     r=run(ctx,instance,mp3,size,small,sizeof(small),multi,&stream,NULL);
     assert(r==RESULT_NOT_ENOUGH_ROOM && stream.output_written==0 && stream.input_consumed==(int32_t)frame_size_of(mp3));
 
+    /* 44.1 to 48 kHz, one frame per job as the game's music import: a reset job, then a rate job before each. */
+    end=job_control(batch,instance,UINT64_C(1)<<13,control,0,control,sizeof(control),NULL);
+    assert(ajm_batch_start(ctx,batch,(uint32_t)(end-batch),0,NULL,&id)==0 && ajm_batch_wait(ctx,id,0,NULL)==0);
+    struct { float ratio; uint32_t flags; } rate={44100.0f/48000.0f,0};
+    uint32_t at=0, got=0;
+    memset(pcm,0,sizeof(pcm));
+    while (at<size) {
+        uint32_t frame_bytes=(uint32_t)frame_size_of(mp3+at);
+        int32_t answer[2]={-1,-1};
+        end=job_control(batch,instance,UINT64_C(0x8001),&rate,8,answer,8,NULL);
+        assert(ajm_batch_start(ctx,batch,(uint32_t)(end-batch),0,NULL,&id)==0 && ajm_batch_wait(ctx,id,0,NULL)==0 && !answer[0]);
+        r=run(ctx,instance,mp3+at,frame_bytes,pcm+got*2,0x4800,UINT64_C(0x800000000001),&stream,NULL);
+        assert(!r && stream.input_consumed==(int32_t)frame_bytes);
+        at+=frame_bytes; got+=(uint32_t)stream.output_written/4;
+    }
+    if (got<24000 || got>24001) { printf("rate: %u samples\n",got); return 1; } /* still 0.5 s; the float ratio is a little below 0.91875 */
+    int crossings=0; peak=0;
+    for (uint32_t i=2400;i<21600;++i) { /* 0.4 s of 440 Hz: 352 zero crossings, no jump between frames */
+        crossings+=(pcm[i*2]<0)!=(pcm[i*2-2]<0);
+        assert(abs(pcm[i*2]-pcm[i*2-2])<=2763*0.06+3);
+        if (pcm[i*2]>peak) peak=pcm[i*2];
+    }
+    assert(crossings>=351 && crossings<=353 && peak>=2740 && peak<=2780);
+    rate.ratio=0;
+    int32_t refused[2]={0,0};
+    end=job_control(batch,instance,UINT64_C(0x8001),&rate,8,refused,8,NULL);
+    assert(ajm_batch_start(ctx,batch,(uint32_t)(end-batch),0,NULL,&id)==0 && ajm_batch_wait(ctx,id,0,NULL)==0);
+    assert(refused[0]==RESULT_INVALID_PARAMETER);
+
     /* Garbage is a codec error result, not a crash. */
     static const unsigned char junk[512]={0x12,0x34};
     r=run(ctx,instance,junk,sizeof(junk),pcm,sizeof(pcm),UINT64_C(1)<<47,&stream,NULL);

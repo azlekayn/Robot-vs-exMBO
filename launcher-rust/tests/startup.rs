@@ -4,9 +4,9 @@
 use std::ffi::OsString;
 use std::path::Path;
 
+use exmbo_launcher::core::build_info::BuildInfo;
 use exmbo_launcher::core::i18n::{launcher_language, tr};
 use exmbo_launcher::core::paths::Paths;
-use exmbo_launcher::core::release::ReleaseId;
 use exmbo_launcher::core::settings::{app_defaults, Settings};
 use exmbo_launcher::startup::{
     apply_game_options, confirm_window, log_failure, prepare_window, route, route_on, start, Route,
@@ -139,14 +139,18 @@ const LAUNCHER: &str = env!("CARGO_BIN_EXE_exmbo-launcher");
 
 #[test]
 fn version_prints_the_name_and_the_version() {
+    // The release is the port folder's version.txt, the one the bar shows, not the crate version
+    // (0.7.3 up to rc13). The folder is named, so the test also holds with the target elsewhere.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let out = std::process::Command::new(LAUNCHER)
         .arg("--version")
+        .env("EXMBO_PORT_DIR", root)
         .output()
         .unwrap();
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        format!("Robot vs exMBO {}", ReleaseId::this().plain())
+        format!("Robot vs exMBO {}", BuildInfo::current(Some(root)).release)
     );
 }
 

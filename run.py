@@ -148,12 +148,27 @@ def parse_cpu_features(output):
     return []
 
 
+def deterministic_fp_wanted(env):
+    """EXMBO_DETERMINISTIC_FP: exact 1/x and 1/sqrt(x) for the console's RCP/RSQRT sites (#9).
+
+    Mirrors `cpu_deterministic_fp_policy`: unset, empty, 1, on, true and auto mean on; every other
+    value means off, so a typo never silently turns the rewrite on. The exact sites are not a CPU
+    feature the host can lack: Intel and AMD both have RCP/RSQRT but compute different bits."""
+    value = env.get('EXMBO_DETERMINISTIC_FP')
+    if not value:
+        return True
+    return value in ('1', 'on', 'true', 'auto')
+
+
 def isa_rewrite_wanted(missing, env):
-    """EXMBO_ISA_REWRITE=1 forces the ISA rewrite table, 0 disables it; otherwise the CPU decides."""
+    """EXMBO_ISA_REWRITE=1 forces the ISA rewrite table, 0 disables it; otherwise the CPU decides
+    (a missing instruction set, or the exact RCP/RSQRT sites every host must rewrite alike)."""
     policy = env.get('EXMBO_ISA_REWRITE')
-    if policy in ('0', '1'):
-        return policy == '1'
-    return bool(missing)
+    if policy == '0':
+        return False
+    if policy == '1':
+        return True
+    return bool(missing) or deterministic_fp_wanted(env)
 
 
 def run_script(name, *args, capture=False, check=True):
@@ -344,12 +359,26 @@ def write_json(path, value):
     os.replace(temporary, path)
 
 
+# The table's own header magic (scripts/isa_rewrite.py); the loader understands only this one, so a
+# table left by an older build must be rewritten rather than handed to it.
+ISA_TABLE_MAGIC = b'G3ISA4\0\0'
+
+
+def isa_table_is_current(path):
+    """True when `path` starts with the table magic this build's loader reads."""
+    try:
+        with open(path, 'rb') as table:
+            return table.read(len(ISA_TABLE_MAGIC)) == ISA_TABLE_MAGIC
+    except OSError:
+        return False
+
+
 def prepare_is_current(out, key, isa_wanted):
     if read_json(out / 'prepare-cache.json') != key:
         return False
     if not all(path.is_file() and path.stat().st_size for path in cache_outputs(out)):
         return False
-    if isa_wanted and not (out / 'isa-rewrite.bin').is_file():
+    if isa_wanted and not isa_table_is_current(out / 'isa-rewrite.bin'):
         return False
     return True
 
@@ -591,6 +620,9 @@ def main():
                     print(output, end='', flush=True)
                     if code == 0:
                         isa_args = ['--isa-rewrite', str(out / 'isa-rewrite.bin')]
+                    elif deterministic_fp_wanted(env):
+                        print('WARNING: the exact math step failed, so online rooms will refuse this '
+                              'player ("cannot join room"). Please report this log.', flush=True)
                 stage(positions['Preparing CPU compatibility'], 'Preparing CPU compatibility', isa_stage)
             stage(positions['Reading the content profile'], 'Reading the content profile',
                   lambda: run_script('content_profile.py', game, '--out', out,
@@ -694,9 +726,11 @@ def main():
             env['EXMBO_VBLANK_HZ'] = '60'
             derived.append('EXMBO_VBLANK_HZ')
         # Startup switches the launcher keeps in exmbo.ini as well, so a direct run.sh start
-        # follows them: V-Sync (vertical_sync, which the in-game menu writes too) and Game MSAA
-        # (no_msaa; vk_instance.cpp reads EXMBO_NO_MSAA, the driver's default when it is unset).
-        # The shim reads EXMBO_VSYNC. An explicit one in the caller's environment still wins.
+        # follows them: V-Sync (vertical_sync, which the in-game menu writes too), Game MSAA
+        # (no_msaa; vk_instance.cpp reads EXMBO_NO_MSAA, the driver's default when it is unset)
+        # and Menu confirmation (menu_confirm_swap; runtime_services.c answers the game's
+        # sceSystemServiceParamGetInt(1000) with it). The shim reads EXMBO_VSYNC. An explicit one
+        # in the caller's environment still wins.
         for key, value in graphics_options.startup_environment(port_api.read_ini(env['EXMBO_CONFIG']),
                                                                caller_env).items():
             env[key] = value
@@ -732,6 +766,8 @@ def main():
         # Robot-vs-exMBO-data (net-diag and caches then stayed there). Hand the re-homed
         # folder to the probe and the GPU library; a deliberate non-legacy GPU folder stays.
         env['EXMBO_USER_DIR'] = str(user_dir)
+        # The MP3s for the game's own BGM import; no such folder means no import device.
+        env.setdefault('EXMBO_MUSIC_DIR', str(Path(data / 'music').resolve()))
         gpu_dir = migrate.rehome_legacy_user_dir(
             Path(env.get('EXMBO_GPU_USER_DIR', user_dir)), data
         ).resolve()

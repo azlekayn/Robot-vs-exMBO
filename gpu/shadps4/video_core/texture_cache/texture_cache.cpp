@@ -35,6 +35,9 @@ namespace VideoCore {
 
 static constexpr u64 PageShift = 12;
 static constexpr u64 NumFramesBeforeRemoval = 32;
+// sanctuary (rc14): the battle-start diagnostics burst (NoteBattleStart): 5 s, bounded lines.
+static constexpr unsigned DiagBurstLines = 400;
+static constexpr std::int64_t DiagBurstNs = 5'000'000'000;
 
 TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& scheduler_,
                            Vulkan::Runtime& runtime_, AmdGpu::Liverpool* liverpool_,
@@ -47,6 +50,12 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
     std::printf("GPU: deferred image readback %s (64 copies, 64 MiB pending limit)%s\n",
                 deferred_readbacks ? "enabled" : "disabled",
                 stale_readbacks ? "; CPU reads use the previous frame's copy" : "");
+    if (stale_readbacks) {
+        std::printf("GPU: publish first copies before the fence %s%s\n",
+                    prime_readbacks ? "enabled" : "disabled",
+                    prime_readbacks ? " (EXMBO_READBACK_PRIME=0 turns it off)"
+                                    : " by EXMBO_READBACK_PRIME=0");
+    }
 
     u32 max_samplers = instance.GetMaxSamplerAllocationCount();
     trigger_gc_samplers = max_samplers * 3 / 4;
@@ -82,6 +91,8 @@ TextureCache::~TextureCache() {
         std::scoped_lock lock{readback_mutex};
         RetireReadbacks();
     }
+    // Last chance for markers swallowed by the cooldown (a battle right before the game exited).
+    ReportIgnoredMarkers();
 }
 
 template <bool track>
@@ -98,14 +109,47 @@ void TextureCache::RetireReadbacks() {
         [this](auto& entry) {
             if (entry.valid) {
                 entry.payload.Invalidate();
-                Core::Memory::Instance()->TryWriteBacking(std::bit_cast<u8*>(entry.address),
-                    entry.payload.mapped, entry.size);
+                const bool written = Core::Memory::Instance()->TryWriteBacking(
+                    std::bit_cast<u8*>(entry.address), entry.payload.mapped, entry.size);
                 if (entry.watched) WatchReadback<false>(entry.address, entry.size);
+                // sanctuary (rc14): the range now has a copy the GPU published; a stale CPU read
+                // of it is served from that copy instead of reading bytes older than the bake.
+                // Only when the copy really reached memory: a failed write-back (the page is gone)
+                // must not mark the range published, or it is never primed again and the next CPU
+                // read gets the pre-bake bytes (the X-33 floor) with nothing to correct it.
+                if (written) published_readbacks.Note(entry.address, entry.size);
                 ++readbacks_completed;
             }
             runtime.GetStagingPool().FreeDeferred(entry.payload);
         });
     has_pending_readbacks.store(pending_readbacks.Bytes() != 0, std::memory_order_release);
+}
+
+// sanctuary (rc14, H2): the pool/alias paths drop an image to reuse its address. Its newest
+// contents exist in VRAM only; downloading them first keeps the next upload at this address from
+// reading the older guest bytes (missing textures, the issue-#2 overlap class). The GC eviction
+// path already did this; these three callers did not. A tiled image is not downloaded (see
+// ImageFreePolicy: untiling needs the TileManager detile pass, which the GC path does not have
+// either) and says so on the burst line.
+void TextureCache::FreeImageDownloading(ImageId image_id, const char* reason) {
+    const auto& image = slot_images[image_id];
+    const bool download = ImageFreePolicy::MustDownload(
+        True(image.flags & ImageFlagBits::GpuModified), True(image.flags & ImageFlagBits::Dirty),
+        image.info.IsTiled());
+    if (download) {
+        DownloadImageMemory(image_id, true);
+    }
+    if (DiagBurstOn() && DiagBurstLine()) {
+        std::printf("Diag alias free: %#llx %llu bytes %s, %s\n",
+                    static_cast<unsigned long long>(image.info.guest_address),
+                    static_cast<unsigned long long>(image.info.guest_size),
+                    download ? "written back to guest memory"
+                             : image.info.IsTiled()
+                                   ? "not written back (tiled: no non-linear download)"
+                                   : "not written back (clean or CPU-dirty)",
+                    reason);
+    }
+    FreeImage(image_id);
 }
 
 bool TextureCache::ResolveReadbacks(VAddr address, u64 size, bool assume_locks,
@@ -138,6 +182,12 @@ bool TextureCache::ResolveReadbacks(VAddr address, u64 size, bool assume_locks,
         SanctuaryStats::Timer readback_timer{SanctuaryStats::t_readback_wait};
         if (const u64 tick = pending_readbacks.RequiredTick(address, size)) {
             ++readbacks_waited;
+            if (DiagBurstOn() && DiagBurstLine()) {
+                std::printf("Diag readback wait: %#llx %llu bytes by %s at tick %llu\n",
+                            static_cast<unsigned long long>(address),
+                            static_cast<unsigned long long>(size), ReadbackSourceName(source),
+                            static_cast<unsigned long long>(tick));
+            }
             waited = !scheduler.IsFree(tick);
             const auto start = diag ? std::chrono::steady_clock::now()
                                     : std::chrono::steady_clock::time_point{};
@@ -226,6 +276,63 @@ void TextureCache::ReportImageCreates() {
     partial_views = 0;
 }
 
+// sanctuary (rc14): the runtime saw the guest's battle arrival phase in its log. A tester log
+// then names the map (the runtime prints the stage data files it opened) and shows, for 5 s,
+// which images FindImage created, which the alias/pool paths dropped after writing back, and
+// which readbacks were queued, primed or waited for.
+void TextureCache::NoteBattleStart() {
+    const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                            .count();
+    // sanctuary (rc14): one burst per arrival, not one per marker. A game that rewrites its phase
+    // line every frame re-armed the burst (and its line budget) forever; the burst and its
+    // cooldown ignore such markers, so the log keeps one window per battle. An expired window that
+    // nothing cleared (no texture-cache event since) does not count as active.
+    const bool burst_active =
+        diag_burst_until_ns.load(std::memory_order_relaxed) > now_ns;
+    if (!DiagBurstPolicy::MayArm(burst_active, now_ns,
+                                 diag_burst_last_arm_ns.load(std::memory_order_relaxed))) {
+        // Counted and reported once (at the next arm, the burst's end, or teardown): two battles
+        // closer together than the cooldown must not vanish from the log (review 6ed018b6, R2).
+        diag_burst_ignored.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    diag_burst_last_arm_ns.store(now_ns, std::memory_order_relaxed);
+    diag_burst_lines.store(DiagBurstLines, std::memory_order_relaxed);
+    diag_burst_until_ns.store(now_ns + DiagBurstNs, std::memory_order_relaxed);
+    std::printf("Texture diagnostics: battle start, %u-line burst over 5 s (image creates, alias "
+                "frees, readbacks)\n", DiagBurstLines);
+    ReportIgnoredMarkers();
+}
+
+// sanctuary (rc14, review 2): the markers DiagBurstPolicy swallowed, as one line with their count.
+void TextureCache::ReportIgnoredMarkers() {
+    if (const unsigned ignored = diag_burst_ignored.exchange(0, std::memory_order_relaxed);
+        ignored != 0) {
+        std::printf("Texture diagnostics: %u battle-start markers ignored (burst active or within "
+                    "the 30 s cooldown)\n", ignored);
+    }
+}
+
+bool TextureCache::DiagBurstLine() {
+    if (diag_burst_until_ns.load(std::memory_order_relaxed) == 0) {
+        return false;
+    }
+    if (diag_burst_lines.load(std::memory_order_relaxed) == 0 ||
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+                .count() > diag_burst_until_ns.load(std::memory_order_relaxed)) {
+        // The line budget is spent or the window closed: end the burst once.
+        if (diag_burst_until_ns.exchange(0, std::memory_order_relaxed) != 0) {
+            std::printf("Texture diagnostics: battle-start burst over\n");
+            ReportIgnoredMarkers();
+        }
+        return false;
+    }
+    diag_burst_lines.fetch_sub(1, std::memory_order_relaxed);
+    return true;
+}
+
 // sanctuary: every copy is recorded first and the GPU is waited for once. A wait per image (as
 // before) left the GPU mostly idle in heavy gameplay, at about 2 FPS.
 void TextureCache::ProcessDownloadImages() {
@@ -235,60 +342,131 @@ void TextureCache::ProcessDownloadImages() {
     if (deferred_readbacks) {
         // Upload workers must finish reading RAM before these pages become inaccessible.
         scheduler.WaitHostCopies();
-        std::scoped_lock readback_lock{readback_mutex};
-        RetireReadbacks();
-        std::unique_lock lock{download_images_mutex};
-        for (const ImageId image_id : download_images) {
-            const auto& image = slot_images[image_id];
-            if (False(image.flags & ImageFlagBits::GpuModified)) continue;
-            const u64 size = u64{image.info.pitch} * image.info.size.height *
-                image.info.size.depth * image.info.resources.layers * (image.info.num_bits / 8);
-            if (!pending_readbacks.CanFit(size)) {
-                ++readbacks_waited;
-                scheduler.Finish();
-                RetireReadbacks();
-            }
-            if (auto copy = RecordImageDownload(image_id)) {
-                if (!pending_readbacks.CanFit(copy->size)) {
+        // sanctuary (rc14, review 2): the prime wait cannot run under readback_mutex.
+        // scheduler.Wait -> Flush -> PopPendingOperations can run a deferred callback on this very
+        // thread (fault_manager -> buffer_cache -> ResolveReadbacks, which locks the same
+        // non-recursive mutex), and holding it also blocked guest-thread readback faults behind a
+        // full GPU drain. So the tick is read under the lock, the lock is dropped for the wait, and
+        // Retire re-locks. The publish still happens inside this EOP/EOS handler, before the fence
+        // that queued the copies is signalled, so the order the H1 fix relies on is unchanged. That
+        // order is the whole guarantee: in stale mode the page is only write-watched, so a guest
+        // read in the unlocked window does not fault or wait; the guest must wait for the fence.
+        u64 prime_tick = 0;
+        unsigned prime_count = 0;
+        {
+            std::scoped_lock readback_lock{readback_mutex};
+            RetireReadbacks();
+            std::unique_lock lock{download_images_mutex};
+            for (const ImageId image_id : download_images) {
+                const auto& image = slot_images[image_id];
+                if (False(image.flags & ImageFlagBits::GpuModified)) continue;
+                const u64 size = DownloadSize(image);
+                if (!pending_readbacks.CanFit(size)) {
+                    ++readbacks_waited;
                     scheduler.Finish();
-                    copy->staging.Invalidate();
-                    Core::Memory::Instance()->TryWriteBacking(
-                        std::bit_cast<u8*>(copy->guest_address), copy->staging.mapped, copy->size);
-                    runtime.GetStagingPool().FreeDeferred(copy->staging);
-                } else {
-                    WatchReadback<true>(copy->guest_address, copy->size);
-                    if (Vulkan::WaitDiagnostics::Enabled()) {
-                        // Which images go back to RAM each frame (the report lists the busiest).
-                        auto* slot = std::ranges::find(readback_images, image.info.guest_address,
-                                                       &ReadbackImageStat::address);
-                        if (slot == readback_images.end()) {
-                            slot = std::ranges::find(readback_images, VAddr{0}, &ReadbackImageStat::address);
-                        }
-                        if (slot != readback_images.end()) {
-                            *slot = {image.info.guest_address, image.info.size.width,
-                                     image.info.size.height, image.info.num_bits, slot->copies + 1,
-                                     slot->cpu_accesses, image.info.pixel_format};
-                        }
+                    RetireReadbacks();
+                }
+                if (auto copy = RecordImageDownload(image_id)) {
+                    // sanctuary (rc14, X-33 missing floor): the first copy of a range is published
+                    // before the guest passes the fence that queued it. Stale mode answers a CPU
+                    // read from the previous copy, and a first copy has none: the guest read zeroes
+                    // for the whole match or flashed black until the queue retired. Later copies
+                    // replace a published one and keep the stale fast path (no wait in steady
+                    // state). Every first copy of the batch is primed: they share one wait below,
+                    // and in stale mode an unprimed one would be served pre-bake bytes outright,
+                    // because a page with a pending copy is only write-watched (see
+                    // ReadbackPrimePolicy, READBACK-REVIEW-6ed018b6.md R3-3).
+                    const bool must_publish = ReadbackServePolicy::MustPublishFirst(
+                        stale_readbacks, published_readbacks.Has(copy->guest_address, copy->size));
+                    const bool prime =
+                        ReadbackPrimePolicy::MayPrime(prime_readbacks, must_publish);
+                    if (!prime && must_publish) {
+                        // Only the toggle can refuse a first copy; that is not a cap.
+                        ++readbacks_prime_disabled;
                     }
-                    pending_readbacks.Push(copy->guest_address, copy->size,
-                        scheduler.CurrentTick(), copy->staging);
-                    has_pending_readbacks.store(true, std::memory_order_release);
-                    ++readbacks_queued;
-                    readbacks_peak_bytes = std::max(readbacks_peak_bytes, pending_readbacks.Bytes());
+                    if (!pending_readbacks.CanFit(copy->size)) {
+                        scheduler.Finish();
+                        copy->staging.Invalidate();
+                        const bool written = Core::Memory::Instance()->TryWriteBacking(
+                            std::bit_cast<u8*>(copy->guest_address), copy->staging.mapped,
+                            copy->size);
+                        runtime.GetStagingPool().FreeDeferred(copy->staging);
+                        // The range holds this copy either way; RetireReadbacks notes queued ones.
+                        if (written) {
+                            published_readbacks.Note(copy->guest_address, copy->size);
+                        }
+                    } else {
+                        WatchReadback<true>(copy->guest_address, copy->size);
+                        if (Vulkan::WaitDiagnostics::Enabled()) {
+                            // Which images go back to RAM each frame (the report lists the busiest).
+                            auto* slot = std::ranges::find(readback_images, image.info.guest_address,
+                                                           &ReadbackImageStat::address);
+                            if (slot == readback_images.end()) {
+                                slot = std::ranges::find(readback_images, VAddr{0}, &ReadbackImageStat::address);
+                            }
+                            if (slot != readback_images.end()) {
+                                *slot = {image.info.guest_address, image.info.size.width,
+                                         image.info.size.height, image.info.num_bits, slot->copies + 1,
+                                         slot->cpu_accesses, image.info.pixel_format};
+                            }
+                        }
+                        const u64 tick = scheduler.CurrentTick();
+                        pending_readbacks.Push(copy->guest_address, copy->size, tick, copy->staging,
+                                               prime);
+                        if (DiagBurstOn() && DiagBurstLine()) {
+                            const char* kind = "stale copy";
+                            if (prime) {
+                                kind = "first copy (published now)";
+                            } else if (must_publish) {
+                                kind = "first copy (priming off)";
+                            }
+                            std::printf("Diag readback: %#llx %llu bytes %s at tick %llu, pending "
+                                        "%.2f MiB\n",
+                                        static_cast<unsigned long long>(copy->guest_address),
+                                        static_cast<unsigned long long>(copy->size), kind,
+                                        static_cast<unsigned long long>(tick),
+                                        pending_readbacks.Bytes() / 1048576.0);
+                        }
+                        has_pending_readbacks.store(true, std::memory_order_release);
+                        ++readbacks_queued;
+                        readbacks_peak_bytes = std::max(readbacks_peak_bytes, pending_readbacks.Bytes());
+                    }
                 }
             }
+            download_images.clear();
+            const auto primes = pending_readbacks.FirstCopies();
+            prime_tick = primes.tick;
+            prime_count = primes.count;
+            readbacks_primed += prime_count; // under the lock: two threads can run this handler
         }
-        download_images.clear();
+        if (prime_count != 0) {
+            // One GPU wait for the whole batch, then the copies reach guest memory. This is the
+            // cost of the prime for these frames only (one drain, not one per image), and it runs
+            // with no cache lock held (see above).
+            if (DiagBurstOn() && DiagBurstLine()) {
+                std::printf("Diag readback: publishing %u first copies together, waiting tick %llu\n",
+                            prime_count, static_cast<unsigned long long>(prime_tick));
+            }
+            scheduler.Wait(prime_tick);
+            std::scoped_lock readback_lock{readback_mutex};
+            RetireReadbacks();
+        }
         if (Vulkan::WaitDiagnostics::Enabled()) {
             const auto now = std::chrono::steady_clock::now();
             if (now - readback_report >= std::chrono::seconds(5)) {
-                std::printf("Readback profile: queued %llu, completed %llu, demand/budget waits %llu, canceled %llu, pending %.2f MiB, peak %.2f MiB\n",
+                // The counters and the queue below are shared with guest threads.
+                std::scoped_lock readback_lock{readback_mutex};
+                std::printf("Readback profile: queued %llu, completed %llu, demand/budget waits %llu, canceled %llu, first copies published %llu, first copies unprimed (priming off) %llu, pending %.2f MiB, peak %.2f MiB\n",
                     static_cast<unsigned long long>(readbacks_queued),
                     static_cast<unsigned long long>(readbacks_completed),
                     static_cast<unsigned long long>(readbacks_waited),
                     static_cast<unsigned long long>(readbacks_canceled),
+                    static_cast<unsigned long long>(readbacks_primed),
+                    static_cast<unsigned long long>(readbacks_prime_disabled),
                     pending_readbacks.Bytes() / 1048576.0, readbacks_peak_bytes / 1048576.0);
                 readbacks_queued = readbacks_completed = readbacks_waited = readbacks_canceled = 0;
+                readbacks_primed = 0;
+                readbacks_prime_disabled = 0;
                 readbacks_peak_bytes = pending_readbacks.Bytes();
                 readback_sources.Report(stdout);
                 if (stale_readbacks) {
@@ -732,7 +910,25 @@ void TextureCache::UnmapMemory(VAddr cpu_addr, size_t size) {
     ImageIds deleted_images;
     ForEachImageInRegion(cpu_addr, size, [&](ImageId id, Image&) { deleted_images.push_back(id); });
     for (const ImageId id : deleted_images) {
-        // TODO: Download image data back to host.
+        // sanctuary (rc14, H2 gap): deliberately *not* a write-back (FreeImageDownloading). The only
+        // caller is the runtime's unmap hook: direct_unmap fires hook_unmap just before `munmap` of
+        // the same host pages (runtime_memory.c, "The GPU forgets the range before it disappears").
+        // An unmap only drops the mapping - the pool's physical bytes stay (a remap of the same
+        // block reads them again); the bytes are zeroed when the block is *released*, by
+        // direct_release's host_discard ("zero on reuse"), which runs after this hook. So the old
+        // comment ("discarded microseconds later") was wrong, but writing back is still the wrong
+        // call: (a) it cannot be recorded here - the hook runs on the guest thread inside munmap,
+        // where recording commands is forbidden (see DeleteImage); (b) a deferred (GPU-thread)
+        // write-back would land after the unmap, over whatever the guest mapped next (the GC path
+        // records that lesson); and (c) the guest itself gave the range up: no observed path
+        // remaps a freed direct block and reads it before writing or rendering into it, and such a
+        // read would see the bytes the last CPU upload left - a residual rc14 accepts (see the
+        // results, FIX2 §2) rather than paying a GPU drain per pool recycle. The contents that
+        // *are* observable are the alias/pool reuse paths, where the range stays mapped: those call
+        // FreeImageDownloading (the three pool/alias overlap paths in ResolveOverlap). If a future
+        // caller ever frees a still-mapped range from a guest thread, it must post
+        // FreeImageDownloading to the GPU thread (liverpool->SendCommand<true>) instead: a guest
+        // thread may not record commands (see DeleteImage).
         FreeImage(id);
     }
 }
@@ -863,7 +1059,7 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
             lhs_block_size != rhs_block_size) {
             // Very likely this kind of overlap is caused by allocation from a pool.
             if (safe_to_delete) {
-                FreeImage(cache_image_id);
+                FreeImageDownloading(cache_image_id, "pool allocation, different block size");
             }
             return {merged_image_id, -1, -1};
         }
@@ -911,7 +1107,7 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
         // Likely the address is reused for a image with a different tiling mode.
         if (image_info.tile_mode != cache_image.info.tile_mode) {
             if (safe_to_delete) {
-                FreeImage(cache_image_id);
+                FreeImageDownloading(cache_image_id, "address reused with another tiling mode");
             }
             return {merged_image_id, -1, -1};
         }
@@ -927,7 +1123,7 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
         // resources) this branch handled before.
         if (IsSameImagePoolReuse(image_info, cache_image.info)) {
             if (safe_to_delete) {
-                FreeImage(cache_image_id);
+                FreeImageDownloading(cache_image_id, "guest pool reuse with another resource split");
             }
             return {merged_image_id, -1, -1};
         }
@@ -1259,6 +1455,13 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
                 slot = std::ranges::min_element(create_stats, {}, &CreateStat::count);
             }
             *slot = created;
+        }
+        if (DiagBurstOn() && DiagBurstLine()) {
+            std::printf("Diag create: %#llx %ux%u %s as %s pitch %u tile %u, %s\n",
+                        static_cast<unsigned long long>(created.address), created.width,
+                        created.height, vk::to_string(created.format).c_str(),
+                        created.needs_native ? "storage" : "sampled", created.pitch, created.tile,
+                        created.reason);
         }
     }
 
@@ -2036,6 +2239,12 @@ void TextureCache::TouchImage(const Image& image) {
 void TextureCache::DeleteImage(ImageId image_id) {
     Image& image = slot_images[image_id];
     CancelReadbacks(image.info.guest_address, image.info.guest_size);
+    {
+        // sanctuary (rc14): the range's published copy belonged to this image; whatever is
+        // created here next publishes once again before a stale read may be served.
+        std::scoped_lock lock{readback_mutex};
+        published_readbacks.Forget(image.info.guest_address, DownloadSize(image));
+    }
     ASSERT_MSG(!image.IsTracked(), "Image was not untracked");
     ASSERT_MSG(False(image.flags & ImageFlagBits::Registered), "Image was not unregistered");
 

@@ -255,6 +255,10 @@ fn environment_with_auto_join(
         path_text(paths.mods_dir(&settings.get_str("mods_dir"))),
     );
     env.insert("EXMBO_MODS_CONFIG".into(), path_text(paths.mods_json()));
+    env.insert(
+        var("music_dir").into(),
+        path_text(paths.music_dir(&settings.get_str("music_dir"))),
+    );
     put_switch(&mut env, settings, "mods_enabled");
     env.insert(
         var("patches_dir").into(),
@@ -625,24 +629,17 @@ fn environment_with_auto_join(
     };
     // SanctuaryPort: the button icon style lives in exmbo.ini (glyph_style, Controls page),
     // which run.py reads; the old launcher setting would override a newer choice.
+    // Menu confirmation (Controls, "Menu confirmation") is exmbo.ini's `menu_confirm_swap` the
+    // same way: run.py derives EXMBO_MENU_CONFIRM_SWAP from that row, so the launcher must send
+    // nothing. A settings.json copy (legacy or migrated; Controls writes only the ini) would
+    // arrive as the caller's own value and shadow the choice the player just made (#2: the UI
+    // showed Circle while the game still answered Cross). Inherited values are dropped too, so a
+    // stale export cannot outlive the saved choice; a value the player exports for run.py itself
+    // still wins there.
     let _ = &put_choice;
     env.shift_remove("EXMBO_GLYPH_STYLE");
     env.shift_remove("EXMBO_MENU_CONFIRM_SWAP");
     env.shift_remove("EXMBO_MENU_CONFIRM");
-    if let Some(val) = settings.get("menu_confirm_swap") {
-        let is_swapped = match val {
-            Value::String(s) => matches!(
-                s.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "circle" | "swapped" | "yes" | "on"
-            ),
-            Value::Number(n) => n.as_i64() == Some(1),
-            Value::Bool(b) => *b,
-            _ => false,
-        };
-        if is_swapped {
-            env.insert("EXMBO_MENU_CONFIRM_SWAP".into(), "1".into());
-        }
-    }
     env.insert("PYTHONUNBUFFERED".into(), "1".into());
     env.insert("PYTHONIOENCODING".into(), "utf-8".into());
     env
@@ -1436,15 +1433,16 @@ mod tests {
     }
 
     #[test]
-    fn menu_confirm_swap_in_settings_is_forwarded() {
-        let (settings, paths, _dir) = setup(json!({"menu_confirm_swap": "1"}));
-        let env = game_environment(&settings, &paths, "en", &IndexMap::new(), true);
-        assert_eq!(
-            env.get("EXMBO_MENU_CONFIRM_SWAP").map(String::as_str),
-            Some("1")
-        );
-        let (settings, paths, _dir) = setup(json!({"menu_confirm_swap": "0"}));
-        let env = game_environment(&settings, &paths, "en", &IndexMap::new(), true);
-        assert!(!env.contains_key("EXMBO_MENU_CONFIRM_SWAP"));
+    fn menu_confirm_swap_is_left_to_exmbo_ini() {
+        // #2 class (rc14 review F1): the launcher used to export settings.json's
+        // menu_confirm_swap, run.py treated that as the caller's own value, and the ini row the
+        // Controls page writes was then ignored. The choice is the ini's alone, so no
+        // settings.json value is sent, however it is spelled.
+        for value in [json!("1"), json!(true), json!(1), json!("circle"), json!("0")] {
+            let (settings, paths, _dir) = setup(json!({"menu_confirm_swap": value}));
+            let env = game_environment(&settings, &paths, "en", &IndexMap::new(), true);
+            assert!(!env.contains_key("EXMBO_MENU_CONFIRM_SWAP"));
+            assert!(!env.contains_key("EXMBO_MENU_CONFIRM"));
+        }
     }
 }

@@ -5,6 +5,7 @@
  * Paths containing ".." components are rejected rather than normalized. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "gpu/exmbogpu.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -217,6 +218,45 @@ static Listing *list_directory(const char *path) {
     closedir(d);
     return l;
 }
+#ifdef _WIN32
+/* The player's songs have names in any script, which the ANSI calls lose: UTF-8 below /usb0, as on the
+ * console. `path` is the ANSI host path of `guest`; returns 0 when `guest` is not below /usb0. */
+static int usb_path(const char *guest,const char *path,wchar_t *out,int size) {
+    if (strncmp(guest,"/usb0",5) || (guest[5] && guest[5]!='/')) return 0;
+    size_t below=strlen(guest+5), n=strlen(path);
+    if (below>n) return 0;
+    int host=MultiByteToWideChar(CP_ACP,0,path,(int)(n-below),out,size-1);
+    if (host<=0) return 0;
+    int rest=below ? MultiByteToWideChar(CP_UTF8,0,path+n-below,(int)below,out+host,size-1-host) : 0;
+    if (below && rest<=0) return 0;
+    int end=host+rest;
+    while (end>3 && (out[end-1]=='\\' || out[end-1]=='/')) --end; /* _wstat64 finds no folder with one; "C:\" keeps it */
+    out[end]=0;
+    return 1;
+}
+static Listing *list_usb(const wchar_t *folder) {
+    wchar_t pattern[1100]; WIN32_FIND_DATAW e;
+    if (swprintf(pattern,1100,L"%ls\\*",folder)<0) return NULL;
+    HANDLE find=FindFirstFileW(pattern,&e);
+    if (find==INVALID_HANDLE_VALUE) return NULL;
+    Listing *l=calloc(1,sizeof(*l));
+    size_t bytes=0;
+    if (l) do {
+        char name[MAX_PATH*3+1];
+        int n=WideCharToMultiByte(CP_UTF8,0,e.cFileName,-1,name,sizeof(name),NULL,NULL);
+        if (n<=0) continue;
+        l->offsets=realloc(l->offsets,(l->count+1)*sizeof(size_t));
+        l->types=realloc(l->types,l->count+1);
+        l->names=realloc(l->names,bytes+(size_t)n);
+        if (!l->offsets || !l->types || !l->names) { fputs("Out of memory listing directory\n",stderr); exit(1); }
+        memcpy(l->names+bytes,name,(size_t)n);
+        l->offsets[l->count]=bytes; bytes+=(size_t)n;
+        l->types[l->count++]=e.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? 4 : 8;
+    } while (FindNextFileW(find,&e));
+    FindClose(find);
+    return l;
+}
+#endif
 /* Adds the names of `lower` that `upper` lacks (the update's files win). */
 static void merge_listing(Listing *upper,const Listing *lower) {
     if (!upper || !lower) return;
@@ -277,12 +317,83 @@ static File *get(int fd) {
 /* EXMBO_FILE_TRACE=1: every open, stat and read of guest files (diagnostics). */
 static int file_trace(void) { static int v=-1; if (v<0) { const char *e=getenv("EXMBO_FILE_TRACE"); v=e && e[0]=='1'; } return v; }
 static int audio_trace(void) { static int v=-1; if (v<0) { const char *e=getenv("EXMBO_AUDIO_TRACE"); v=e && e[0]=='1'; } return v; }
-/* Game mounts (including linked mod overlays) are read-only. Saves use other mounts. */
+
+/* rc14 diagnostics: a tester log named no map (no stage row at all), so the map had to be guessed
+ * from a screenshot. Keep the last guest paths opened and print them once when the guest reaches a
+ * battle's arrival phase: the stage data archive is among them. Cost per open is one bounded
+ * memcpy under the descriptor lock; nothing is printed unless a battle starts. */
+#define RECENT_OPEN_COUNT 32
+#define RECENT_OPEN_PATH 160
+static char recent_opens[RECENT_OPEN_COUNT][RECENT_OPEN_PATH];
+static unsigned recent_open_slot, recent_open_count;
+/* The marker may be split across two writes: the tail of the last one is kept. */
+#define SCAN_TAIL 32
+static char scan_tail[SCAN_TAIL];
+static size_t scan_tail_len;
+static pthread_mutex_t log_lock=PTHREAD_MUTEX_INITIALIZER;
+/* A marker of the guest's own log for "the map is up" (see STAGE34-NOTES: battle detection). */
+static const char BattleArrival[] = "BattleFlowArrivalPhase";
+static void note_recent_open_locked(const char *guest) {
+    if (!guest || !*guest) return;
+    snprintf(recent_opens[recent_open_slot], RECENT_OPEN_PATH, "%s", guest);
+    recent_open_slot = (recent_open_slot + 1) % RECENT_OPEN_COUNT;
+    if (recent_open_count < RECENT_OPEN_COUNT) ++recent_open_count;
+}
+static const char *find_sub(const char *hay, size_t hay_size, const char *needle) {
+    const size_t n = strlen(needle);
+    if (hay_size < n || !n) return NULL;
+    const char *end = hay + (hay_size - n);
+    for (const char *p = hay; p <= end; ++p) {
+        p = memchr(p, needle[0], (size_t)(end - p) + 1);
+        if (!p) return NULL;
+        if (!memcmp(p, needle, n)) return p;
+    }
+    return NULL;
+}
+static void report_stage_paths(void) {
+    char copy[RECENT_OPEN_COUNT][RECENT_OPEN_PATH];
+    unsigned count, at;
+    pthread_mutex_lock(&lock);
+    memcpy(copy, recent_opens, sizeof copy);
+    count = recent_open_count;
+    at = (recent_open_slot + RECENT_OPEN_COUNT - count) % RECENT_OPEN_COUNT;
+    pthread_mutex_unlock(&lock);
+    printf("Stage data: %u guest paths opened before this battle (oldest first)\n", count);
+    for (unsigned i = 0; i < count; ++i, at = (at + 1) % RECENT_OPEN_COUNT)
+        printf("Stage path: %s\n", copy[at]);
+}
+/* Guest log output (fd 1/2). The guest buffers its own stdout, so the marker may sit anywhere in
+ * a flush: the first 64 KiB of the write are scanned, and a marker split across two writes is
+ * caught through the 32 bytes kept from the previous one. A battle starts a few times an hour. */
+#define SCAN_MAX (64u << 10)
+static void note_guest_log(int fd, const void *buffer, size_t size) {
+    if (fd > 2 || size == 0 || !buffer) return;
+    const char *p = buffer;
+    const size_t scanned = size < SCAN_MAX ? size : SCAN_MAX;
+    const size_t head = scanned < SCAN_TAIL ? scanned : SCAN_TAIL;
+    char window[SCAN_TAIL + SCAN_TAIL];
+    pthread_mutex_lock(&log_lock);
+    memcpy(window, scan_tail, scan_tail_len);
+    memcpy(window + scan_tail_len, p, head);
+    const int split = find_sub(window, scan_tail_len + head, BattleArrival) != NULL;
+    scan_tail_len = scanned < SCAN_TAIL ? scanned : SCAN_TAIL;
+    memcpy(scan_tail, p + (scanned - scan_tail_len), scan_tail_len);
+    pthread_mutex_unlock(&log_lock);
+    if (split || find_sub(p, scanned, BattleArrival)) {
+        printf("Battle start: the guest reached its arrival phase\n");
+        report_stage_paths();
+        exmbogpu_note_battle_start();
+    }
+}
+
+/* Game mounts (including linked mod overlays) are read-only, and so is the player's own music folder
+ * (/usb0, runtime_exvs.c). Saves use other mounts. */
 static int game_path(const char *p) {
     if (!p || !*p) return 0;
     if (*p!='/') return 1;
     return (!strncmp(p,"/app0",5) && (!p[5] || p[5]=='/')) ||
-           (!strncmp(p,"/hostapp",8) && (!p[8] || p[8]=='/'));
+           (!strncmp(p,"/hostapp",8) && (!p[8] || p[8]=='/')) ||
+           (!strncmp(p,"/usb0",5) && (!p[5] || p[5]=='/'));
 }
 /* All operations return >=0 or -(host errno); wrappers adapt the convention. */
 static int64_t do_open(const char *guest,int flags,int mode) {
@@ -296,15 +407,17 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     HostStat s;
     Listing *dir=NULL;
     int host=-1;
-    if (!host_stat(path,&s) && S_ISDIR(s.st_mode)) {
+    wchar_t wide[1100];
+    const int usb=usb_path(guest,path,wide,1100);
+    if (!(usb ? _wstat64(wide,&s) : host_stat(path,&s)) && S_ISDIR(s.st_mode)) {
         if (flags&3) return -EISDIR;
-        if (!(dir=list_guest_directory(guest,path))) return -EACCES;
+        if (!(dir=usb ? list_usb(wide) : list_guest_directory(guest,path))) return -EACCES;
     } else if (flags&0x20000) {
         e=errno==ENOENT ? ENOENT : ENOTDIR;
         if (e==ENOENT) { ++missing; printf("Runtime: open(%s) -> not found\n",guest); }
         return -e;
     } else {
-        host=open(path,host_flags(flags)&~O_DIRECTORY,_S_IREAD|_S_IWRITE);
+        host=usb ? _wopen(wide,_O_RDONLY|_O_BINARY|_O_NOINHERIT) : open(path,host_flags(flags)&~O_DIRECTORY,_S_IREAD|_S_IWRITE);
         if (host<0) {
             e=errno;
             if (e==ENOENT) { ++missing; printf("Runtime: open(%s) -> not found\n",guest); }
@@ -330,6 +443,7 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     files[fd]=(File){.used=1,.host=host,.dir=dir};
     snprintf(files[fd].path,sizeof(files[fd].path),"%s",guest);
     ++opens;
+    note_recent_open_locked(guest);
     pthread_mutex_unlock(&lock);
     if (file_trace()) printf("File trace: open(%s, flags 0x%x) -> fd %d, %lld bytes\n",guest,flags,fd,(long long)s.st_size);
     if (audio_trace() && strstr(guest,"sound/")) printf("Audio trace: open(%s) -> fd %d, %lld bytes\n",guest,fd,(long long)s.st_size);
@@ -440,6 +554,7 @@ static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
 static int64_t do_write(int fd,const void *buffer,uint64_t size) {
     int h=host_fd(fd);
     if (h<0) return -EBADF;
+    note_guest_log(fd,buffer,size);
     ssize_t n=host_write(h,buffer,size);
     if (n<0) return -errno;
     atomic_fetch_add_explicit(&writes,1,memory_order_relaxed);

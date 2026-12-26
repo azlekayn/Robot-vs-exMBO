@@ -61,8 +61,11 @@ public:
         // A snapshot boundary resets the one-second windows and drops every key from the previous
         // room/member set, so junk keys cannot poison a later room.
         forward_rates_.Clear();
+        control_forward_rates_.Clear();
         send_rates_.Clear();
+        control_send_rates_.Clear();
         global_rate_ = {};
+        global_control_rate_ = {};
         return true;
     }
 
@@ -80,8 +83,11 @@ public:
         rules_.clear();
         grants_.clear();
         forward_rates_.Clear();
+        control_forward_rates_.Clear();
         send_rates_.Clear();
+        control_send_rates_.Clear();
         global_rate_ = {};
+        global_control_rate_ = {};
         delivered_from_ = 0;
         delivered_via_ = 0;
         sent_dst_ = 0;
@@ -103,59 +109,19 @@ public:
     // Game traffic for a member: a direct link always wins over an installed rule.
     bool PrepareSend(std::uint32_t dest_addr_nbo, std::uint16_t dest_port_nbo,
                      std::int64_t now_ms, SendPlan* out) {
-        out->ok = false;
-        out->refusal = P2PRelayPolicy::DropReason::kNone;
-        if (self_member_ == 0 || dest_addr_nbo == 0) {
-            out->refusal = P2PRelayPolicy::DropReason::kUnknownSource;
-            return false;
-        }
-        const auto snapshot = Snapshot();
-        // The game may address a member by an endpoint that is not complete: a member published
-        // with UDP port 0 still has an installed rule for the pair, and its member id (not the
-        // port) is what the relay header needs. MatchRuleDestination refuses to guess when the
-        // address alone does not identify exactly one member.
-        std::uint16_t dst_id = 0;
-        if (!P2PRelayPolicy::MatchRuleDestination(snapshot, dest_addr_nbo, dest_port_nbo,
-                                                  &dst_id)) {
-            out->refusal = P2PRelayPolicy::DropReason::kUnknownSource;
-            return false;
-        }
-        const auto* dst = P2PRelayPolicy::FindMemberById(snapshot, dst_id);
-        if (dst == nullptr || dst->id == self_member_) {
-            out->refusal = P2PRelayPolicy::DropReason::kDstInactive;
-            return false;
-        }
-        if (dst->active) {
-            // The pair is direct: the relay is not needed and the caller sends direct.
-            out->refusal = P2PRelayPolicy::DropReason::kDirectActive;
-            return false;
-        }
-        const std::uint16_t via = P2PRelayPolicy::OutboundRelay(snapshot, dst->id);
-        if (via == 0) {
-            out->refusal = P2PRelayPolicy::DropReason::kNoRule;
-            return false;
-        }
-        out->dst_member = dst->id;
-        out->relay_member = via;
-        const auto* relay = P2PRelayPolicy::FindMemberById(snapshot, via);
-        if (relay == nullptr || !relay->active) {
-            out->refusal = P2PRelayPolicy::DropReason::kRelayInactive;
-            return false;
-        }
-        if (relay->addr_nbo == 0 || relay->port_nbo == 0) {
-            out->refusal = P2PRelayPolicy::DropReason::kDstNoEndpoint;
-            return false;
-        }
-        if (!send_rates_.Take(dst->id, now_ms, P2PRelayPolicy::kPairRatePerSecond)) {
-            out->refusal = P2PRelayPolicy::DropReason::kBudget;
-            return false;
-        }
-        out->ok = true;
-        out->dst_member = dst->id;
-        out->relay_member = via;
-        out->addr_nbo = relay->addr_nbo;
-        out->port_nbo = relay->port_nbo;
-        return true;
+        return PrepareRoute(dest_addr_nbo, dest_port_nbo, now_ms, send_rates_,
+                            P2PRelayPolicy::kPairRatePerSecond, out);
+    }
+
+    // A reverse request (the ordered plane's 4-byte NACK) for a member. It rides the same pair
+    // route and the same authority as that pair's game traffic - the destination installed the
+    // grant for this direction, and the relay only ever forwards one frame per frame - and it is
+    // capped at the window's spare (see kControlRatePerSecond). A direct pair never uses it: the
+    // direct NACK is the baseline.
+    bool PrepareControlSend(std::uint32_t dest_addr_nbo, std::uint16_t dest_port_nbo,
+                            std::int64_t now_ms, SendPlan* out) {
+        return PrepareRoute(dest_addr_nbo, dest_port_nbo, now_ms, control_send_rates_,
+                            P2PRelayPolicy::kControlRatePerSecond, out);
     }
 
     Result Handle(const P2PRelayPolicy::Header& header, std::uint16_t dest_vport,
@@ -163,6 +129,27 @@ public:
                   std::uint16_t from_port_nbo, std::int64_t now_ms) {
         Result result{};
         const auto snapshot = Snapshot();
+        // A relayed body is always one framed input message: [u16 ordinal][u16 flags][body].
+        // A body shorter than that frame is neither a message nor a request, and the relay plane
+        // has no raw fallback (the direct plane's pre-compat behaviour is not a relay path), so
+        // it is refused here rather than handed to the guest or forwarded.
+        if (frame_size < P2PRelayPolicy::kRelayBodyOffset + P2PRelayPolicy::kControlBodyBytes) {
+            result.reason = P2PRelayPolicy::DropReason::kShortBody;
+            result.peer = header.dst_member == snapshot.self_member ? header.src_member
+                                                                    : header.dst_member;
+            return result;
+        }
+        // The only control body the relay plane may carry is the ordered plane's 4-byte NACK. A
+        // body that claims to be one in any other shape (an extra payload, another flag) is
+        // refused before it is forwarded or delivered, so the control route can never become a
+        // payload route. The destination repeats this check on its own copy: neither trusts the
+        // other's validation.
+        if (P2PRelayPolicy::IsMalformedControlFrame(frame, frame_size)) {
+            result.reason = P2PRelayPolicy::DropReason::kBadControl;
+            result.peer = header.dst_member == snapshot.self_member ? header.src_member
+                                                                    : header.dst_member;
+            return result;
+        }
         // Validate source, grant and destination before taking any rate slot.
         const auto route = P2PRelayPolicy::DecideRoute(
             snapshot, header, dest_vport, header.src_vport, from_addr_nbo, from_port_nbo,
@@ -197,9 +184,20 @@ public:
         // Only a frame that will actually be forwarded consumes the budget, keyed on the
         // authenticated sender and the validated destination.
         const std::uint32_t key = (static_cast<std::uint32_t>(from->id) << 16) | dst->id;
-        if (!P2PRelayPolicy::AllowRate(global_rate_, now_ms,
-                                       P2PRelayPolicy::kGlobalRatePerSecond) ||
-            !forward_rates_.Take(key, now_ms, P2PRelayPolicy::kPairRatePerSecond)) {
+        // Budget order matters (F2): the pair's own window first, then the global control
+        // reservation for a request, then the shared global window. Each check only runs when
+        // the previous one passed, so a frame that is over its own pair's share spends nothing
+        // global (one flooding pair cannot eat the shared window) and a request that is over the
+        // reservation takes nothing from data: data always keeps at least 400/s of the 600/s.
+        const bool control = P2PRelayPolicy::IsControlFrameShape(frame, frame_size);
+        if (!(control ? control_forward_rates_ : forward_rates_)
+                 .Take(key, now_ms,
+                       control ? P2PRelayPolicy::kControlRatePerSecond
+                               : P2PRelayPolicy::kPairRatePerSecond) ||
+            (control && !P2PRelayPolicy::AllowRate(global_control_rate_, now_ms,
+                                                   P2PRelayPolicy::kGlobalControlRatePerSecond)) ||
+            !P2PRelayPolicy::AllowRate(global_rate_, now_ms,
+                                       P2PRelayPolicy::kGlobalRatePerSecond)) {
             // The relay's own budget refused a frame the source had already sent: a real,
             // otherwise silent, loss that only the relayed path has.
             result.reason = P2PRelayPolicy::DropReason::kBudget;
@@ -242,6 +240,67 @@ public:
     }
 
 private:
+    // The one route decision both send paths use. `rates` is the window the caller's traffic is
+    // charged to (game data or reverse control), so the two never take each other's budget, and
+    // `per_second` is the cap of that class (kControlRatePerSecond for a reverse request).
+    bool PrepareRoute(std::uint32_t dest_addr_nbo, std::uint16_t dest_port_nbo,
+                      std::int64_t now_ms, P2PRelayPolicy::RateTable<32>& rates,
+                      std::uint32_t per_second, SendPlan* out) {
+        out->ok = false;
+        out->refusal = P2PRelayPolicy::DropReason::kNone;
+        if (self_member_ == 0 || dest_addr_nbo == 0) {
+            out->refusal = P2PRelayPolicy::DropReason::kUnknownSource;
+            return false;
+        }
+        const auto snapshot = Snapshot();
+        // The game may address a member by an endpoint that is not complete: a member published
+        // with UDP port 0 still has an installed rule for the pair, and its member id (not the
+        // port) is what the relay header needs. MatchRuleDestination refuses to guess when the
+        // address alone does not identify exactly one member.
+        std::uint16_t dst_id = 0;
+        if (!P2PRelayPolicy::MatchRuleDestination(snapshot, dest_addr_nbo, dest_port_nbo,
+                                                  &dst_id)) {
+            out->refusal = P2PRelayPolicy::DropReason::kUnknownSource;
+            return false;
+        }
+        const auto* dst = P2PRelayPolicy::FindMemberById(snapshot, dst_id);
+        if (dst == nullptr || dst->id == self_member_) {
+            out->refusal = P2PRelayPolicy::DropReason::kDstInactive;
+            return false;
+        }
+        out->dst_member = dst->id;
+        if (dst->active) {
+            // The pair is direct: the relay is not needed and the caller sends direct.
+            out->refusal = P2PRelayPolicy::DropReason::kDirectActive;
+            return false;
+        }
+        const std::uint16_t via = P2PRelayPolicy::OutboundRelay(snapshot, dst->id);
+        if (via == 0) {
+            out->refusal = P2PRelayPolicy::DropReason::kNoRule;
+            return false;
+        }
+        out->relay_member = via;
+        const auto* relay = P2PRelayPolicy::FindMemberById(snapshot, via);
+        if (relay == nullptr || !relay->active) {
+            out->refusal = P2PRelayPolicy::DropReason::kRelayInactive;
+            return false;
+        }
+        if (relay->addr_nbo == 0 || relay->port_nbo == 0) {
+            out->refusal = P2PRelayPolicy::DropReason::kDstNoEndpoint;
+            return false;
+        }
+        if (!rates.Take(dst->id, now_ms, per_second)) {
+            out->refusal = P2PRelayPolicy::DropReason::kBudget;
+            return false;
+        }
+        out->ok = true;
+        out->dst_member = dst->id;
+        out->relay_member = via;
+        out->addr_nbo = relay->addr_nbo;
+        out->port_nbo = relay->port_nbo;
+        return true;
+    }
+
     std::uint64_t epoch_ = 1;
     std::uint16_t self_member_ = 0;
     std::uint64_t room_id_ = 0;
@@ -249,8 +308,18 @@ private:
     std::vector<P2PRelayPolicy::RuleEntry> rules_;
     std::vector<P2PRelayPolicy::GrantEntry> grants_;
     P2PRelayPolicy::RateTable<64> forward_rates_;
+    // Reverse requests forwarded by this relay, charged separately from the game data of the
+    // same pair (see Handle): the request flood must not take the window the answers need.
+    P2PRelayPolicy::RateTable<64> control_forward_rates_;
     P2PRelayPolicy::RateTable<32> send_rates_;
+    // Reverse requests: their own send window per destination member, so a blackout recovery
+    // never spends the game stream's pair budget (and vice versa).
+    P2PRelayPolicy::RateTable<32> control_send_rates_;
     P2PRelayPolicy::RateWindow global_rate_{};
+    // The control share of the shared global window (F2): a request may never take more than
+    // kGlobalControlRatePerSecond of the 600/s, so the answers (data) keep at least 400/s even
+    // with several relayed pairs recovering at once.
+    P2PRelayPolicy::RateWindow global_control_rate_{};
     std::uint16_t delivered_from_ = 0;
     std::uint16_t delivered_via_ = 0;
     std::uint16_t sent_dst_ = 0;

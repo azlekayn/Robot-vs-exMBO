@@ -1,5 +1,5 @@
 /* The title screen signature, the usage agreement task and the task-table entries they are found
- * by (runtime_menu_pointer.c). */
+ * by, and the pad bits the menu pointer's mouse buttons send (runtime_menu_pointer.c). */
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "gpu/exmbogpu.h"
@@ -19,6 +19,20 @@ static void put32(unsigned char *p, uint32_t v) { memcpy(p,&v,4); }
 static void put64(unsigned char *p, uint64_t v) { memcpy(p,&v,8); }
 
 int main(void) {
+    /* The mouse's two buttons keep their meaning in the layout the game was told: a click confirms
+     * and the right button goes back, so under Controls' circle layout the click sends Circle and
+     * the right button Cross. Fixed Cross/Circle would cancel on a click and confirm on a
+     * right-click (a quit dialog) once the swap is on (#2). */
+    unsetenv("EXMBO_MENU_CONFIRM_SWAP");
+    assert(confirm_press()==BTN_CROSS && back_press()==BTN_CIRCLE);
+    setenv("EXMBO_MENU_CONFIRM_SWAP","1",1);
+    assert(confirm_press()==BTN_CIRCLE && back_press()==BTN_CROSS);
+    setenv("EXMBO_MENU_CONFIRM_SWAP","0",1);
+    assert(confirm_press()==BTN_CROSS && back_press()==BTN_CIRCLE);
+    setenv("EXMBO_MENU_CONFIRM_SWAP","",1);
+    assert(confirm_press()==BTN_CROSS && back_press()==BTN_CIRCLE);
+    unsetenv("EXMBO_MENU_CONFIRM_SWAP");
+
     /* A synthetic prepared image with exactly the bytes the title signature checks. */
     const size_t size=0x1205c20;
     unsigned char *image=calloc(1,size);

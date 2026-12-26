@@ -20,7 +20,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string_view>
+
+#include "p2p_input_wire.h"
 
 namespace P2PRelayPolicy {
 
@@ -29,9 +32,28 @@ constexpr std::uint16_t kSignalingVPort = 0xFFFF;
 constexpr std::uint8_t kVersion = 1;
 // One hop only. A relay must never forward a frame that already came from a relay.
 constexpr std::uint8_t kMaxHops = 1;
-// A game stream was measured at 62-122 pps; one relay can carry a few at once.
+// A game stream was measured at 62-122 pps; one relay can carry a few at once, and one send is
+// the current message plus its two previous copies.
 constexpr std::uint32_t kPairRatePerSecond = 250;
 constexpr std::uint32_t kGlobalRatePerSecond = 600;
+// Reverse control (a relay-carried NACK) is capped at a quarter of the pair window, not at the
+// window: a 3-copy live stream is 3 x 62.5 = 188/s of the 250/s, so only ~62/s is ever free.
+// (F1) An rc13 relay has no separate control window - it charges a request to the pair's one
+// 250/s window, like game data - so a 250/s request rate took the whole window and the pair's
+// live input lost its share while it waited for the answers. Two things follow from the 62/s
+// spare: one direction's recovery (a request per ordinal, then its answer) fits beside the live
+// stream, and a symmetric recovery (request and answer both in each direction) is over by at
+// most a quarter for as long as it runs, which the 3 copies absorb. On rc14 the requests have
+// their own window at the relay, so the cap costs nothing there: the answer is data through the
+// same 250/s window, which is why ~62/s is its rate anyway. A 30/s cap made a 2 s blackout miss
+// the 3 s fatal deadline (measured), so the cap has to stay at the spare, not below it. There is
+// no relay-version bit on the wire and none is added; one cap covers both versions.
+constexpr std::uint32_t kControlRatePerSecond = 60;
+// (F2) The shared 600/s global window reserves its third for control, so data - above all the
+// answers a recovery needs - always keeps 400/s of it however many relayed pairs are recovering
+// at once. Two relayed pairs at 60/s use 120/s of it; four saturate it at 200/s and data still
+// has 400/s.
+constexpr std::uint32_t kGlobalControlRatePerSecond = 200;
 constexpr std::uint32_t kAssignRatePerSecond = 20;
 // Unknown RTT is worse than any measured one.
 constexpr std::uint32_t kUnknownRttMs = 1000;
@@ -127,6 +149,51 @@ static_assert(sizeof(Header) == 20);
 constexpr bool HasMagic(const std::uint8_t* payload, std::size_t size) {
     return size >= sizeof(Header) && payload[0] == 'S' && payload[1] == 'R' && payload[2] == 'Y' &&
            payload[3] == '1';
+}
+
+// ---- the one control body a relay may carry --------------------------------------------
+//
+// The reverse channel of the ordered input plane is a 4-byte NACK: [u16 ordinal][u16 kFlagNack].
+// On a relay-only pair it has to travel inside the normal SRY1 frame, because the direct
+// datagram has nowhere to go. Nothing else may use that shape: a control body is exactly these
+// four bytes with exactly that flags word, and the length is part of the authority. Both the
+// relay (before it forwards) and the destination (before it answers or delivers) check it, so a
+// member can neither smuggle a payload through the control route nor answer an out-of-shape
+// request. The bits come from the shared input wire header, not a local copy.
+constexpr std::size_t kControlBodyBytes = P2PInputWire::kHeader;
+// [u16 relay vport][u16 dest vport][Header][body]
+constexpr std::size_t kRelayBodyOffset = 2 * sizeof(std::uint16_t) + sizeof(Header);
+
+// The flags word of a framed body, or false when the frame cannot hold one.
+inline bool FramedFlags(const std::uint8_t* frame, std::size_t frame_size,
+                        std::uint16_t* flags) {
+    if (frame == nullptr || flags == nullptr || frame_size < kRelayBodyOffset + kControlBodyBytes) {
+        return false;
+    }
+    std::memcpy(flags, frame + kRelayBodyOffset + sizeof(std::uint16_t), sizeof(*flags));
+    return true;
+}
+
+// True when this frame claims to be a reverse request in any shape, including the malformed ones
+// (the flag bit is set), and false for game data. A data body's flags word is never kFlagNack.
+inline bool IsControlFrame(const std::uint8_t* frame, std::size_t frame_size) {
+    std::uint16_t flags = 0;
+    return FramedFlags(frame, frame_size, &flags) &&
+           (flags & Libraries::Net::P2PInputChannel::kFlagNack) != 0;
+}
+
+// The exact shape a control body must have: four bytes and the NACK flag alone. Anything else is
+// refused (relay: never forwarded; destination: never answered, never delivered).
+inline bool IsControlFrameShape(const std::uint8_t* frame, std::size_t frame_size) {
+    std::uint16_t flags = 0;
+    return FramedFlags(frame, frame_size, &flags) &&
+           flags == Libraries::Net::P2PInputChannel::kFlagNack &&
+           frame_size == kRelayBodyOffset + kControlBodyBytes;
+}
+
+// True when the frame is a control frame that is not a well-formed one: counted and dropped.
+inline bool IsMalformedControlFrame(const std::uint8_t* frame, std::size_t frame_size) {
+    return IsControlFrame(frame, frame_size) && !IsControlFrameShape(frame, frame_size);
 }
 
 // ---- room snapshot shared by the transport and the tests -------------------------------
@@ -273,6 +340,9 @@ enum class DropReason : std::uint8_t {
     kBudget,           // pair or global relay rate budget
     kDeliveryPlan,     // PlanDelivery refused the frame (size/endpoint)
     kForwardSend,      // the relay's own sendto to the destination failed
+    kBadControl,       // a reverse request in any shape but the 4-byte NACK: never forwarded
+    kShortBody,        // a relayed body too short to be a framed input message
+    kRouteChanged,     // send side: the route moved since the frame that proved it arrived
     kNoRule,           // send side: no outbound relay rule for this destination (not an error)
     kDirectActive,     // send side: the direct link works, so nothing needs the relay
     kCount
@@ -294,6 +364,9 @@ constexpr const char* DropReasonName(DropReason reason) {
     case DropReason::kBudget: return "rate_budget";
     case DropReason::kDeliveryPlan: return "delivery_plan";
     case DropReason::kForwardSend: return "forward_send";
+    case DropReason::kBadControl: return "bad_control";
+    case DropReason::kShortBody: return "short_body";
+    case DropReason::kRouteChanged: return "route_changed";
     case DropReason::kNoRule: return "no_rule";
     case DropReason::kDirectActive: return "direct_active";
     default: return "none";

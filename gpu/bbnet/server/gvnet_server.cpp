@@ -872,6 +872,10 @@ struct Member {
     // How the server classified this member's own connection when they joined. Kept so an
     // address can be rewritten per recipient without re-classifying a stale observation.
     SourceClass source = SourceClass::Local;
+    // The game-plane capabilities this member advertised at join (compat_gate.h). Kept on the
+    // member so MemberData can publish them and CmdJoinRoom can apply the same exact-FP equality
+    // the clients do, even after the member's connection is gone.
+    uint32_t compat_bits = 0;
     BinSlot bin;
 };
 
@@ -1596,8 +1600,9 @@ shadnet::MatchingRoomMemberData MemberData(const Member& m, const Client& recipi
         port = 0;
     }
     // The member's advertised game-plane capabilities (0 = an older build). A client refuses a
-    // room whose member list contains a 0, which is how mixed rc12/rc13 is kept apart.
-    pb.set_compat_bits(owner != nullptr ? owner->compat_bits : 0);
+    // room whose member list contains a 0, which is how mixed rc12/rc13 is kept apart; a member
+    // that disagrees about the exact-FP bit is refused too (compat_gate.h PeersAgree).
+    pb.set_compat_bits(m.compat_bits);
     const std::string public_ip = PublicIpForMembers();
     if (m.source == SourceClass::Local && recipient.source == SourceClass::Internet &&
         PublicAddr::ValidIPv4(ip) && public_ip.empty() && PublicIpWarningAllowed()) {
@@ -1907,16 +1912,22 @@ Error CmdLogin(Client& c, const std::string& in, std::string& out) {
     if (!CleanName(req.npid(), kMaxNpid) || !CleanName(req.title_id(), kMaxTitle)) return Malformed;
     if (req.password().size() > 256 || req.token().size() > 256) return Malformed;
     // Mixed-version refusal at sign-in (compat_gate.h): this server's matching plane only pairs
-    // builds whose game datagrams carry the input ordinal. An older client sends nothing; it is
-    // signed out with a readable message instead of joining a room it cannot parse or be parsed
-    // by. The check is on the advertised bits, never on a version string.
+    // builds whose game datagrams carry the input ordinal. The exact-FP bit is NOT a server
+    // minimum (review 5, finding 1): it is a peer capability, checked between the players in a
+    // room, so an rc13 build and a build whose exact-FP rewrite is off both sign in and may play -
+    // with each other. The check is on the advertised bits, never on a version string; the message
+    // names the exact-FP bit when a server with a higher minimum is the one refusing.
     if (!ShadNetCompat::Covers(req.compat_bits(), ShadNetCompat::kServerMinimum)) {
         shadnet::NotifyClientRejected rej;
         rej.set_reason(2);
-        rej.set_message(ShadNetCompat::Message(ShadNetCompat::Verdict::kOurBuildTooOld));
+        const auto missing = req.compat_bits() == 0
+                                 ? ShadNetCompat::Verdict::kOurBuildTooOld
+                                 : ShadNetCompat::MissingBits(req.compat_bits(),
+                                                              ShadNetCompat::kServerMinimum);
+        rej.set_message(ShadNetCompat::Message(missing));
         SendRaw(c.fd, Packet(Notification, ClientRejected, 0, Blob(rej)));
-        LOG("%s sign-in rejected: no ordered input plane (compat %#x, server needs %#x)",
-            req.npid().c_str(), req.compat_bits(), ShadNetCompat::kServerMinimum);
+        LOG("%s sign-in rejected: game plane %#x below the server minimum %#x", req.npid().c_str(),
+            req.compat_bits(), ShadNetCompat::kServerMinimum);
         c.close_after_reply = true;
         return InvalidInput;
     }
@@ -2096,6 +2107,9 @@ Error CmdLogin(Client& c, const std::string& in, std::string& out) {
             m->addr = addr;
             m->port = port;
             m->endpoint_seen = seen;
+            // A resume brings this connection's advertised bits; the room decision must use the
+            // ones the member now runs with (a player who changed EXMBO_DETERMINISTIC_FP).
+            m->compat_bits = c.compat_bits;
             c.room_id = seat_room;
             // Pending until a room-scoped command for this room arrives; ReleaseUnresumedSeats
             // gives the seat back if the client never returns to it.
@@ -2158,6 +2172,7 @@ Error CmdCreateRoom(Client& c, const std::string& in, std::string& out) {
     owner.npid = c.npid;
     owner.user_id = c.user_id;
     owner.source = c.source;
+    owner.compat_bits = c.compat_bits;
     SelfAddr(c, owner.addr, owner.port, &owner.endpoint_seen);
     owner.join_date = NowUsec();
     owner.team_id = static_cast<uint8_t>(req.team_id());
@@ -2216,18 +2231,44 @@ Error CmdJoinRoom(Client& c, const std::string& in, std::string& out) {
     Room* found = FindRoom(c, req.room_id());
     if (!found) return RoomMissing;
     Room& r = *found;
-    // Mixed-version refusal (compat_gate.h): a client whose game datagrams carry no input
-    // ordinal cannot play in a room that expects them. Refuse before any member state is
-    // created, and tell the player why (Notification 19 reaches the launcher and the log).
+    // Mixed-version refusal (compat_gate.h): a client whose game datagrams carry no input ordinal
+    // cannot play in a room that needs one. The exact-FP bit is not part of the room mask (a peer
+    // capability), so it is checked here as equality over every member's advertised bits: the
+    // server is the one party that sees them all, and without this an rc13 joiner would be seated
+    // beside a rewriting creator (one client refuses, the other plays). The same predicate the
+    // clients use, from the joiner's point of view, and the same message. Refuse before any member
+    // state is created, and tell the player why (Notification 19 reaches the launcher and the log).
     if (!ShadNetCompat::Covers(c.compat_bits, r.min_compat)) {
         shadnet::NotifyClientRejected rej;
         rej.set_reason(2);
-        rej.set_message(ShadNetCompat::Message(ShadNetCompat::Verdict::kOurBuildTooOld));
+        const auto missing =
+            c.compat_bits == 0
+                ? ShadNetCompat::Verdict::kOurBuildTooOld
+                : ShadNetCompat::MissingBits(c.compat_bits, r.min_compat);
+        rej.set_message(ShadNetCompat::Message(missing));
         SendRaw(c.fd, Packet(Notification, ClientRejected, 0, Blob(rej)));
-        LOG("%s join of room %llu refused: no ordered input plane (compat %#x, room needs %#x)",
-            c.npid.c_str(), static_cast<unsigned long long>(r.room_id), c.compat_bits,
-            r.min_compat);
+        LOG("%s join of room %llu refused: compat %#x, room needs %#x", c.npid.c_str(),
+            static_cast<unsigned long long>(r.room_id), c.compat_bits, r.min_compat);
         return InvalidInput;
+    }
+    {
+        // Every other member's bits plus this one's; the exact-FP bit must be equal across them.
+        std::vector<uint32_t> members;
+        for (const auto& [id, member] : r.members) {
+            if (member.npid != c.npid) members.push_back(member.compat_bits);
+        }
+        members.push_back(c.compat_bits);
+        const ShadNetCompat::Verdict peers = ShadNetCompat::PeersAgree(c.compat_bits, members);
+        if (!ShadNetCompat::Allowed(peers)) {
+            shadnet::NotifyClientRejected rej;
+            rej.set_reason(2);
+            rej.set_message(ShadNetCompat::Message(peers));
+            SendRaw(c.fd, Packet(Notification, ClientRejected, 0, Blob(rej)));
+            LOG("%s join of room %llu refused: compat %#x disagrees with the room's exact-FP "
+                "setting", c.npid.c_str(),
+                static_cast<unsigned long long>(r.room_id), c.compat_bits);
+            return InvalidInput;
+        }
     }
     if (c.room_id == r.room_id) {
         // The client is already in this room (a seat a resume moved onto this connection, and the
@@ -2267,6 +2308,7 @@ Error CmdJoinRoom(Client& c, const std::string& in, std::string& out) {
         m.npid = c.npid;
         m.user_id = c.user_id;
         m.source = c.source;
+        m.compat_bits = c.compat_bits;
         SelfAddr(c, m.addr, m.port, &m.endpoint_seen);
         if (m.port == 0) {
             // The server has no UDP mapping for this client yet, so peers get (addr, 0) and cannot

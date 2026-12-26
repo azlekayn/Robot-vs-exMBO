@@ -4,7 +4,9 @@
  *   - libSceFiber is real (ucontext): the engine starts jobs on fibers, so they must switch.
  *   - libSceRtc helpers (day/month arithmetic, RFC 3339) are exact: a tick is one microsecond
  *     since 0001-01-01, as in runtime_rtc.c.
- *   - USB (saved music import), PSN (tournaments, scores, TUS, matching, web API), the share and
+ *   - USB storage is the player's music folder (EXMBO_MUSIC_DIR), read by the game's own BGM import;
+ *     without that folder there is no device.
+ *   - PSN (tournaments, scores, TUS, matching, web API), the share and
  *     streaming dialogs and coredump answer as an offline console: no device, not signed in.
  *   - libSceCes string conversion is not implemented yet: it reports an argument error instead of
  *     writing a wrong string.
@@ -17,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #ifdef _WIN32
 #include <winsock2.h>
@@ -279,8 +282,6 @@ static ABI int32_t np_signaling_local_net_info(int32_t context, void *info) {
     return 0;
 }
 static ABI int32_t np_new_request(void) { return ++next_id_state; }
-static ABI int32_t dialog_unavailable(void) { return DIALOG_UNAVAILABLE; }
-static ABI int32_t dialog_none(void) { return 0; }
 /* sceUsbdGetDeviceList(list, max): no USB bus devices. */
 static ABI int32_t usbd_device_list(void *list, int32_t max) { (void)list; (void)max; return 0; }
 static ABI int32_t usbd_check_connected(void *device) { (void)device; return 0; }
@@ -295,9 +296,56 @@ static ABI int32_t usbd_handle_events_timeout(const int64_t *tv) {
     nanosleep(&wait,NULL);
     return 0;
 }
-/* sceUsbStorageGetDeviceList(list, max) and the dialog: no storage device, nothing ever shown. */
-static ABI int32_t usb_storage_list(void *list, int32_t max) { (void)list; (void)max; return 0; }
-static ABI int32_t usb_storage_unavailable(void) { return (int32_t)0x802A0003; }
+/* The game's BGM import copies the MP3s of a USB device's /MBONMUSIC folder to /download0/edit_bgm.
+ * The device is EXMBO_MUSIC_DIR, mounted read-only (game_path in runtime_file.c): the folder itself, or
+ * its MBONMUSIC folder when it has one, as on a stick made for the PS4. The game asks for the device
+ * list when its import screen opens, so a folder made while the game runs is found then. */
+#define USB_UNAVAILABLE ((int32_t)0x802A0003)
+#define USB_MOUNT "/usb0"
+enum { USB_DEVICE=1, DIALOG_NONE=0, DIALOG_FINISHED=3 };
+static int music_mounted, usb_dialog_status;
+static int mount_music(const char *folder, const char *below) {
+    char host[512], path[1024];
+    struct stat s;
+    if ((size_t)snprintf(host,sizeof(host),"%s%s",folder,below)>=sizeof(host)) return 0;
+    if (runtime_file_mount(USB_MOUNT,host)) return 0;
+    if (!runtime_file_translate(USB_MOUNT,path,sizeof(path)) && !stat(path,&s) && S_ISDIR(s.st_mode)) return 1;
+    runtime_file_unmount(USB_MOUNT);
+    return 0;
+}
+/* (list, count): the count is an output. The caller's list is 40 bytes and it reads only the count. */
+static ABI int32_t usb_storage_list(uint32_t *list, int32_t *count) {
+    const char *folder=getenv("EXMBO_MUSIC_DIR");
+    runtime_file_unmount(USB_MOUNT); /* the folder may be gone or changed since the last time */
+    music_mounted=folder && *folder && (mount_music(folder,"/MBONMUSIC") || mount_music(folder,""));
+    printf("Runtime: music import: %s\n",music_mounted ? "music folder connected" : "no music folder");
+    if (list && music_mounted) *list=USB_DEVICE;
+    if (count) *count=music_mounted;
+    return 0;
+}
+/* The mount point is the folder with the MP3s; the caller has 144 bytes for it and appends a '/'. */
+static ABI int32_t usb_storage_map(int32_t device, const char *path, uint32_t a, uint32_t b, char *mount_point) {
+    (void)path; (void)a; (void)b;
+    if (!music_mounted || device!=USB_DEVICE || !mount_point) return USB_UNAVAILABLE;
+    memcpy(mount_point,USB_MOUNT,sizeof(USB_MOUNT));
+    return 0;
+}
+static ABI int32_t usb_storage_unmap(int32_t device) { return music_mounted && device==USB_DEVICE ? 0 : USB_UNAVAILABLE; }
+/* The system dialog asks which device to use; there is one, so it is finished as soon as it opens. */
+static ABI int32_t usb_dialog_open(const void *param) {
+    (void)param;
+    if (!music_mounted) return DIALOG_UNAVAILABLE;
+    usb_dialog_status=DIALOG_FINISHED;
+    return 0;
+}
+static ABI int32_t usb_dialog_status_call(void) { return usb_dialog_status; }
+static ABI int32_t usb_dialog_result(uint32_t *result) {
+    if (!result || usb_dialog_status!=DIALOG_FINISHED) return DIALOG_UNAVAILABLE;
+    result[2]=0;          /* +0x08: no error */
+    result[3]=USB_DEVICE; /* +0x0C: the chosen device */
+    return 0;
+}
+static ABI int32_t usb_dialog_terminate(void) { usb_dialog_status=DIALOG_NONE; return 0; }
 /* scePadGetHandle: the pad the engine opens later is the one it reads; -1 when none is set up. */
 #define PAD_HANDLE 0x100
 static ABI int32_t pad_get_handle(int32_t user, int32_t type, int32_t index) {
@@ -307,8 +355,13 @@ static ABI int32_t pad_get_handle(int32_t user, int32_t type, int32_t index) {
 static ABI int32_t save_transferring_mount(const void *mount, void *result, uint64_t size) {
     (void)mount; (void)result; (void)size; return (int32_t)0x808F0003; /* no transfer in progress */
 }
-/* AppContent: plenty of space for the (never used) download data. */
-static ABI int32_t appcontent_space(int32_t *kb) { if (kb) *kb = 8 * 1024 * 1024; return 0; }
+/* AppContent (mount point, KiB): the BGM import asks before each file and turns the answer into bytes in 32 bits, so
+ * 4 GiB or more reads as no room. 1 GiB, as the console's limit for download data. */
+static ABI int32_t appcontent_space(const void *mount, uint64_t *kb) {
+    if (!mount || !kb) return (int32_t)0x80D90002; /* SCE_APP_CONTENT_ERROR_PARAMETER */
+    *kb = 1024 * 1024;
+    return 0;
+}
 /* libkernel odds and ends. */
 static ABI void kernel_sync(void) {}
 static ABI int32_t kernel_get_gpi(void) { return 1; }
@@ -342,7 +395,7 @@ static const RuntimeExport exports[] = {
     {"sceRtcTickAddMinutes", rtc_tick_add_minutes}, {"sceRtcTickAddHours", rtc_tick_add_hours},
     {"sceRtcTickAddDays", rtc_tick_add_days}, {"sceRtcTickAddMicroseconds", rtc_tick_add_microseconds},
     {"sceRtcTickAddMonths", rtc_tick_add_months}, {"sceRtcParseRFC3339", rtc_parse_rfc3339},
-    /* usb: no devices */
+    /* usb: no bus devices; storage is the music folder */
     {"sceUsbdInit", ok_zero}, {"sceUsbdExit", ok_void}, {"sceUsbdGetDeviceList", usbd_device_list},
     {"sceUsbdFreeDeviceList", ok_void}, {"sceUsbdCheckConnected", usbd_check_connected},
     {"sceUsbdOpen", np_not_supported}, {"sceUsbdClose", ok_void},
@@ -350,10 +403,11 @@ static const RuntimeExport exports[] = {
     {"sceUsbdFreeConfigDescriptor", ok_void},
     {"sceUsbStorageInit", ok_zero}, {"sceUsbStorageTerm", ok_zero},
     {"sceUsbStorageGetDeviceList", usb_storage_list},
-    {"sceUsbStorageRequestMap", usb_storage_unavailable}, {"sceUsbStorageRequestUnmap", usb_storage_unavailable},
-    {"sceUsbStorageDialogInitialize", ok_zero}, {"sceUsbStorageDialogOpen", dialog_unavailable},
-    {"sceUsbStorageDialogGetResult", dialog_unavailable}, {"sceUsbStorageDialogUpdateStatus", dialog_none},
-    {"sceUsbStorageDialogTerminate", ok_zero},
+    {"sceUsbStorageRequestMap", usb_storage_map}, {"sceUsbStorageRequestUnmap", usb_storage_unmap},
+    {"sceUsbStorageDialogInitialize", ok_zero}, {"sceUsbStorageDialogOpen", usb_dialog_open},
+    {"sceUsbStorageDialogGetResult", usb_dialog_result},
+    {"sceUsbStorageDialogUpdateStatus", usb_dialog_status_call},
+    {"sceUsbStorageDialogTerminate", usb_dialog_terminate},
     /* pad */
     {"scePadGetHandle", pad_get_handle},
     /* coredump: never written */

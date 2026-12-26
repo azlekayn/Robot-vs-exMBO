@@ -49,6 +49,7 @@ Zlib:
   foldhash 0.2.0, zlib-rs 0.6.8
 MIT:
   generic-array 0.14.7, zmij 1.0.23, iced-x86 1.21.0, zip 9.0.5
+  (iced-x86 is also shipped as its Python module, with its license, in the packages)
 Unlicense OR MIT:
   memchr 2.8.3
 (MIT OR Apache-2.0) AND Unicode-3.0:

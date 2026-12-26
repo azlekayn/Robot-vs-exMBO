@@ -27,6 +27,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "host_export.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -62,16 +64,18 @@ extern "C" {
  *   unit pointer (depot+0x8+i*8) is non-null. Slots the depot does not hold are never read: their
  *   team ids are never cleared (`0x729b92` only nulls the pointer), so they are stale bytes.
  *
- * K_INPUT_CURSOR/CONSUMED: per input object, the generated serial `*(u32*)(*(u64*)(impl+0x10))`
- *   and the consumed byte `*(u8*)(*(u64*)(impl+0x08))`. Scalars only, hashed raw (never through
+ * K_INPUT_CURSOR/CONSUMED: per input object, the consumed byte `*(u8*)(*(u64*)(impl+0x08))`. Scalars only, hashed raw (never through
  *   the normaliser). The objects are the ones the **slot hooks actually see** (`self+0x08` of
  *   GetKeyBlockSlot, slot A then slot B, deduplicated if identical), because the Update hook never
  *   fires in a real online match (measured `update: 0`; R3 N1). One missing object is tolerated
  *   (hashed alone, `desync/coverage` once); the Update self is no longer used.
+ *   v3: the generated serial (`*(u32*)(*(u64*)(impl+0x10))`) is out. It is the consumed frame plus
+ *   the local input delay, which the peers do not share: after a Wi-Fi roam one side ran at 6 and
+ *   the other at 5, and every sample from there on was a false mismatch.
  *   +0x18 (last written) and +0x4024 (recv cursor) are not in 0164's proven set and stay out
  *   until a two-copy round proves them.
  */
-#define EXMBO_DESYNC_LAYOUT_VER 2u
+#define EXMBO_DESYNC_LAYOUT_VER 3u
 /* Body bytes (seq..hash32). The vport header and the SHAD magic/type are added by the carrier. */
 #define EXMBO_DESYNC_BODY_SIZE 12u
 #define EXMBO_DESYNC_SHAD_HEADER_SIZE 5u
@@ -100,7 +104,7 @@ typedef struct ExmboDesyncSample {
 
 /* Non-zero when the check is compiled in and enabled (tester/private default or
  * EXMBO_DESYNC_CHECK=1) and net diagnostics are recording. Safe to call every frame. */
-int runtime_desync_check_enabled(void);
+EXMBO_HOST_EXPORT int runtime_desync_check_enabled(void);
 
 /* Called once after the diag hooks install succeeded (title/bytes/layout verified). image is
  * the prepared guest image the diag module already validates. */
@@ -140,16 +144,16 @@ void runtime_desync_check_frame(int32_t consume_linear, int32_t consume_byte, ui
  *   runtime_desync_note_no_roster  the transport had no member roster to send to (e.g. relay
  *                                  disabled): one named refusal row instead of a silent no-op.
  */
-int runtime_desync_tx_next(ExmboDesyncSample *out);
-int runtime_desync_rx(uint16_t member, uint32_t addr_nbo, uint16_t port_nbo,
+EXMBO_HOST_EXPORT int runtime_desync_tx_next(ExmboDesyncSample *out);
+EXMBO_HOST_EXPORT int runtime_desync_rx(uint16_t member, uint32_t addr_nbo, uint16_t port_nbo,
                       const uint8_t *body, size_t size);
-void runtime_desync_note_drop(int reason);
-void runtime_desync_note_unchecked(uint16_t member, uint32_t addr_nbo, uint16_t port_nbo);
+EXMBO_HOST_EXPORT void runtime_desync_note_drop(int reason);
+EXMBO_HOST_EXPORT void runtime_desync_note_unchecked(uint16_t member, uint32_t addr_nbo, uint16_t port_nbo);
 
 /* No room-member roster was available when a sample was due (the relay snapshot is the roster),
  * so nothing could be sent. One `desync/refused {"reason":"roster"}` row per session: a match
  * whose summary shows zero sent samples and no refusal would otherwise be unreadable. */
-void runtime_desync_note_no_roster(void);
+EXMBO_HOST_EXPORT void runtime_desync_note_no_roster(void);
 
 #ifdef DESYNC_TESTING
 /* Test-only seams: the shipped binary has no way to inject a digest, a reader or a poke. The

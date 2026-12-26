@@ -969,6 +969,44 @@ int HookSingleLocal() {
     return 0;
 }
 
+// A written row must be readable without waiting for the writer's 1 Hz frame tick, the ~4 KiB
+// stdio overflow or shutdown: the pre-fix writer cleared its batch before the flush test and
+// held rows in the FILE buffer, losing up to a second on a crash. 400 ms is well under the tick,
+// so a buffering writer cannot pass this, while the poll keeps a slow container from racing.
+int WriterFlushVisible() {
+    const char* dir = std::getenv("EXMBO_USER_DIR");
+    if (!dir || !*dir) {
+        return Fail("EXMBO_USER_DIR is required");
+    }
+    if (!sanctuary_net_diag_start(dir, "NetDiagFlush", "TEST00000", "offline")) {
+        return Fail("diagnostics did not start (is EXMBO_NET_DIAGNOSTICS=1 set?)");
+    }
+    const auto begin = std::chrono::steady_clock::now();
+    sanctuary_net_diag_event("timeline", "signin", "\"ok\":true");
+    sanctuary_net_diag_event("timeline", "matching_ready", "\"ok\":true");
+    const auto deadline = begin + std::chrono::milliseconds(400);
+    std::string text;
+    bool seen = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        text = NewestJsonl(dir);
+        if (text.find("\"name\":\"signin\"") != std::string::npos &&
+            text.find("\"name\":\"matching_ready\"") != std::string::npos) {
+            seen = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const double visible_ms = std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - begin)
+                                  .count();
+    sanctuary_net_diag_shutdown();
+    if (!seen) {
+        return Fail("a written row was not visible before the 1 Hz tick or shutdown");
+    }
+    std::printf("writer-flush-visible-ok visible_ms=%.1f\n", visible_ms);
+    return 0;
+}
+
 int BattlePeerRate() {
     const char* dir = std::getenv("EXMBO_USER_DIR");
     if (!dir || !*dir) {
@@ -3146,6 +3184,9 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::strcmp(argv[1], "--battle-observed-endpoint") == 0) {
         return BattleObservedEndpoint();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--writer-flush-visible") == 0) {
+        return WriterFlushVisible();
     }
     if (argc > 1 && std::strcmp(argv[1], "--input-two-battles") == 0) {
         return TwoBattles();

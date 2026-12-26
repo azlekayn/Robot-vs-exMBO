@@ -1,4 +1,4 @@
-//! `scripts/boot_linked.py`: the shared G3PROBE5/G3PROBE6 reader, exposed as a step so the
+//! `scripts/boot_linked.py`: the shared G3PROBE5/G3PROBE6/G3PROBE7 reader, exposed as a step so the
 //! equivalence harness can compare its parse of the real linked image with Python's.
 //!
 //! The library is `port_core::boot_linked`; this file only turns it into a deterministic JSON
@@ -41,6 +41,7 @@ fn summary(path: &Path) -> Result<serde_json::Value> {
         "procparam": layout.procparam,
         "tls": layout.tls,
         "unwind": layout.unwind,
+        "dt_fini": layout.dt_fini,
         "modules": layout.modules,
         "nbindings": layout.nbindings,
         "bindings_sha256": hex(&Sha256::digest(&bindings)),

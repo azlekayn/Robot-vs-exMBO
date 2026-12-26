@@ -60,15 +60,27 @@ int MakeSocket(Endpoint* out) {
     return fd;
 }
 
+// Every relayed body is one framed input message ([u16 ordinal][u16 flags][payload]), exactly
+// what the transport's relay send path produces: the relay plane has no raw body.
+constexpr std::size_t kFrameBody = 2 * sizeof(std::uint16_t);
+
 std::vector<std::uint8_t> Wrap(const Header& header, std::uint16_t dest_vport, const void* data,
                                std::size_t size) {
-    std::vector<std::uint8_t> frame(2 * sizeof(std::uint16_t) + sizeof(header) + size);
+    std::vector<std::uint8_t> frame(2 * sizeof(std::uint16_t) + sizeof(header) + kFrameBody +
+                                    size);
     const std::uint16_t vport = kRelayVPort;
     std::memcpy(frame.data(), &vport, sizeof(vport));
     std::memcpy(frame.data() + sizeof(vport), &dest_vport, sizeof(dest_vport));
     std::memcpy(frame.data() + 2 * sizeof(std::uint16_t), &header, sizeof(header));
+    const std::uint16_t ordinal = 0; // any ordinal: the identity checks do not read it
+    const std::uint16_t flags = 0;   // ordered game data
+    std::memcpy(frame.data() + 2 * sizeof(std::uint16_t) + sizeof(header), &ordinal,
+                sizeof(ordinal));
+    std::memcpy(frame.data() + 2 * sizeof(std::uint16_t) + sizeof(header) + sizeof(ordinal),
+                &flags, sizeof(flags));
     if (size != 0) {
-        std::memcpy(frame.data() + 2 * sizeof(std::uint16_t) + sizeof(header), data, size);
+        std::memcpy(frame.data() + 2 * sizeof(std::uint16_t) + sizeof(header) + kFrameBody, data,
+                    size);
     }
     return frame;
 }
@@ -212,7 +224,7 @@ int main() {
             break;
         }
         std::uint32_t seen = 0;
-        std::memcpy(&seen, parsed.payload, sizeof(seen));
+        std::memcpy(&seen, parsed.payload + kFrameBody, sizeof(seen));
         payload_intact = payload_intact && seen == payload && parsed.dest_vport == kGameVPort;
         endpoint_stable = endpoint_stable && parsed.header.src_addr_nbo == advertised.addr &&
                           parsed.header.src_port_nbo == advertised.port &&
@@ -367,7 +379,7 @@ int main() {
                   dr.delivery.dest_vport == kGameVPort,
               "loopback: delivery plan names A and the game vport");
         std::uint32_t seen = 0;
-        std::memcpy(&seen, dr.delivery.payload, sizeof(seen));
+        std::memcpy(&seen, dr.delivery.payload + kFrameBody, sizeof(seen));
         Check(seen == payload, "loopback: delivered payload is intact");
 
         // Clear() is what ClearRelay/Start/Stop do; the same datagram is then dropped.
@@ -466,7 +478,7 @@ int main() {
                   delivered.delivery.src_port_nbo == advertised.port,
               "loopback: B's game sees A's stable endpoint, not port 0");
         std::uint32_t seen = 0;
-        std::memcpy(&seen, delivered.delivery.payload, sizeof(seen));
+        std::memcpy(&seen, delivered.delivery.payload + kFrameBody, sizeof(seen));
         Check(seen == payload, "loopback: port-0 relayed payload is intact");
 
         // A day later the server publishes B's port: the same rule still matches. This is the

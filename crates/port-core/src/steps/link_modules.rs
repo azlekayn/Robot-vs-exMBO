@@ -1,5 +1,5 @@
 //! `scripts/link_modules.py`: link the eboot with the game's bundled modules into
-//! `boot-linked.bin` (G3PROBE6) and `link.json`. The library is `port_core::link_modules`.
+//! `boot-linked.bin` (G3PROBE7) and `link.json`. The library is `port_core::link_modules`.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
