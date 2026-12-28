@@ -316,6 +316,10 @@ void MarkMatching2PeerActive(ContextObject& ctx, OrbisNpMatching2RoomId room_id,
 
     Net::P2PAddKnownPeerEndpoint(peer_addr, peer_port);
     if (established) {
+        // A fresh handshake starts a new P2P session for this peer. Clear both sides' ordered
+        // input cursors for the peer; otherwise a restarted or rejoined client begins at
+        // ordinal 0 while the peer keeps sending from the previous session's ordinal.
+        Net::P2PResetPeerInput(peer_addr, peer_port);
         QueueMatching2SignalingEvent(ctx, room_id, member_id,
                                      ORBIS_NP_MATCHING2_SIGNALING_EVENT_ESTABLISHED, ORBIS_OK);
         if (sanctuary_net_diag_enabled()) {
