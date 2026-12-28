@@ -295,8 +295,10 @@ fn apply_join_entry(state: &mut State, entry: JoinEntry, play: bool) -> iced::Ta
     iced::Task::none()
 }
 
-/// The Home card's invite field. Typing only stores the text in the one shared `join_input`
-/// value: no parse, probe, server action or game start happens until the button or Enter.
+/// The Home card's invite field. Typing stores the text in the one shared `join_input` value; a
+/// complete public invite is also applied immediately so PLAY and a later reopening keep it.
+/// Incomplete text, LAN addresses (which need the warning question) and invalid text wait for
+/// the button or Enter; no parse error, probe, server action or game start happens while typing.
 ///
 /// It matches the room-code pop-up: the same masked placeholder and the same caption (one
 /// constant, one i18n key), with the address-code note on a second line so it fits the narrow
@@ -336,6 +338,28 @@ fn home_invite_row<'a>(state: &State) -> Element<'a, Message> {
 /// opens the on-screen keyboard for pad/Deck players. It is never issued at start or page load.
 pub fn focus_home_invite() -> iced::Task<Message> {
     iced::widget::operation::focus(HOME_INVITE_FIELD)
+}
+
+/// Saves a complete public invite as soon as it is typed or pasted into the Home field, so the
+/// next PLAY or reopening uses it without a separate button press. Incomplete entries, LAN
+/// addresses and invalid codes are left for "Use code" or Enter, which keep their warnings and
+/// error messages. It never starts or stops a server and never launches the game.
+fn auto_apply_home_invite(state: &mut State) {
+    let text = state.server.join_input.trim().to_string();
+    let Ok(mut entry) = join_entry(&text) else {
+        return;
+    };
+    if entry.lan_only || entry.online_server.is_none() {
+        return;
+    }
+    // A compact invite has no port; it uses the same default as the explicit submit.
+    if entry.port.is_some() {
+        if let Some(host) = entry.online_server.take() {
+            entry.online_server =
+                Some(crate::core::invite::server_with_port(&host, INVITE_DEFAULT_PORT));
+        }
+    }
+    let _ = apply_join_entry(state, entry, false);
 }
 
 /// The Home card's "Use code": parse and validate the shared invite text, ask the LAN question for
@@ -2329,6 +2353,9 @@ pub fn update(state: &mut State, message: ServerMessage) -> iced::Task<Message> 
         }
         ServerMessage::JoinEntered(value) => {
             state.server.join_input = value;
+            if state.page == Page::Home {
+                auto_apply_home_invite(state);
+            }
         }
         ServerMessage::SubmitInvite => return submit_home_invite(state),
         ServerMessage::JoinInvite(address) => {

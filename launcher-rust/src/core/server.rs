@@ -23,7 +23,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::core::i18n::{tr, tr_fmt};
-use crate::core::invite::is_public_ipv4;
+use crate::core::invite::{
+    encode_address, encode_invite_code, format_code, is_public_ipv4, normalize_code,
+    INVITE_DEFAULT_PORT,
+};
 use crate::core::paths::Paths;
 use crate::core::store::Store;
 
@@ -2287,7 +2290,7 @@ impl ServerState {
             host_code_revealed: false,
             log_tail: String::new(),
             log_read: Instant::now(),
-            join_input: String::new(),
+            join_input: saved_join_input(store),
             room_code_focused: false,
             play_wait: None,
             restart_at: None,
@@ -2496,6 +2499,34 @@ impl ServerState {
             _ => false,
         }
     }
+}
+
+/// The Home invite field restored from saved Join settings. A saved compact invite (a short room
+/// code plus a public IPv4 on the default port) is rebuilt exactly; other Join targets fall back
+/// to a room code or address code the Home action can apply to the same saved server.
+fn saved_join_input(store: &Store) -> String {
+    if store.text("online_mode") != "join" {
+        return String::new();
+    }
+    let code = normalize_code(&store.text("room_code")).unwrap_or_default();
+    let server = store.text("online_server");
+    let server = server.trim();
+    if !code.is_empty() {
+        if !server.is_empty() {
+            let (host, port) = split_host_port(server, INVITE_DEFAULT_PORT);
+            if port == INVITE_DEFAULT_PORT {
+                if let Ok(invite) = encode_invite_code(&code, &host) {
+                    return invite;
+                }
+            }
+        }
+        return format_code(&code);
+    }
+    if server.is_empty() {
+        return String::new();
+    }
+    let (host, port) = split_host_port(server, INVITE_DEFAULT_PORT);
+    encode_address(&host, port).unwrap_or_default()
 }
 
 /// A typed endpoint as `(host, port)` with IPv6 literals parsed and host names lower-cased.
@@ -2767,6 +2798,38 @@ mod tests {
         // test for the just-released ephemeral port.
         assert!(tcp_probe("127.0.0.1", 0).is_err());
         drop(listener);
+    }
+
+    #[test]
+    fn saved_join_input_rebuilds_the_home_invite() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::from_env(dir.path(), &|_| None);
+        let mut store = Store::load(&paths).0;
+        let invite = encode_invite_code("0BCDEFGHJKMN", "93.184.216.34").unwrap();
+
+        store.set("online_mode", json!("join"));
+        store.set("room_code", json!("0BCDEFGHJKMN"));
+        store.set("online_server", json!("93.184.216.34:31333"));
+        assert_eq!(saved_join_input(&store), invite);
+
+        // A custom port or a host name cannot fit in the compact code: the bare room code remains
+        // usable against the saved server.
+        store.set("online_server", json!("93.184.216.34:32000"));
+        assert_eq!(saved_join_input(&store), "0BCD-EFGH-JKMN");
+        store.set("online_server", json!("match.example:31333"));
+        assert_eq!(saved_join_input(&store), "0BCD-EFGH-JKMN");
+
+        // A saved address-only join restores its A- address code.
+        store.set("room_code", json!(""));
+        store.set("online_server", json!("93.184.216.34:31333"));
+        assert_eq!(
+            saved_join_input(&store),
+            encode_address("93.184.216.34", 31333).unwrap()
+        );
+
+        // Other modes do not show a Home invite field value.
+        store.set("online_mode", json!("host"));
+        assert!(saved_join_input(&store).is_empty());
     }
 
     #[test]
