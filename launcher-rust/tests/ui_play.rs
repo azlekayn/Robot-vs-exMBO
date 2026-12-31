@@ -263,6 +263,29 @@ fn describe_missing_labels_every_state() {
 }
 
 #[test]
+fn play_creates_the_missing_mbon_save_seed_and_keeps_an_existing_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = ready(dir.path(), &["--lines", "1", "--exit", "0"]);
+    let seed = state
+        .paths
+        .user_dir(&state.store.text("user_dir"))
+        .join("savedata/1/CUSA18758/sce_sdmemory/memory.dat");
+    assert!(!seed.exists());
+
+    send(&mut state, Message::Play);
+    assert!(matches!(state.game, GameState::Preparing { .. }));
+    let bytes = fs::read(&seed).unwrap();
+    assert_eq!(bytes.len(), 2 * 1024 * 1024);
+    assert!(bytes.iter().all(|byte| *byte == 0));
+    pump(&mut state, BOUND, idle);
+
+    fs::write(&seed, b"player save").unwrap();
+    send(&mut state, Message::Play);
+    pump(&mut state, BOUND, idle);
+    assert_eq!(fs::read(&seed).unwrap(), b"player save");
+}
+
+#[test]
 fn play_runs_the_fake_game_and_shows_its_lines_then_the_exit() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = ready(

@@ -730,6 +730,17 @@ fn spawn(state: &mut State) -> Task<Message> {
         identity.clone(),
     );
     run_log.write_header(&identity);
+    let prepared = crate::core::save_seed::ensure_for_launch(state.store.app(), &state.paths);
+    if let Err(error) = prepared {
+        let text = tr_fmt(
+            &lang,
+            "Could not start: {}",
+            &[&format!("could not prepare the save data: {error}")],
+        );
+        run_log.write(&format!("Launcher: {text}\n"));
+        state.log.push_text(&(text + "\n"));
+        return log::scroll_to_end();
+    }
     let env = launch_environment(state);
     // The game starts from the port's runner (missing_port_files says so before).
     let command = state.launch_command.clone().ok_or_else(|| {

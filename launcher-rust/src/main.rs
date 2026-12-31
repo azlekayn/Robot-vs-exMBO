@@ -13,6 +13,7 @@ use exmbo_launcher::core::invite::parse_invite;
 use exmbo_launcher::core::launch::port_command;
 use exmbo_launcher::core::paths::Paths;
 use exmbo_launcher::core::platform;
+use exmbo_launcher::core::save_seed;
 use exmbo_launcher::core::settings::load_app_settings;
 use exmbo_launcher::core::single_instance;
 use exmbo_launcher::startup::{self, Route};
@@ -87,6 +88,10 @@ fn main() {
                 // run.py on Windows, as PLAY), with the environment PLAY gives it (update folder,
                 // language, icons, key maps...).
                 if let Some(command) = port_command(&paths.port_dir, cfg!(windows)) {
+                    if let Err(error) = save_seed::ensure_for_launch(&settings, paths) {
+                        eprintln!("error: could not prepare the save data: {error}");
+                        std::process::exit(1);
+                    }
                     let lang = launcher_language(&settings.get_str("ui_language"), system_language);
                     let env = game_environment(
                         &settings,
