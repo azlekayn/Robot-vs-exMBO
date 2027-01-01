@@ -37,6 +37,7 @@ pub mod release;
 pub mod room_code;
 pub mod save_backup;
 pub mod save_restore;
+pub mod save_seed;
 pub mod secure_file;
 pub mod server;
 pub mod settings;
