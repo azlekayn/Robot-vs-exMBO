@@ -301,6 +301,10 @@ bool P2PObservedPeerEndpoint(u32 signaled_addr_nbo, u16 signaled_port_nbo, u32* 
 // Forget one member's redirect (member left) or every redirect (room leave, transport stop).
 void P2PClearPeerEndpoint(u32 signaled_addr_nbo, u16 signaled_port_nbo);
 void P2PClearPeerEndpoints();
+// Drop the ordered input channels for one peer endpoint and its learned aliases. Called when a
+// P2P handshake establishes so a restarted or rejoined peer starts its input streams at
+// ordinal 0 on both sides instead of inheriting the previous session's cursors.
+void P2PResetPeerInput(u32 addr_nbo, u16 port_nbo);
 bool EnsureP2PTransport();
 bool P2PTransportIsReady();
 int P2PSignalingSendTo(const void* data, u32 len, u32 dest_addr, u16 dest_port);
