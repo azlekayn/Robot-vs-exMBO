@@ -255,7 +255,11 @@ class GameProcessPresence(unittest.TestCase):
         }, clear=True))
         self.enterContext(mock.patch.object(run, 'PORT', folder))
         self.enterContext(mock.patch.object(run, 'find_executable', return_value=probe))
-        self.enterContext(mock.patch.object(run, 'run_script', return_value=str(game)))
+        def fake_run_script(name, *args, capture=False, check=True):
+            # The ISA rewrite step (now run on every CPU for FP determinism) reads the exit code
+            # and output; every other caller wants the captured stdout.
+            return (0, '') if capture and not check else str(game)
+        self.enterContext(mock.patch.object(run, 'run_script', side_effect=fake_run_script))
         self.enterContext(mock.patch.object(patches, 'game_profile_for', return_value=None))
         self.enterContext(mock.patch.object(run.subprocess, 'run', return_value=mock.Mock(
             returncode=0, stdout='CPU: complete\n')))
